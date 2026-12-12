@@ -16,12 +16,12 @@ import { MachineStoragePanel } from "../../../../screens/fleet/machine-storage";
 import { runnerMetricsQuery } from "./-runner-metrics";
 
 /**
- * Renders the Storage section of the machine `runner`'s page (spec 17 §Fleet,
- * A machine's page, point 5): the disk as one bar in parts, the line on
- * automatic cleanup, and the largest idle workspaces. `cleanUp` is the button
- * that opens the cleanup dialog. The section draws it at the right of the
- * head of "Largest idle workspaces". `timezone` is the zone the days are
- * worded in, and `today` the start of the current day in it (`useFleetToday`).
+ * Renders the Storage section of the machine `runner`'s page: the disk as one
+ * bar in parts, the line on automatic cleanup, and the largest idle
+ * workspaces. `cleanUp` is the button that opens the cleanup dialog. The
+ * section draws it at the right of the head of "Largest idle workspaces".
+ * `timezone` is the zone the days are worded in, and `today` the start of the
+ * current day in it (`useFleetToday`).
  *
  * - The workspaces are the shell's own read, which the `workspace` push keeps
  *   current. The section is built in that read's `select`, so a push that

@@ -6,7 +6,7 @@ import { ConfirmDialog } from "../../../../../screens/confirm-dialog";
 import "../../../../../screens/settings/mcp-servers/url-server-dialogs.css";
 
 /**
- * Renders the Replace dialog (spec 17 §Adding and replacing): the switch of
+ * Renders the Replace dialog: the switch of
  * a plugin's server was pressed while servers added by URL sit on the
  * plugin's address, so one of them is moved onto the Connection instead of a
  * second server being made. `target` is the offer's switch target, whose

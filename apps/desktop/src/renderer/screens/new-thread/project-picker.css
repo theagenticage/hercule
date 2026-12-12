@@ -1,4 +1,4 @@
-/* The project picker. The book draws no picker, so this is spec 14's: a box
+/* The project picker. The book draws no picker, so this one is the web app's: a box
    520px wide, 18vh from the top of the window, over a scrim (see
    glass-dialog.css). */
 .picker {

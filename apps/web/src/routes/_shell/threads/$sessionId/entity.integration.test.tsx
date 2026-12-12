@@ -1,12 +1,12 @@
 /**
  * Tests the thread's Entity surface and the Changes surface's pull request
- * overlay against a stubbed controller (spec 14 §Change views on the thread
- * surface): how the pane offers a promoted entity; Reference mode, which
- * says when its source asked to wait, reads it once and again on Refresh;
- * Review mode's Checks, Review Threads and "Add all to message" with its
- * guards, its files and pages; a composer chip of a comment on an entity's
- * diff, on a thread with no workspace; and the overlay of the branch's pull
- * request's threads on the Changes surface.
+ * overlay against a stubbed controller: how the pane offers a promoted
+ * entity; Reference mode, which says when its source asked to wait, reads
+ * it once and again on Refresh; Review mode's Checks, Review Threads and
+ * "Add all to message" with its guards, its files and pages; a composer
+ * chip of a comment on an entity's diff, on a thread with no workspace; and
+ * the overlay of the branch's pull request's threads on the Changes
+ * surface.
  *
  * jsdom draws no shadow root the diff library could fill, so the adapter
  * (`DiffView`) is replaced by a stand-in that draws the notes it is given, in

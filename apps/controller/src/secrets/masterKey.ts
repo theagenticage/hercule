@@ -1,7 +1,7 @@
 /**
  * The Master Key: one 32-byte key per controller machine, created at first run
- * and used to encrypt every secret value in the controller database (spec 13
- * section 2.2, ADR 0015).
+ * and used to encrypt every secret value in the controller database (ADR
+ * 0015).
  *
  * Where it lives, by platform:
  *
@@ -15,9 +15,8 @@
  *   outside `data/` and `backups/`, so promotion never moves it and backups
  *   stay inert.
  *
- * Spec 13 section 2.2 also names the Linux desktop keychain (Secret Service).
- * Hercule v1 does not implement it; the file is the only non-macOS store, and
- * that narrowing is recorded in the spec rather than left implicit.
+ * The Linux desktop keychain (Secret Service) is not used: the file is the
+ * only non-macOS store.
  *
  * A key is minted only when the store has none **and** the database holds no
  * encrypted secrets. A store that lost its key with rows still in the table is
@@ -198,7 +197,7 @@ const describeSecurityExit = (result: SecurityResult, item: string): string => {
  *
  * There is no way to hand it a password on stdin, so the key is on the command
  * line for the lifetime of the process, visible to `ps` for the same OS user.
- * Hercule's perimeter is one user's own machine (spec 13 section 1), and this
+ * Hercule's perimeter is one user's own machine, and this
  * happens once, at first run.
  */
 export const spawnSecurity: SecurityRunner = async (argv) => {
@@ -288,7 +287,7 @@ export const createKeychainStore = (
   };
 };
 
-/** Which store this platform uses when the caller does not say (spec 13 section 2.2). */
+/** Which store this platform uses when the caller does not say. */
 export type MasterKeyBackend = "keychain" | "file";
 
 /** macOS keeps the key in the login keychain; every other platform in the file. */
@@ -377,7 +376,7 @@ const buildLostKeyError = (
  * database holds encrypted secrets.
  *
  * The boot calls it on the writer-only client, before the migrations, because
- * a migration may encrypt secrets again (spec 04, boot order). So a controller
+ * a migration may encrypt secrets again. So a controller
  * that cannot open its key stops before it changes the database.
  */
 export const openExistingMasterKey = (

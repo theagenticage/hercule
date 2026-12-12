@@ -1,6 +1,6 @@
 /**
  * Tests the thread's Changes surface and its Review Comments against a
- * stubbed controller (spec 14 §Change views on the thread surface): how the
+ * stubbed controller: how the
  * pane opens it, its scopes and Refresh, each comment under the lines it
  * quotes or in a strip, the form the gutter opens and Esc in it, the keys n,
  * p and a, a tab pinned to another workspace than the thread's, the

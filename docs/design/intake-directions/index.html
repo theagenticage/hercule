@@ -518,7 +518,7 @@
           <li><b>An answer disappears into silence.</b>Click Start "Fix bug" and the row goes away. Nothing on the page shows what started, what shipped, or that answering was worth it.</li>
           <li><b>At ten times the load, decisions get bigger, not fewer.</b>The swarm state piles proposals by topic behind buttons like "Merge all 23" and "Draft 12 replies". The same work, at a higher stake per click.</li>
           <li><b>Plugins are a list at the side.</b>"What came in" counts events per Connection, but a new Connection, a source with no mark, or a broken one has no place on the page.</li>
-          <li><b>The breaker answers are not the spec's.</b>"Keep held", "Release all 34" and "Raise bound to 50/h" are not operations. The spec offers Resume, and Resume and discard. All three directions correct this.</li>
+          <li><b>The breaker answers are not the written design's.</b>"Keep held", "Release all 34" and "Raise bound to 50/h" are not operations. The written design offers Resume, and Resume and discard. All three directions correct this.</li>
         </ul>
       </section>
 
@@ -527,7 +527,7 @@
         <div class="bk-h">
           <span class="bk-kick">Shared by all three</span>
           <h2>What any Intake must hold, this year and next</h2>
-          <p class="bk-lede">These parts come from the spec, not from a direction. Whichever direction wins, they behave the same. The directions differ in how they arrange them and in what they add.</p>
+          <p class="bk-lede">These parts come from the written design, not from a direction. Whichever direction wins, they behave the same. The directions differ in how they arrange them and in what they add.</p>
         </div>
 
         <div class="bk-sub" id="answer"><h3>The answer, in its four states</h3><p>One answer is one Bound Action. The label is the producer's; the describe line under it is always the core's.</p></div>
@@ -576,7 +576,7 @@
 
         <div class="bk-cols">
           <div class="bk-block">
-            <h3>Kept from the spec</h3>
+            <h3>Kept from the written design</h3>
             <ul>
               <li><b>Proposing is not doing.</b> Triage never starts, merges or replies. Your click authorises the operation, and anything that acts without a click is a start trigger you wrote, with a Spawn Bound.</li>
               <li><b>Since you last checked.</b> The page is framed on the marker (yesterday 18:20), pinned in the URL, and the receipt adds up to 212.</li>
@@ -674,18 +674,18 @@
             <h3>What it contradicts</h3>
             <ul>
               <li><b>Pinned semantics, "lead card and condensed rows":</b> only one card has detail, so 1 of 9 is answerable without scrolling.</li>
-              <li><b>Spec 10 §7.4 for batches:</b> "Accept all 22" is 22 operations, and its describe line is written by the client, not the core. Who writes it, and how a partial failure shows, must be decided. In chat, triage must mark the group before delivery, or the batch is 22 messages.</li>
-              <li><b>Spec 17, one window:</b> the panel is a second window, about 18 MB while open. The alternative keeps one window: ⌥Space raises the main window in a compact deck. The menu bar item is not in spec 17 either.</li>
-              <li><b>Spec 10 §2.4</b> marks Accept as the main answer. Deck makes triage's suggestion the main answer.</li>
+              <li><b>The triage and notifications design for batches:</b> "Accept all 22" is 22 operations, and its describe line is written by the client, not the core. Who writes it, and how a partial failure shows, must be decided. In chat, triage must mark the group before delivery, or the batch is 22 messages.</li>
+              <li><b>The desktop app design, one window:</b> the panel is a second window, about 18 MB while open. The alternative keeps one window: ⌥Space raises the main window in a compact deck. The menu bar item is not in the desktop app design either.</li>
+              <li><b>The triage and notifications design</b> marks Accept as the main answer. Deck makes triage's suggestion the main answer.</li>
             </ul>
           </div>
           <div class="bk-block">
             <h3>How to adopt it</h3>
             <ol>
-              <li>Ship the card's answer ledger and the keys (↩, 1 to 9, J, K, U) in today's Intake. No spec change.</li>
+              <li>Ship the card's answer ledger and the keys (↩, 1 to 9, J, K, U) in today's Intake. No design-doc change.</li>
               <li>Add the strip and the clear state.</li>
-              <li>Add the phone deck and the chat message (spec 12 §11.6).</li>
-              <li>Decide batches with triage marking the groups. Measure the panel against spec 17 last.</li>
+              <li>Add the phone deck and the chat message.</li>
+              <li>Decide batches with triage marking the groups. Measure the panel against the desktop app design last.</li>
             </ol>
           </div>
         </div>
@@ -784,8 +784,8 @@
           <div class="bk-block">
             <h3>What it contradicts</h3>
             <ul>
-              <li><b>Separate views.</b> It merges Intake and Check-in (pinned semantics, spec 10 §Post-v1). Approvals enter Intake, and the two since markers become one.</li>
-              <li><b>Spec 10 §8:</b> "Intake reads Tasks, Notifications and Events, never run outputs". Moving, Shipped and the trace read runs and pull requests. No record holds a trace today.</li>
+              <li><b>Separate views.</b> It merges Intake and Check-in (pinned semantics). Approvals enter Intake, and the two since markers become one.</li>
+              <li><b>The triage and notifications design:</b> "Intake reads Tasks, Notifications and Events, never run outputs". Moving, Shipped and the trace read runs and pull requests. No record holds a trace today.</li>
               <li>It shows only the 4 runs that came through Intake. The other 12 live sessions still need a home.</li>
               <li>Came in sits first, on the left, not at the foot of the page.</li>
             </ul>
@@ -793,7 +793,7 @@
           <div class="bk-block">
             <h3>How to adopt it</h3>
             <ol>
-              <li>Ship the answer ledger and the taps in today's Intake. Neither departs from the spec.</li>
+              <li>Ship the answer ledger and the taps in today's Intake. Neither departs from the written design.</li>
               <li>Add Shipped with its trace: a new controller read that joins Events, the Task, the answer, the run and the pull request.</li>
               <li>Add Moving: the runs a Task's answers started.</li>
               <li>Write the ADR for one spine, then move approvals in.</li>
@@ -894,17 +894,17 @@
             <h3>What it contradicts</h3>
             <ul>
               <li><b>GLOSSARY.md:</b> "standing order" is not a word there. It is a start Trigger with a Spawn Bound, as ADR 0022 asks. Either GLOSSARY.md gets the word, or the UI says "start trigger".</li>
-              <li><b>Spec 10 §2.5:</b> an order acts without a click, which is its point. An order made from a Start answer listens on <code>task.created</code>, which §2.4 rules out for work workflows.</li>
-              <li><b>Spec 10 §7.7</b> needs a line: a Proposal resolves when its Task stops being proposed, whoever changed it.</li>
-              <li><b>Spec 10 §7.4 and spec 12 §11.6:</b> rows and chat buttons show a short describe line, derived by a rule, not the full line.</li>
-              <li><b>Spec 10 §8:</b> the npm approval sits in Intake under Waiting on you. Approvals belong to Check-in, and v1 keeps the two views separate.</li>
+              <li><b>The triage and notifications design:</b> an order acts without a click, which is its point. An order made from a Start answer listens on <code>task.created</code>, which the same design rules out for work workflows.</li>
+              <li><b>The triage and notifications design</b> needs a line: a Proposal resolves when its Task stops being proposed, whoever changed it.</li>
+              <li><b>The triage and notifications design and the assistants design:</b> rows and chat buttons show a short describe line, derived by a rule, not the full line.</li>
+              <li><b>The triage and notifications design:</b> the npm approval sits in Intake under Waiting on you. Approvals belong to Check-in, and v1 keeps the two views separate.</li>
               <li><b>Not built:</b> Spawn Bounds, the breaker, held events, <code>trigger.resume</code> (#87), and plugin actions as answers. The bound meters depend on them.</li>
             </ul>
           </div>
           <div class="bk-block">
             <h3>How to adopt it</h3>
             <ol>
-              <li>Ship the tiers with answers in fixed columns, and propose the short describe line rule for spec 10 §7.4.</li>
+              <li>Ship the tiers with answers in fixed columns, and propose the short describe line rule for the triage and notifications design.</li>
               <li>Build Spawn Bounds, the breaker and held events (#87). Every order's "At most" depends on them, and today nothing enforces a bound.</li>
               <li>Offer "Always do this" on Accept and Dismiss first: one-step <code>task.update</code> workflows that can be undone, with the match preview and the orders list beside the tiers.</li>
               <li>Open orders to Start answers and plugin actions, then add the lever and starter orders for new Connections.</li>
@@ -952,11 +952,11 @@
             <tr><td>At ten times the load</td><td class="m">90 decisions, piled by topic behind bigger buttons</td><td class="m">90 decisions on 13 cards: 13 keys, about 4 minutes</td><td class="m">90 calls in topic lanes, counted by tier</td><td class="m">7 decisions. Orders took 1,186 things this week</td></tr>
             <tr><td>Web, in view</td><td class="m">6 buttons, 339 words. 1 of 9 answerable: a list, and one decision open</td><td class="m">6 buttons, 419 words. 1 of 9 answerable. Each card has its own address, for a chat message or a colleague</td><td class="m">8 buttons, 362 words. 2 of 10 answerable. The stage heads are links</td><td class="m">18 buttons, 421 words. 3 of 10 answerable. The same page under the web bar</td></tr>
             <tr><td>Phone</td><td class="m">3 buttons, 133 words</td><td class="m">5 buttons, 131 words. Swipe, and the next decision on the lock screen</td><td class="m">4 buttons, 135 words. The line turns vertical; the run you started is a Live Activity</td><td class="m">3 buttons, 140 words. What orders did first, then the exceptions</td></tr>
-            <tr><td>Chat</td><td class="m">One message per decision (spec 12 §11.6)</td><td class="m">One card is one message. A batch is one message only if triage marks the group</td><td class="m">One message per decision, edited to "now Moving" once answered</td><td class="m">The label and the short describe line on each button. "Always do this" as a link</td></tr>
+            <tr><td>Chat</td><td class="m">One message per decision</td><td class="m">One card is one message. A batch is one message only if triage marks the group</td><td class="m">One message per decision, edited to "now Moving" once answered</td><td class="m">The label and the short describe line on each button. "Always do this" as a link</td></tr>
             <tr><td>Not built yet</td><td class="m">-</td><td class="m">Batch answers, and the panel window</td><td class="m">A trace read that joins Events, Task, answer, run and pull request</td><td class="m">Spawn Bounds, the breaker and held events (#87)</td></tr>
-            <tr><td>Biggest departure</td><td class="m">-</td><td class="m">Batches: one describe line for 22 operations (spec 10 §7.4)</td><td class="m">Merges Intake and Check-in, and reads runs (spec 10 §8)</td><td class="m">Acts without a click (spec 10 §2.5), and approvals in Intake (spec 10 §8)</td></tr>
+            <tr><td>Biggest departure</td><td class="m">-</td><td class="m">Batches: one describe line for 22 operations</td><td class="m">Merges Intake and Check-in, and reads runs</td><td class="m">Acts without a click, and approvals in Intake</td></tr>
             <tr><td>Biggest risk</td><td class="m">-</td><td class="m">Fast answers with no feedback drift into rubber stamping</td><td class="m">Watching replaces deciding: four stages compete for the eye with the one call that matters</td><td class="m">A loose filter acts many times before you look. The preview and the bound carry that weight</td></tr>
-            <tr><td>First step with no spec change</td><td class="m">-</td><td class="m">The answer ledger and the keys, in today's Intake</td><td class="m">The answer ledger and the taps, in today's Intake</td><td class="m">None. Its rows need the short describe line, which is a spec change</td></tr>
+            <tr><td>First step with no design-doc change</td><td class="m">-</td><td class="m">The answer ledger and the keys, in today's Intake</td><td class="m">The answer ledger and the taps, in today's Intake</td><td class="m">None. Its rows need the short describe line, which is a design-doc change</td></tr>
           </tbody>
         </table>
         <p class="bk-body" style="margin-top: 16px">* The Line and Standing Orders count 10 decisions because the npm approval joins Intake. Today and Deck count 9: there the approval stays a Check-in decision, as v1 has it.</p>
@@ -974,7 +974,7 @@
             <h3>Why Deck</h3>
             <ul>
               <li><b>It costs the least attention at the moment you decide.</b> One card, every answer with its describe line, one key.</li>
-              <li><b>It ships in steps on today's records.</b> The card's answer ledger and the keys need no spec change.</li>
+              <li><b>It ships in steps on today's records.</b> The card's answer ledger and the keys need no design-doc change.</li>
               <li><b>It reads the same everywhere.</b> A card is one chat message and a swipe is one button, and in v1 the phone surface is Slack or Discord.</li>
               <li><b>Its catch is batches.</b> The 13 keys at ten times the load rest on them, and they are its biggest departure. Until triage marks the groups and the core writes one describe line for a batch, 90 decisions are 90 keys.</li>
             </ul>
@@ -993,11 +993,11 @@
           </aside>
         </div>
 
-        <div class="bk-sub"><h3>Open in all three</h3><p>These come from the shared data or the spec, not from a direction. They need a decision whichever direction is picked.</p></div>
+        <div class="bk-sub"><h3>Open in all three</h3><p>These come from the shared data or the written design, not from a direction. They need a decision whichever direction is picked.</p></div>
         <ul class="bk-elements">
           <li><b>The 3-D Secure thread</b>The sidebar shows "Fix 3-D Secure checkout" waiting on "Run git push?" while Intake still proposes starting that fix. It comes from Crew Bureau 2's shared data; the story needs one or the other.</li>
-          <li><b>"Decided on the desktop"</b>Spec 10 §7.3 writes the outcome line from the answer's origin, and there is no desktop origin. Either the desktop app gets one, or the line reads "decided in the web app".</li>
-          <li><b>Chat buttons</b>Deck and The Line put the label on the button and "label · describe line" in the body, as spec 12 §11.6 does. Standing Orders puts the short line on the button too. One way should win.</li>
+          <li><b>"Decided on the desktop"</b>The triage and notifications design writes the outcome line from the answer's origin, and there is no desktop origin. Either the desktop app gets one, or the line reads "decided in the web app".</li>
+          <li><b>Chat buttons</b>Deck and The Line put the label on the button and "label · describe line" in the body, as the assistants design does. Standing Orders puts the short line on the button too. One way should win.</li>
         </ul>
       </section>
     </main>

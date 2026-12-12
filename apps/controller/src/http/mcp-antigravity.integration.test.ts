@@ -1,7 +1,6 @@
 /**
- * Runs the real `agy` against the real MCP Gateway, to check what spec 06
- * section 10.5 ("The MCP entry") and spec 21 section 3.11 could only measure
- * outside the product: that the entry the Antigravity adapter hands to `agy`
+ * Runs the real `agy` against the real MCP Gateway, to check what could
+ * only be measured outside the product before: that the entry the Antigravity adapter hands to `agy`
  * reaches the gateway with the session's token, on a start and on a resume;
  * what `agy` does when a server is added to the session's list while it runs,
  * and when a 404 comes for a call or for the list; how an
@@ -28,7 +27,7 @@
  *   in front of the gateway. `agy` holds no MCP session on the era it takes,
  *   so there is none to drop at the gateway.
  * - **The token in files.** `agy` keeps the token it was given in the
- *   conversation database of the Harness Home (spec 06 section 10.5). This
+ *   conversation database of the Harness Home. This
  *   file checks only what the adapter reports.
  *
  * Skipped when there is no `agy` binary (`HERCULE_AGY_TEST_BINARY`, or `agy`
@@ -226,7 +225,7 @@ describe.skipIf(skipReason !== undefined)(
           ).toEqual([`${SERVER_NAME}__whoami`]);
           expect(readUpstreamTools(upstream), why).toEqual(["whoami"]);
 
-          // The item names the server and the tool apart (spec 06 section 6.3).
+          // The item names the server and the tool apart.
           const [call, ...others] = readCompletedMcpCalls(turn.events);
           expect(others, why).toEqual([]);
           expect(call, why).toMatchObject({

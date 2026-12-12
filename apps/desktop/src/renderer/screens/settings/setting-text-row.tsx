@@ -5,7 +5,7 @@ import type { DesktopPlatform } from "../../../ipc/platform/desktop-platform";
 /**
  * Renders one setting whose value is a long text: its label and hint above a
  * textarea the width of the section, and under them `error` when the last
- * save failed (spec 17 §Settings, The frame, Saving). The textarea grows
+ * save failed. The textarea grows
  * with its text, so it never scrolls.
  *
  * The text saves through `onCommit` as `useTextDraft` describes: when the

@@ -1,5 +1,5 @@
 /**
- * Telling a session about Discussions (spec 19 section 5.3). The discussions
+ * Telling a session about Discussions. The discussions
  * domain drafts the Discussion Input from what the session has not been told
  * yet, the sessions domain stores the row already claimed, and this use case
  * sends it and records what it told once the runner takes it. Sending waits
@@ -157,8 +157,8 @@ const make = Effect.gen(function* () {
    * - any other session is told nothing. A queued or starting session's
    *   start carries its first input, and it is told when that turn ends.
    *
-   * Nothing is sent to a session that cannot receive a Discussion Input
-   * (spec 19 section 5.1), when there is nothing to tell, or at an `entry`
+   * Nothing is sent to a session that cannot receive a Discussion Input,
+   * when there is nothing to tell, or at an `entry`
    * when the draft tells no entry. The row is stored only while the session
    * still has the status this read found, and no other input is on the wire
    * (`SessionService.storeClaimedDiscussionInput`).

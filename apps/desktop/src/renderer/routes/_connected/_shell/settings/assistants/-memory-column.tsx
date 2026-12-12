@@ -15,10 +15,10 @@ import { PlusIcon } from "../../../../../icons/plus";
 import { NewTopicDialog } from "./-new-topic-dialog";
 
 /**
- * Renders the Memory column beside an assistant's settings (spec 17
- * §Settings, Assistants), as the book draws it: the core note's size against
- * its cap with a meter, the start of the core note, one row per topic with
- * its size and gist, and how many topics there are against their cap.
+ * Renders the Memory column beside an assistant's settings, as the book
+ * draws it: the core note's size against its cap with a meter, the start of
+ * the core note, one row per topic with its size and gist, and how many
+ * topics there are against their cap.
  *
  * Edit opens the core note's page, and each topic row opens the topic's
  * page, where the text is edited. New topic, which the book does not draw,

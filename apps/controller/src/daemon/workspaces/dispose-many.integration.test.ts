@@ -1,5 +1,5 @@
 /**
- * Integration tests for `workspace.disposeMany` (spec 11, workspace). The test
+ * Integration tests for `workspace.disposeMany`. The test
  * plays the runner. What is checked here:
  *
  * - only the user may call it;

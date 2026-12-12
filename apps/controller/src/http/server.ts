@@ -395,7 +395,7 @@ const isJsonContentType = (contentType: string): boolean =>
  * (the Android app) asks for gzip alone, so it gets gzip, which it decodes
  * without a library of its own. No other coding is offered, so every client
  * can read every answer. Brotli 4 makes a transcript page smaller than gzip 6
- * and costs the same CPU or less; spec 17 ("Measured") has the figures.
+ * and costs the same CPU or less.
  *
  * The middleware only negotiates and sets headers. The platform compresses a
  * body of bytes with the asynchronous `node:zlib`, which runs on Bun's work

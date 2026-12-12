@@ -3,7 +3,7 @@
  * Connection. The source is the plugin's id, the Connection is the one the
  * ingest handle was opened for, and the actor is null: an ingested event
  * records something that happened in an external system, not a mutation any
- * actor of this system made (spec 08 §2).
+ * actor of this system made.
  */
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

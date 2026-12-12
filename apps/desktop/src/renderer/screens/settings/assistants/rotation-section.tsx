@@ -13,7 +13,7 @@ import type { DesktopPlatform } from "../../../../ipc/platform/desktop-platform"
 import "./schedule.css";
 
 /**
- * Renders an assistant's Rotation section (spec 17 §Settings, Assistants):
+ * Renders an assistant's Rotation section:
  * "At <share> of the context or <size> tokens, and daily at <hh:mm>", the
  * three limits at which its conversation moves on to a fresh session.
  *

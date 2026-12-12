@@ -10,9 +10,9 @@ import { MachinePageSoftware } from "../../../../screens/fleet/machine-page-soft
 import { ProviderLoginDialog } from "../../../../screens/provider-login";
 
 /**
- * Renders the Software section of the machine `runner`'s page (spec 17
- * §Fleet, A machine's page): its harnesses, and the accounts that sign in on
- * each machine with who is signed in here, and the tools found on it.
+ * Renders the Software section of the machine `runner`'s page: its
+ * harnesses, and the accounts that sign in on each machine with who is
+ * signed in here, and the tools found on it.
  *
  * Sign in opens the account's sign-in dialog for this machine, the one
  * Settings > Providers' account sheet opens. The `provider` live topic keeps

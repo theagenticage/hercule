@@ -154,7 +154,7 @@
    reply has no text yet. It is drawn after the paragraph rather than inside
    it, because the live hook replaces the paragraph's children as text
    streams. Unlike the book's, it does not blink: an animation keeps the
-   window drawing frames for as long as a reply is open (spec 17, rule 2). */
+   window drawing frames for as long as a reply is open. */
 .atx .streaming::after {
   content: "";
   display: inline-block;

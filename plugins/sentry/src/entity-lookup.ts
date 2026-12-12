@@ -100,8 +100,8 @@ const ISSUE_SEGMENT = `(\\d{1,${String(MAX_ISSUE_ID_DIGITS)}}|${buildShortIdSour
  * `/issues/123oops/` matches nothing.
  *
  * Words such as `UTF-8` or `SHA-256` are short ids by shape, so they match
- * too. That only costs a failed read when the user adds one, which the spec
- * accepts (spec 20 section 5.4).
+ * too. That only costs a failed read when the user adds one, which is
+ * accepted.
  */
 const MENTION = new RegExp(
   `https://(${ORGANIZATION_SLUG_SOURCE})\\.sentry\\.io/issues/${ISSUE_SEGMENT}${ADDRESS_END}` +

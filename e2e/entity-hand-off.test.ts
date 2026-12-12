@@ -1,11 +1,10 @@
 /**
  * Tests handing a thing from another system to a workflow, from its card on
- * the Inbox, through the shipped program (spec 11, `externalEntity.handOff`
- * and `externalEntity.undoHandOff`; ADR 0046): `hercule entity hand-off` and
- * `hercule entity undo-hand-off` as the user, against a real controller, with
- * every check going through the CLI's argv and `--json` output. The one read
- * the CLI hides, `task.readAttention`, is called over HTTP the way the
- * desktop app calls it.
+ * the Inbox, through the shipped program (ADR 0046): `hercule entity
+ * hand-off` and `hercule entity undo-hand-off` as the user, against a real
+ * controller, with every check going through the CLI's argv and `--json`
+ * output. The one read the CLI hides, `task.readAttention`, is called over
+ * HTTP the way the desktop app calls it.
  *
  * The journey, in the order of the tests below. Each pull request belongs to
  * one test, so the tests do not depend on each other's rows, except where a

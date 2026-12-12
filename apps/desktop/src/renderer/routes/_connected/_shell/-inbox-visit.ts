@@ -1,7 +1,7 @@
 /**
  * The Inbox visit as the screen uses it: the reader that asks the controller
  * for the pages, and the hook that gives a React screen the visit of
- * `@hercule/client-core/inbox` (spec 17 §Inbox, "The list holds still").
+ * `@hercule/client-core/inbox`.
  * Ordering, held rows and moves all live in the visit; nothing here decides
  * when a reply may be drawn.
  */

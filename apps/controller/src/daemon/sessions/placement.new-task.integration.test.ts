@@ -1,5 +1,5 @@
 /**
- * Tests `session.spawn` with `newTask` (spec 09, "A Thread started on things"):
+ * Tests `session.spawn` with `newTask`:
  * the Thread starts on a new Task made from External Entities, in the one
  * transaction that stores the session.
  *

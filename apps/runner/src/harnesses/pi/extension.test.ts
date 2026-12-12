@@ -139,7 +139,7 @@ describe("the MCP Gateway registration", () => {
   });
 });
 
-/** An output schema like the one an Agent gives a session (spec 06 section 7). */
+/** An output schema like the one an Agent gives a session. */
 const OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,

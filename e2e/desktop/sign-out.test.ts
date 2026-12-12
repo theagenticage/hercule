@@ -1,5 +1,5 @@
 /**
- * Tests Sign Out in the app menu (spec 17, §Auth and the token): the app
+ * Tests Sign Out in the app menu: the app
  * shows the sign-in screen, forgets the token, and the controller no longer
  * accepts it.
  *
@@ -45,8 +45,8 @@ describe("Sign Out", () => {
 
     await chooseMenuItem(app, "Hercule", "Sign Out");
 
-    // The sign-in screen shows at once: Sign Out never waits on the controller
-    // (spec 17), so the revoke is still on its way. Its password field marks
+    // The sign-in screen shows at once: Sign Out never waits on the controller,
+    // so the revoke is still on its way. Its password field marks
     // the screen: the new-thread screen has a "Sign in" button too when its
     // draft cannot start, and it is on screen before.
     await page.getByLabel("Password", { exact: true }).waitFor();

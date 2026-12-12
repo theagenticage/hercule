@@ -144,7 +144,7 @@
   color: var(--ink);
 }
 /* The "+" menu, 6px under its trigger. The prototype draws it on `--raised`;
-   here it is the composer menus' glass (`.pop`, menus.css), as spec 17 draws
+   here it is the composer menus' glass (`.pop`, menus.css), like
    every popover of the thread. */
 .side-pane-picker {
   inset: auto;

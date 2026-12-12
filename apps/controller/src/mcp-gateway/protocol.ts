@@ -1,11 +1,10 @@
 /**
- * The MCP wire format the gateway speaks towards a session's harness (spec 21
- * section 3.2): JSON-RPC messages, the two protocol eras, and server-sent
- * events. Everything here is pure.
+ * The MCP wire format the gateway speaks towards a session's harness:
+ * JSON-RPC messages, the two protocol eras, and server-sent events.
+ * Everything here is pure.
  *
- * Effect's `McpServer` cannot serve a list per session (spec 21 section
- * 3.11), so the gateway writes this side itself, on the message schemas of
- * Effect's `McpSchema`.
+ * Effect's `McpServer` cannot serve a list per session, so the gateway
+ * writes this side itself, on the message schemas of Effect's `McpSchema`.
  */
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

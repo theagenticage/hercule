@@ -2,7 +2,6 @@
  * A signal's blocks as plain text, for places that draw no layout, such as
  * the CLI. Every client that shows blocks as text uses this one function, so
  * the CLI and an agent's terminal never disagree about what a signal says.
- * Spec 10 §9.5 owns the blocks.
  */
 import {
   KNOWN_BLOCK_TYPES,

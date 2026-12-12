@@ -1,8 +1,8 @@
 /**
- * Whether each Changed File of one list is marked Viewed, and the marking (spec
- * 14 §Change views on the thread surface, Viewed). The marks of files with a
- * revision are kept on this machine (use-viewed-files.ts); a file with none is
- * viewed only until the list is read again.
+ * Whether each Changed File of one list is marked Viewed, and the marking. The
+ * marks of files with a revision are kept on this machine
+ * (use-viewed-files.ts); a file with none is viewed only until the list is read
+ * again.
  */
 import { useEffect, useState } from "react";
 import { keyViewedFile } from "@hercule/client-core/changes";

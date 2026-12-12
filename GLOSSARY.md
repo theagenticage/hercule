@@ -1,6 +1,6 @@
 # Hercule
 
-Ubiquitous language for Hercule, a self-hosted agent orchestration platform. This glossary is the vocabulary the v1 spec is written in.
+Ubiquitous language for Hercule, a self-hosted agent orchestration platform. This glossary is the vocabulary the tickets, the ADRs and the code are written in.
 
 ## Language
 
@@ -97,7 +97,7 @@ One run of a harness-backed agent: its process, context and transcript, resumabl
 _Avoid_: execution, chat, conversation (reserved for an assistant's exchange in one channel container); "new session on resume", "continue to resume", "exited = unrecoverable" (an exited session whose transcript is still on its runner is resumed in place, under its own id, by the next input)
 
 **Thread**:
-A session with no Agent behind it, driven by hand. The user starts it, or a session holding the `thread.start` grant starts it for the user. A Thread the user starts takes the user's thread defaults; one a session starts copies the calling session. One exception, for both: a Thread started in a Project whose Model Profile has a default entry starts on that entry when the call names no model ([spec 06 section 17.9](./docs/spec/06-providers.md#179-a-projects-profile-and-how-a-new-thread-starts)). *(Amended 2026-11-20, [#1207](https://github.com/theagenticage/hercule/issues/1207).)* Its list of MCP Servers starts the same way: one the user starts takes the list chosen on its Draft Thread, else its Project's, else the default list in Settings; one a session starts copies the calling session's list ([spec 21](./docs/spec/21-mcp.md)). Nothing outlives it, nothing about it is named or reusable. A Thread always belongs to a Task. The bare word always means this; a Codex thread or a Slack thread is always qualified.
+A session with no Agent behind it, driven by hand. The user starts it, or a session holding the `thread.start` grant starts it for the user. A Thread the user starts takes the user's thread defaults; one a session starts copies the calling session. One exception, for both: a Thread started in a Project whose Model Profile has a default entry starts on that entry when the call names no model. *(Amended 2026-11-20, [#1207](https://github.com/theagenticage/hercule/issues/1207).)* Its list of MCP Servers starts the same way: one the user starts takes the list chosen on its Draft Thread, else its Project's, else the default list in Settings; one a session starts copies the calling session's list. Nothing outlives it, nothing about it is named or reusable. A Thread always belongs to a Task. The bare word always means this; a Codex thread or a Slack thread is always qualified.
 _Avoid_: interactive session, chat-first session, chat (reserved for a possible non-agentic conversation surface); thread for a pull request's discussion of lines (that is a Review Thread)
 
 **Role**:
@@ -448,7 +448,7 @@ What a runner measures about its machine every minute, because it changes: free 
 _Avoid_: watermark (the old name of the report; now only the disk limit), readings, stats, telemetry
 
 **Runner Problem**:
-*(Added 2026-12-01, [#1116](https://github.com/theagenticage/hercule/issues/1116).)* Something wrong on a runner's machine that Hercule cannot fix by itself and the user can: the controller's local runner stopped, or a runner could not remove a folder. Part of the runner's record (`problems`). The runner reports the folders it could not remove; the controller records its local runner's exits itself. Each clears by itself once the cause is gone: the runner says hello again, or the folder is gone. The desktop app shows it as a red dot and says what it is on the machine's page. Not a Notification and not an audit entry. [Spec 03 §Runner Problems](./docs/spec/03-controller-and-runners.md#9-runner-problems).
+*(Added 2026-12-01, [#1116](https://github.com/theagenticage/hercule/issues/1116).)* Something wrong on a runner's machine that Hercule cannot fix by itself and the user can: the controller's local runner stopped, or a runner could not remove a folder. Part of the runner's record (`problems`). The runner reports the folders it could not remove; the controller records its local runner's exits itself. Each clears by itself once the cause is gone: the runner says hello again, or the folder is gone. The desktop app shows it as a red dot and says what it is on the machine's page. Not a Notification and not an audit entry.
 _Avoid_: alert, fault, health, warning
 
 **Promotion**:
@@ -502,7 +502,7 @@ The models one Provider Account may use, as last read for it, each with the date
 _Avoid_: catalog (bare; that is the plugin catalog), model list
 
 **Default Selection**:
-The models a Provider Account brings into a Model Profile when it joins one: the provider's current models as its catalog source lists them, or none for a provider with hundreds. A model that newly enters it is announced as new. *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* A provider may also say that only the current models of one maker enter it. Google does, because it resells models of other makers and its menu starts with Google's own ([spec 06 section 17.3](./docs/spec/06-providers.md)).
+The models a Provider Account brings into a Model Profile when it joins one: the provider's current models as its catalog source lists them, or none for a provider with hundreds. A model that newly enters it is announced as new. *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* A provider may also say that only the current models of one maker enter it. Google does, because it resells models of other makers and its menu starts with Google's own.
 _Avoid_: featured models, recommended models
 
 **Model Profile**:
@@ -522,7 +522,7 @@ The session-level permission axis a harness adapter enforces: approval-required,
 _Avoid_: permission mode (vendor term), runtime mode
 
 **Capability Snapshot**:
-What one runner found out about one Provider Account in one harness: whether it is signed in and as whom, and the models it lists. Never obtained by creating or mutating a harness conversation. *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* One exception may be needed: Antigravity's probe opens a conversation, sends no prompt and closes it, if `agy` lists its models in no other way ([spec 06 section 3.2](./docs/spec/06-providers.md)).
+What one runner found out about one Provider Account in one harness: whether it is signed in and as whom, and the models it lists. Never obtained by creating or mutating a harness conversation. *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* One exception may be needed: Antigravity's probe opens a conversation, sends no prompt and closes it, if `agy` lists its models in no other way.
 _Avoid_: provider status
 
 **Text Generation**:

@@ -7,9 +7,9 @@ import {
 import { ChevronRightIcon } from "../../../icons/chevron-right";
 
 /**
- * What a Connection row says about the MCP server its plugin offers (spec 17
- * §Settings, Connections): one small line under the account, that leads to
- * the server in Settings > MCP servers. It is no switch.
+ * What a Connection row says about the MCP server its plugin offers: one
+ * small line under the account, that leads to the server in Settings > MCP
+ * servers. It is no switch.
  */
 export interface AgentTools {
   /** "agent tools off", "agent tools on", "agent tools: needs sign-in" or "agent tools: not available". */

@@ -1,6 +1,6 @@
 /**
  * The desktop perf script's Fleet scenario: what the Fleet screens cost, row by
- * row of spec 17 §What Fleet costs.
+ * row of its budget.
  *
  * The seed (see `seedFleet` and `buildFleetDatabaseWrite`):
  *
@@ -952,7 +952,7 @@ export function reportFleetLaunch(measured: FleetLaunch): void {
 
 /**
  * Prints the size of the JSON the Fleet reads answer with, read from Node as
- * the signed-in user, for spec 17's Memory row: every runner, every open
+ * the signed-in user, for the Memory row: every runner, every open
  * session, the hour points of the last 7 days and one machine's five-minute
  * points of the last 24 hours.
  */

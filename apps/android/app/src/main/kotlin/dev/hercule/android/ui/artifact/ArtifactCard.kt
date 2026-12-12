@@ -33,7 +33,7 @@ val LocalArtifactOpener = staticCompositionLocalOf<(MarkdownInline.Artifact) -> 
 /**
  * Draws [artifact] where a message shows it: a card with its title, its revision and Open, which
  * opens it full screen through [LocalArtifactOpener]. The page itself is never drawn in the
- * thread (spec 18, Artifacts).
+ * thread.
  */
 @Composable
 fun ArtifactCard(artifact: MarkdownInline.Artifact) {

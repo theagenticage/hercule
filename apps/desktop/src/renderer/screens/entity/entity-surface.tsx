@@ -1,6 +1,6 @@
 /**
- * The Entity surface: one linked External Entity in the thread's side pane
- * (spec 17 §Change views, The Entity surface). The side pane loads this
+ * The Entity surface: one linked External Entity in the thread's side pane.
+ * The side pane loads this
  * module with `import()` the first time an Entity tab opens, so none of it
  * is in the first screen's chunk.
  *

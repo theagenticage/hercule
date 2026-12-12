@@ -1,6 +1,6 @@
 /**
  * The streaming tail of a thread: the text of an assistant message that the
- * token tap has delivered and no stream row holds yet (spec 14 §Live model).
+ * token tap has delivered and no stream row holds yet.
  * It holds no framework state, so the web and the desktop wrap the same rules
  * in their own hooks and paint the text however they like.
  *

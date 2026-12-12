@@ -1,7 +1,7 @@
 /**
- * Reads a Wiki Page's history for the open page's History list (spec 19
- * section 8.2): which revision is current, which revisions renamed the page,
- * and how many older revisions the list leaves out.
+ * Reads a Wiki Page's history for the open page's History list: which
+ * revision is current, which revisions renamed the page, and how many older
+ * revisions the list leaves out.
  *
  * It is a subpath export of its own and not part of the package's index,
  * because only the Wiki screen, which loads lazily, uses it.

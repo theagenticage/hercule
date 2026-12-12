@@ -1,10 +1,9 @@
 /**
  * The hand-built scenarios of the sidebar parity fixture, which
  * `gen-sidebar-parity-fixtures.ts` runs through client-core's sidebar and the
- * Android app's `SidebarParityTest` through its port (spec 18, "Logic ported
- * from client-core"). Each scenario holds the sessions, projects and runners
- * as the phone's reads return them, and the choices it is shown under besides
- * the default ones.
+ * Android app's `SidebarParityTest` through its port. Each scenario holds the
+ * sessions, projects and runners as the phone's reads return them, and the
+ * choices it is shown under besides the default ones.
  *
  * Times are minutes after 09:00 on the fixture's day (`at`), and every
  * scenario's `now` is minute 60.

@@ -2,7 +2,7 @@
  * The way the Fleet page shows its machines, which the window remembers while
  * the user moves between pages. It lives in this module, not in the page's
  * state, because the page is unmounted when a machine's page opens. A new
- * window starts with the grid (spec 17 §Fleet).
+ * window starts with the grid.
  */
 
 /** How the Machines section draws the machines: as cards or as table rows. */

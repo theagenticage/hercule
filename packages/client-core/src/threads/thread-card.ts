@@ -1,5 +1,5 @@
 /**
- * The Thread Card (spec 17 §Change views): what sits beside a thread's
+ * The Thread Card: what sits beside a thread's
  * transcript and answers where the work is, what is active, what else is
  * linked and who works on it. `buildThreadCard` builds it from reads an app
  * already holds and `externalEntity.listForTask`, and holds the whole
@@ -673,7 +673,7 @@ export const splitSiblings = (
 
 /**
  * Builds the card of the thread `inputs.session` (see the module's comment
- * for its rules and spec 17 §Change views for its groups):
+ * for its rules):
  *
  * - Where: the runner, then one row per checkout; left out without a workspace.
  * - Active work: the Changes per checkout, then the promoted entities

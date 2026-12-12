@@ -1,8 +1,8 @@
 /**
- * Tests the Storage section of a machine's page (spec 17 §Fleet, A machine's
- * page, point 5): the head with the free space and the forecast, the parts of
- * the disk, the largest idle workspaces with the Threads that name them, the
- * state of a runner that is too old to measure, and when the section reads.
+ * Tests the Storage section of a machine's page: the head with the free space
+ * and the forecast, the parts of the disk, the largest idle workspaces with
+ * the Threads that name them, the state of a runner that is too old to
+ * measure, and when the section reads.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";

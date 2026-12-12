@@ -1,6 +1,5 @@
 /**
- * Measures what the Office's arrivals and departures cost, for spec 17 §What
- * every session in the Office costs:
+ * Measures what the Office's arrivals and departures cost:
  * `pnpm --filter @hercule/desktop perf:office-arrivals`. It takes about a
  * minute and does not run the scenarios of `perf:office`. See
  * scripts/office-arrivals-capture.ts for what it reads.

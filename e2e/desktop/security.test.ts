@@ -1,9 +1,9 @@
 /**
- * Tests the desktop app's security baseline from outside (spec 17, §Security
- * baseline and §Content-Security-Policy): the page's policy, the window's web
- * preferences, navigation, new windows, permissions, the IPC checks, and the
- * stored token's tie to its controller. The refused command-line arguments
- * need the release package, so `refused-arguments.test.ts` tests them.
+ * Tests the desktop app's security baseline from outside: the page's policy,
+ * the window's web preferences, navigation, new windows, permissions, the IPC
+ * checks, and the stored token's tie to its controller. The refused
+ * command-line arguments need the release package, so
+ * `refused-arguments.test.ts` tests them.
  *
  * Every test starts the packaged test package with a fresh user data directory.
  * Nothing here opens the developer's browser: a test that could reach
@@ -30,8 +30,7 @@ import {
 const APP_ORIGIN = "app://hercule";
 
 /**
- * The policy for a page with no saved controller, exactly as spec 17
- * (§Content-Security-Policy) writes it: `connect-src` and `frame-src` are `'none'`.
+ * The policy for a page with no saved controller, exactly as main writes it: `connect-src` and `frame-src` are `'none'`.
  */
 const POLICY_WITHOUT_CONTROLLER =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; frame-src 'none'; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
@@ -372,7 +371,7 @@ describe("permissions", () => {
    * though main denies it the local-network permissions. The day an Electron
    * release turns the checks on, this test fails, and main's permission
    * handler must then grant `local-network-access`, `local-network` and
-   * `loopback-network` to app://hercule alone (spec 17, §Security baseline).
+   * `loopback-network` to app://hercule alone.
    */
   it("reaches a loopback controller with every permission denied", async () => {
     const controller = await startServerForTest((_request, response) => {

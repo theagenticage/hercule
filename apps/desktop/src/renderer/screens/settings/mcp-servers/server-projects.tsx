@@ -1,5 +1,5 @@
 /**
- * The Projects section of a server's page (spec 17 §Settings, MCP servers):
+ * The Projects section of a server's page:
  * one row for each project and one for the threads without a project, each
  * with a checkbox that says whether its list names the server. This is the
  * one place a project is given a server.

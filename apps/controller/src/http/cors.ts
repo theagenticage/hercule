@@ -1,6 +1,6 @@
 /**
  * CORS for the desktop app. The controller lets exactly one other origin read
- * its responses: the desktop app's page, at `app://hercule` (spec 13 §1).
+ * its responses: the desktop app's page, at `app://hercule`.
  *
  * The desktop app's page is not served by the controller, so the browser
  * engine lets the page read a response only when the response names the

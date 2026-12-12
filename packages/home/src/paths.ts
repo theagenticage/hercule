@@ -95,7 +95,7 @@ export const isInSession = (env: Env): boolean => env["HERCULE_SESSION"] === "1"
  * the process runs inside a session and neither `--home` nor `HERCULE_HOME`
  * names a Home.
  *
- * A session never gets `HERCULE_HOME` from its runner (spec 06 section 9.3),
+ * A session never gets `HERCULE_HOME` from its runner,
  * so inside a session the default Home is a guess. On the user's own machine
  * that guess is their live Home, even when the session's own controller runs
  * on a scratch Home. An agent that starts a controller or a runner to test

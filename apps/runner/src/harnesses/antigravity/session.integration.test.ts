@@ -14,7 +14,7 @@
  * built from nothing: a temporary `HOME` and a short `PATH`.
  *
  * Each test drives the adapter only through `HarnessAdapter`, and states the
- * spec rule it proves (spec 06 sections 6.2, 6.5, 8.1 and 10.5). When a test
+ * spec rule it proves. When a test
  * fails, its message lists the events `agy` produced, so that the failure says
  * what `agy` did.
  */
@@ -83,7 +83,7 @@ const TEST_MS = 120_000;
 /** How long a wait for one thing from `agy` lasts. It stays below `TEST_MS`, so the wait's own message wins. */
 const WAIT_MS = 100_000;
 
-/** How long `agy` gets to end a turn after an interrupt (spec 06 section 6.2). */
+/** How long `agy` gets to end a turn after an interrupt. */
 const INTERRUPT_MS = 5_000;
 
 type Event<Tag extends HarnessEvent["_tag"]> = Extract<HarnessEvent, { _tag: Tag }>;
@@ -561,7 +561,7 @@ describe.skipIf(skipReason !== undefined)(
     : `Antigravity sessions on the real agy and a real model (skipped: ${skipReason})`,
   () => {
     it(
-      "opens a file_change_approval and a command_approval under approval-required, and runs both once allowed (spec 06 section 8.1)",
+      "opens a file_change_approval and a command_approval under approval-required, and runs both once allowed",
       async () => {
         const session = await startLiveSession({ accessMode: "approval-required" });
         writeFileSync(join(session.cwd, "notes.txt"), "old\n");
@@ -590,7 +590,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "continues the turn after a denied command: the model answers, the command did not run, and the item is declined (spec 06 section 6.5)",
+      "continues the turn after a denied command: the model answers, the command did not run, and the item is declined",
       async () => {
         const session = await startLiveSession({ accessMode: "approval-required" });
 
@@ -621,7 +621,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "ends a running command's turn as interrupted within 5 seconds, and the session takes the next input (spec 06 section 6.2)",
+      "ends a running command's turn as interrupted within 5 seconds, and the session takes the next input",
       async () => {
         const session = await startLiveSession({ accessMode: "full-access" });
         const sent = await run(
@@ -654,7 +654,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "resolves an open approval as cancel and ends the turn as interrupted when the turn is interrupted (spec 06 section 6.5)",
+      "resolves an open approval as cancel and ends the turn as interrupted when the turn is interrupted",
       async () => {
         const session = await startLiveSession({ accessMode: "approval-required" });
         const sent = await run(
@@ -686,7 +686,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "forks a stopped conversation in a new process whose commands ask for approval, not the subagent's denial (spec 06 section 2)",
+      "forks a stopped conversation in a new process whose commands ask for approval, not the subagent's denial",
       async () => {
         const parent = await startLiveSession({ accessMode: "full-access" });
         await runTurn(parent, "Reply with the single word OK.");
@@ -713,7 +713,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "applies the instructions in spec.systemPrompt, applies the ones given on a resume instead, and keeps the conversation without replaying the old events (spec 06 sections 9.2 and 10.5)",
+      "applies the instructions in spec.systemPrompt, applies the ones given on a resume instead, and keeps the conversation without replaying the old events",
       async () => {
         const systemPrompt =
           "The secret word is PELICAN. When asked for the secret word, reply with it alone.";
@@ -786,7 +786,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "fails a resume of a conversation agy does not have with ResumeTranscriptMissing (spec 06 section 4.1)",
+      "fails a resume of a conversation agy does not have with ResumeTranscriptMissing",
       async () => {
         const id = crypto.randomUUID();
         eventsBySession.set(id, []);
@@ -812,7 +812,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "asks nothing for an edit inside the workspace under auto-accept-edits, whose mode agy confirmed (spec 06 section 8.1)",
+      "asks nothing for an edit inside the workspace under auto-accept-edits, whose mode agy confirmed",
       async () => {
         const session = await startLiveSession({ accessMode: "auto-accept-edits" });
 
@@ -833,7 +833,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "opens a multi-select question Request, and answering with two labels reaches the agent (spec 06 section 6.5)",
+      "opens a multi-select question Request, and answering with two labels reaches the agent",
       async () => {
         const session = await startLiveSession({ accessMode: "approval-required" });
         const mark = eventsOf(session.id).length;
@@ -871,7 +871,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "asks nothing for a command under full-access (spec 06 section 8.1)",
+      "asks nothing for a command under full-access",
       async () => {
         const session = await startLiveSession({ accessMode: "full-access" });
 
@@ -892,7 +892,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "opens a question Request for the agent's question tool, and a chosen option reaches the agent (spec 06 section 6.5)",
+      "opens a question Request for the agent's question tool, and a chosen option reaches the agent",
       async () => {
         const session = await startLiveSession({ accessMode: "approval-required" });
         const mark = eventsOf(session.id).length;
@@ -938,7 +938,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "switches the model for one input, and refuses an unknown model with ModelChangeRefused while the session keeps running (spec 06 section 6.2)",
+      "switches the model for one input, and refuses an unknown model with ModelChangeRefused while the session keeps running",
       async () => {
         const session = await startLiveSession({ accessMode: "full-access" });
 
@@ -978,7 +978,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "sends an attached image to the model, which describes its colour (spec 06 section 6.2)",
+      "sends an attached image to the model, which describes its colour",
       async () => {
         const session = await startLiveSession({ accessMode: "full-access" });
         const png = buildSolidPng(32, [255, 0, 0]);
@@ -1008,7 +1008,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "shows the image a read of a picture showed the model, uploaded from agy's own copy (spec 06 section 10.5)",
+      "shows the image a read of a picture showed the model, uploaded from agy's own copy",
       async () => {
         const uploaded: Array<Buffer> = [];
         const uploader: AttachmentUploader = {
@@ -1058,7 +1058,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
-      "runs the library skill and the repository skill an input names with no approval, gives the model the user's instructions and the Hercule skill, and after a resume runs a skill of the new session skills folder (spec 06 sections 9.3, 9.4 and 10.5)",
+      "runs the library skill and the repository skill an input names with no approval, gives the model the user's instructions and the Hercule skill, and after a resume runs a skill of the new session skills folder",
       async () => {
         const library: ProbeSkill = {
           name: "probe-lib",
@@ -1156,7 +1156,7 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     // The tests below run the hook Hercule ships into the Harness Home, as
-    // `hercule antigravity-pre-tool-hook` from source (spec 06 section 8.1).
+    // `hercule antigravity-pre-tool-hook` from source.
     describe("the pre-tool hook", () => {
       /** Asks for the edit tool in neutral words, because a model once refused a plain request to write a hooks file. */
       const buildWritePrompt = (path: string, content: string): string =>
@@ -1325,8 +1325,8 @@ describe.skipIf(skipReason !== undefined)(
     });
 
     /*
-     * Subagents and steering, as `agy` writes them in its own session files
-     * (spec 06 sections 6.2, 13.5 to 13.7). A turn that fails because the
+     * Subagents and steering, as `agy` writes them in its own session files.
+     * A turn that fails because the
      * network is cut has no test here: it needs a proxy between `agy` and
      * Google, and the recording `failed-turn-network-watch.jsonl`, replayed in
      * `session.recordings.test.ts`, already covers it.
@@ -1350,7 +1350,7 @@ describe.skipIf(skipReason !== undefined)(
         );
 
       it(
-        "shows a subagent as a subagent in Full access: its turn, its command, its tokens (spec 06 section 13.5)",
+        "shows a subagent as a subagent in Full access: its turn, its command, its tokens",
         async () => {
           const session = await startLiveSession({ accessMode: "full-access" });
           const marker = `SUBMARK${String(Date.now())}`;
@@ -1425,7 +1425,7 @@ describe.skipIf(skipReason !== undefined)(
       );
 
       it(
-        "refuses a subagent's command in Approval required with the reason, and and opens no Request for the subagent (spec 06 section 13.6)",
+        "refuses a subagent's command in Approval required with the reason, and and opens no Request for the subagent",
         async () => {
           const session = await startLiveSession({ accessMode: "approval-required" });
           const sent = await run(
@@ -1482,7 +1482,7 @@ describe.skipIf(skipReason !== undefined)(
       );
 
       it(
-        "takes a second input into the running turn as a steer (spec 06 section 6.2)",
+        "takes a second input into the running turn as a steer",
         async () => {
           const session = await startLiveSession({ accessMode: "full-access" });
           const first = await run(
@@ -1527,7 +1527,7 @@ describe.skipIf(skipReason !== undefined)(
       // waiting for a permission or question answer") is not exercised here: the recording
       // `steer-during-request.jsonl` in `packages/acp/src/recordings/` is its evidence.
       it(
-        "refuses a second input locally while a Request is open, and the turn goes on to complete once the Request is allowed (spec 06 section 6.2)",
+        "refuses a second input locally while a Request is open, and the turn goes on to complete once the Request is allowed",
         async () => {
           const session = await startLiveSession({ accessMode: "approval-required" });
           const first = await run(

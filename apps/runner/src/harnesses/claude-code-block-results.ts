@@ -4,7 +4,7 @@
  * code execution, ...) and an MCP call made through the API connector return
  * their result as a content block of an assistant message, in a shape of its
  * own for each tool. A client must not need to know those shapes, so the runner
- * writes each one as readable text (spec 06 section 6.3).
+ * writes each one as readable text.
  *
  * The converters read only what a person would want to see. They leave out
  * `encrypted_content` and other opaque data. The vendor's whole block stays in

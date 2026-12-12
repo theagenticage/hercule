@@ -1,6 +1,6 @@
 /**
  * Tests Settings > Appearance in the packaged app, signed in to a real
- * controller (spec 17 §Settings, Appearance):
+ * controller:
  *
  * - a theme picked on the page repaints the window's background at once;
  * - a theme and a Glass level picked on the page are saved on this Mac, and

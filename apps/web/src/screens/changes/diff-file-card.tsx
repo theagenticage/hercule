@@ -1,11 +1,10 @@
 /**
- * One file of a diff, as the Changes surface draws it (spec 14 §Change views
- * on the thread surface): its sticky header and, while it is unfolded, its
- * diff with the Review Comments and outside review threads on it. It reads
- * nothing: the caller gives it the file, its diff once read, and what the
- * user can do with it, so a checkout's file read from the runner
- * (`DiffFile`) and a pull request's file read from its source
- * (`EntityReview`) draw alike.
+ * One file of a diff, as the Changes surface draws it: its sticky header
+ * and, while it is unfolded, its diff with the Review Comments and outside
+ * review threads on it. It reads nothing: the caller gives it the file, its
+ * diff once read, and what the user can do with it, so a checkout's file
+ * read from the runner (`DiffFile`) and a pull request's file read from its
+ * source (`EntityReview`) draw alike.
  */
 import {
   useEffect,

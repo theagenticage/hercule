@@ -1,7 +1,7 @@
 /**
  * The desktop perf script's subagent scenario: one plain launch of the app on
  * a thread with 20 subagents, 4 of them running, which measures the rows of
- * spec 17 §What subagents cost that a script can measure:
+ * the subagents' budget that a script can measure:
  *
  * - processes and memory, with the side pane closed and then open on its 20
  *   rows (see `measureSubagentLaunch`);
@@ -761,7 +761,7 @@ function formatRowChanges(durations: DurationCounts, ids: readonly string[]): st
   return ids.map((id) => `${id} ${String(durations.byRow.get(id) ?? 0)}`).join(", ");
 }
 
-/** Prints what the subagent scenario measured, against spec 17 §What subagents cost. */
+/** Prints what the subagent scenario measured, against the subagents' budget. */
 export function reportSubagentLaunch(measured: SubagentLaunch): void {
   const { runningVisible, runningHidden, endedVisible, endedHidden } = measured;
   const closed = sumMemories(measured.memoryPaneClosed);

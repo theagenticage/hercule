@@ -226,7 +226,7 @@ export const REPROMPT = `You must call ${SUBMIT_RESULT_TOOL} with your answer; d
 /**
  * How many times the runner re-prompts one turn before it reports that the
  * turn gave no answer. More re-prompts would risk a session that never ends.
- * Two is the default spec 06 section 7 sets for pi.
+ * Two is the default for pi.
  */
 const MAX_REPROMPTS = 2;
 
@@ -240,7 +240,7 @@ const MAX_REPROMPTS = 2;
  * After that the turn ends, and its last answer is validated as the result.
  *
  * This is one of the two limits on a pi turn with an output schema;
- * `MAX_REPROMPTS` above is the other (spec 06 section 7).
+ * `MAX_REPROMPTS` above is the other.
  */
 const MAX_REFUSED_ANSWERS = 3;
 
@@ -249,14 +249,14 @@ const MAX_REFUSED_ANSWERS = 3;
  * calls at the same time, and each subagent is a pi process with its own
  * model calls, so a model that asked for many at once could exhaust the
  * machine or the key's rate limit. A call over the limit fails at once and
- * the agent can try again later (spec 06 section 13.7).
+ * the agent can try again later.
  */
 const MAX_RUNNING_SUBAGENTS = 4;
 
 /**
  * How many levels of subagents a session may have below its own agent. An
  * agent at this depth gets no `subagent` tool, so a subagent's subagent cannot
- * start another (spec 06 section 13.7).
+ * start another.
  */
 const MAX_SUBAGENT_DEPTH = 2;
 
@@ -836,7 +836,7 @@ const buildArgv = (
     // it, which is accepted. A session without one runs in an empty scratch
     // directory and reads no context file, so no stray file on this runner can
     // reach it. Either way the agent directory pi also reads is the session's
-    // private folder, never the user's own (spec 06 section 9.1). A Thread that sees the
+    // private folder, never the user's own. A Thread that sees the
     // user's material gets the user's instructions file through its own flag,
     // after the Agent's own system prompt.
     ...(spec.workspaceId === null ? ["--no-context-files"] : []),
@@ -884,7 +884,7 @@ const buildArgv = (
     // not into an agent directory.
     //
     // A session with a library skills folder loads the skills in it, which
-    // come from the Skill Library (spec 06 section 9.4). A subagent loads them
+    // come from the Skill Library. A subagent loads them
     // too, because it does part of the session's work and gets everything else
     // the session's own process gets but the Agent's instructions. The runner
     // removes the folder once the session exits. The session's subagents are
@@ -892,7 +892,7 @@ const buildArgv = (
     // still shutting down can lose the folder. Only a process that is ending
     // ever sees that.
     //
-    // The skills of the session's repositories (spec 06 section 9.4) go after
+    // The skills of the session's repositories go after
     // the library's, one `--skill` per checkout that has any. The order
     // matters: pi keeps the first skill of a name and silently drops every
     // later one. So a library skill wins a bare name over a repository skill,
@@ -900,7 +900,7 @@ const buildArgv = (
     // checkout wins.
     ...listSkillFolders(ctx).flatMap((folder) => ["--skill", join(folder, "skills")]),
     // A Thread on the controller's local runner also sees the user's own
-    // prompt templates and instructions (spec 06 section 9.1). The user's own
+    // prompt templates and instructions. The user's own
     // skills never load: a Thread's skills come from the Skill Library. The
     // user's extensions never load either, even for a Thread.
     //
@@ -1396,7 +1396,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     sessions.delete(sessionId);
     // A subagent never outlives its session. No event is made up for its
     // turn: the controller stops every running subagent when the session
-    // exits (spec 06 section 13.2).
+    // exits.
     endAllSubagents(held);
     // Nobody can answer an approval on a session that is gone. Cancel it
     // instead of denying it, because nobody decided.

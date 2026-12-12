@@ -1,6 +1,6 @@
 /**
  * The messages on their way into a session, drawn under its last turn until
- * their inputs read `delivered` (spec 14 §The thread surface).
+ * their inputs read `delivered`.
  */
 import type { JSX } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";

@@ -1,6 +1,6 @@
 /**
  * Tests that a Thread forks through the release binary, on every harness that
- * declares fork (spec 06 section 2): `hercule session continue <id> --mode
+ * declares fork: `hercule session continue <id> --mode
  * fork` on a stopped Thread starts a new session that knows what its parent
  * was told, and the parent does not learn what the fork was told.
  *

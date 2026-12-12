@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Measures how fast the runner reads a checkout's changes (spec 03 section
- * 6.10), so a change to that code can be shown to help or hurt.
+ * Measures how fast the runner reads a checkout's changes, so a change to
+ * that code can be shown to help or hurt.
  *
  * It builds one realistic checkout out of real git repositories (nothing
  * fakes git, as in `read.integration.test.ts`): 300 TypeScript files on

@@ -34,7 +34,7 @@ const GITHUB_MARK_PATH =
 /**
  * The unqualified id, which the host prefixes to make `github/github`.
  *
- * The default intervals are spec 08 section 5.1's. The floors are this
+ * The floors are this
  * plugin's: the notifications feed may not go below its default because
  * GitHub's `X-Poll-Interval` is 60 seconds, and the others stay well
  * inside the hourly quota at their floor.

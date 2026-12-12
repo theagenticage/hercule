@@ -1099,8 +1099,8 @@ const make = Effect.gen(function* () {
    * but a run's ending and an assistant's stop call this after their own
    * request or transaction is over. The stop then waits while frozen, and
    * never happens once the controller is sealed. A stop still waiting at the
-   * seal is lost, like a runner's report that arrives after the copy (spec
-   * 03 section 8.2); the session then ends by its own idle timeout.
+   * seal is lost, like a runner's report that arrives after the copy; the
+   * session then ends by its own idle timeout.
    */
   const stopSession = (
     session: StoredSession,
@@ -1346,8 +1346,7 @@ const make = Effect.gen(function* () {
      * first input's id and what has happened to it since, and does nothing
      * else. The key is looked up in the transaction that stores the input,
      * after the grant checks and the decode. A repeat of an input that was
-     * cancelled fails with `InvalidState`. Spec 11, "Retrying a call", has the
-     * full rules.
+     * cancelled fails with `InvalidState`.
      *
      * With `context`, the input carries Review Comments of the session. A
      * session caller also needs `review.read` and `session.read`, checked

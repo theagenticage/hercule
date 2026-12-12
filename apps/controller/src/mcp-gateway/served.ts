@@ -1,5 +1,5 @@
 /**
- * What one session is served (spec 21 section 3.3): the tools of the servers
+ * What one session is served: the tools of the servers
  * in its list that may be served, under the gateway's names, with the one-line
  * instructions. `tools/list`, the instructions and `list_changed` all derive
  * from the same selection of servers, so they can never disagree.

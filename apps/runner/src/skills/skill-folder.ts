@@ -1,6 +1,6 @@
 /**
  * Checks everything inside a repository skill's folder before the runner
- * offers the skill (spec 06 section 9.4).
+ * offers the skill.
  *
  * A harness does not only load the `SKILL.md` it is pointed at. Codex scans an
  * extra skills root recursively and follows links, so it also loads a skill

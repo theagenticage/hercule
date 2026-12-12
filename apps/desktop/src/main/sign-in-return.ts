@@ -1,6 +1,6 @@
 /**
  * The SignInReturn service: catches the browser's return from an MCP server's
- * sign-in (spec 17, "The IPC contract" and "Settings > MCP servers").
+ * sign-in.
  *
  * The sign-in sends the user's browser to the MCP server's authorization
  * page, and that page sends the browser back to a redirect URI the app named.

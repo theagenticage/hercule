@@ -1,5 +1,5 @@
 /**
- * The MCP Gateway (spec 21 section 3): the one MCP endpoint every session's
+ * The MCP Gateway: the one MCP endpoint every session's
  * harness is given, in place of the servers themselves. It knows the session
  * from its Session Token, serves the tools of the servers in that session's
  * list under its own names, and forwards each call through the catalogue.

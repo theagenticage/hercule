@@ -1,7 +1,7 @@
 /**
  * The Projects section of a server's page: one box for each project, and one
  * for the threads that have no project, each ticked while its list names the
- * server (spec 17, Settings > MCP servers).
+ * server.
  */
 import type { Project } from "@hercule/contract";
 import { formatNameList } from "../name-list";

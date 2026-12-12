@@ -1,7 +1,7 @@
 /**
  * The key prefix of every read from a linked thing's source, and what keeps
- * those reads from being shown stale after their Entity tab was closed
- * (spec 17 §Change views). An open Entity tab, and the Changes overlay, read
+ * those reads from being shown stale after their Entity tab was closed.
+ * An open Entity tab, and the Changes overlay, read
  * their source again on a push that names the thing (`useEntityPush`); a tab
  * that is closed hears no push, so its reads, kept for a while in the cache,
  * would show what the source held when the tab closed. A push marks them

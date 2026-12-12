@@ -1,7 +1,7 @@
 /**
  * The desktop perf script's Workflows scenarios, on 50 workflows listed and
  * 50 live runs across 10 of them. Two plain launches measure the rows of
- * spec 17 §What Workflows costs that a script can measure. The first opens
+ * the workflows' budget that a script can measure. The first opens
  * the workflow list alone:
  *
  * - processes and memory with the list open;
@@ -1586,7 +1586,7 @@ const LIST_PUSH_READS = {
   },
 } as const;
 
-/** What a piece of work's motion may play, by spec 17's limits on it. */
+/** What a piece of work's motion may play, by the limits on it. */
 interface MotionBudget {
   /** How many animations of each name must play at least, so a motion that never played fails. */
   readonly required: Readonly<Record<string, number>>;
@@ -1648,7 +1648,7 @@ function buildMotionRow(label: string, motion: MotionCost, budget: MotionBudget)
   ];
 }
 
-/** Prints what the workflow list scenario measured, against the limits spec 17 sets. */
+/** Prints what the workflow list scenario measured, against its limits. */
 export function reportWorkflowWork(measured: WorkflowWork): void {
   const { opening, pushes } = measured;
   const rounds = pushes.reads.liveRuns / LIVE_RUN_READS;
@@ -1744,7 +1744,7 @@ function buildTodayTimelineRows(measured: OpenWorkflowWork): BudgetRow[] {
   ];
 }
 
-/** Prints what the open workflow scenario measured, against the limits spec 17 sets. */
+/** Prints what the open workflow scenario measured, against its limits. */
 export function reportOpenWorkflowWork(measured: OpenWorkflowWork): void {
   const budgets: BudgetRow[] = [
     ...buildAtRestRows(
@@ -1784,7 +1784,7 @@ export function reportOpenWorkflowWork(measured: OpenWorkflowWork): void {
       dayRuns: { count: 1, text: "1 a push: the day, one page of 500" },
     }),
     // The lanes' fade, and a sweep and a mark's pop for each of the first 8
-    // bars: exactly 17, all within the 640ms spec 17 allows. The bars start
+    // bars: exactly 17, all within the 640ms allowed. The bars start
     // one after another, so only the whole span has a limit.
     buildMotionRow("The 300-run day's arrival", measured.dayArrival, {
       required: { "lanes-in": 1, "bar-line-sweep": 8, "mark-in": 8 },
@@ -1801,7 +1801,7 @@ export function reportOpenWorkflowWork(measured: OpenWorkflowWork): void {
   );
 }
 
-/** Prints what the run's page scenario measured, against the limits spec 17 sets. */
+/** Prints what the run's page scenario measured, against its limits. */
 export function reportRunPageWork(measured: RunPageWork): void {
   const perTickMs =
     measured.tickFires === 0 ? null : measured.tickMainThreadMs / measured.tickFires;

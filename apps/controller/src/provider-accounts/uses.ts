@@ -1,6 +1,6 @@
 /**
  * Finds what still points at a Provider Account, which is what makes deleting
- * it unsafe (spec 06 section 15.7).
+ * it unsafe.
  *
  * The Text Generation model and the users' Thread defaults are read through
  * the settings domain, which this domain may import. Agents (with the

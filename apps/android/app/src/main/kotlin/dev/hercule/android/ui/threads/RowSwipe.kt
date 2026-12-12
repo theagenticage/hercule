@@ -40,14 +40,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * Draws [content], a Threads row, so that it can be swiped left and right as [swipes] say (spec
- * 18 §Threads, "Row actions", "The gestures"). While it is swiped, the action of that direction
- * is drawn behind it, its icon and word on the side the row uncovers. Let go past half the row's
- * width, [onSwipe] gets the action; either way the row then springs back, so a row that stays
- * after its action is drawn in its place. Only where the row is let go decides, never how fast it
- * moved. A swipe the system cancels only springs back, and the next swipe stops a spring still on
- * its way, so the row stays under the finger. A direction with no action does not move the row,
- * and a row that loses both while swiped goes back to its place at once, doing nothing.
+ * Draws [content], a Threads row, so that it can be swiped left and right as [swipes] say. While
+ * it is swiped, the action of that direction is drawn behind it, its icon and word on the side
+ * the row uncovers. Let go past half the row's width, [onSwipe] gets the action; either way the
+ * row then springs back, so a row that stays after its action is drawn in its place. Only where
+ * the row is let go decides, never how fast it moved. A swipe the system cancels only springs
+ * back, and the next swipe stops a spring still on its way, so the row stays under the finger. A
+ * direction with no action does not move the row, and a row that loses both while swiped goes
+ * back to its place at once, doing nothing.
  *
  * Built on [detectHorizontalDragGestures], which tells a swipe let go from one cancelled.
  * SwipeToDismissBox and anchoredDraggable also settle by the fling's speed, past a fixed speed

@@ -1,5 +1,5 @@
 /**
- * Refused calls (spec 21 section 3.6): the words the agent and the Thread
+ * Refused calls: the words the agent and the Thread
  * get, and how often the Thread is told. Everything here is pure except the
  * map `claimWarning` records into.
  */

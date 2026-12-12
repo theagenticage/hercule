@@ -49,7 +49,7 @@
  * that one reports fresh facts as soon as it reconnects.
  *
  * The edge binary already ran migration 95, so its database holds Provider
- * Accounts (spec 04 "Provider account rows"). The edge boot seeds none, so the
+ * Accounts. The edge boot seeds none, so the
  * fixture creates one per vendor (Anthropic, OpenAI and Z.ai) and labels the
  * Anthropic account `work` and gives it the person the stand-in `claude` also
  * reports. The Anthropic and OpenAI accounts are subscriptions that sign in on
@@ -1188,7 +1188,7 @@ function uuidBlob(id: string): Buffer {
 
 /**
  * Returns the folders, under the runner's storage directory, of the home a
- * seeded account uses for one harness (spec 06 section 9.1). Only an account
+ * seeded account uses for one harness. Only an account
  * made by migration 95 keeps an older folder; the accounts of the edge boot do
  * not.
  */

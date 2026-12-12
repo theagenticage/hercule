@@ -701,7 +701,7 @@ describe("the shipped registry over the routes", () => {
 
 /**
  * The event kinds the GitHub plugin declares, written out because the list
- * itself is what is tested. Spec 08 section 5.1 owns the list.
+ * itself is what is tested.
  */
 const GITHUB_KINDS = [
   "github.notification",

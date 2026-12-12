@@ -248,7 +248,7 @@ export const makeStageDecisions = (
 
       /**
        * Decides what a Stage Report does, the one place that holds the rules of
-       * the table in spec 09 "Stage reports". It reads the Task's stored claim
+       * the Stage Report table. It reads the Task's stored claim
        * and stage cause itself, so the caller must call it before it stores the
        * new claim. The first case that matches wins:
        *

@@ -20,7 +20,7 @@ import { MachineActivityHistory } from "./-machine-activity-history";
 import { RunnerNotFound } from "./-runner-not-found";
 
 /**
- * One machine's activity (spec 17 §Fleet, Activity): what the controller's
+ * One machine's activity: what the controller's
  * audit log recorded about the machine, by day, newest first, with filters.
  *
  * The page is a route of its own, beside the machine's page and not inside

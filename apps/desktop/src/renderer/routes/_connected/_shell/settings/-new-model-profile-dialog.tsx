@@ -13,7 +13,7 @@ import "../../../../screens/settings/providers/new-model-profile-dialog.css";
 const SUGGESTED_NAMES = ["Client work", "Experiments", "Cheap and fast"];
 
 /**
- * Renders the New profile dialog (spec 17 §Settings, Providers, Models): a
+ * Renders the New profile dialog: a
  * name, and whether the profile starts empty or as a copy of `copyOf`, the
  * profile that is open. "Create profile" calls `modelProfile.create`; the
  * dialog closes and `onCreated` is called with the new profile, so the caller

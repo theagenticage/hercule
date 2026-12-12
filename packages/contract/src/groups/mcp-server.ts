@@ -1,6 +1,6 @@
 /**
  * MCP Servers: the remote servers that offer tools to sessions, reached
- * through the MCP Gateway (spec 11 section 2, `mcpServer`; spec 21).
+ * through the MCP Gateway.
  *
  * The record holds where the server is reached from, the user's on/off
  * switch, and what the last check found: a status and the tools the server
@@ -61,7 +61,7 @@ export type McpServerStatus = Schema.Schema.Type<typeof McpServerStatus>;
 
 /**
  * Why a server in a session's list could not be called at the session's last
- * start (spec 21 section 3.8). The protocol owns it, because a
+ * start. The protocol owns it, because a
  * `runtime.warning` names the same reasons. A client reads it to say what to
  * do:
  *

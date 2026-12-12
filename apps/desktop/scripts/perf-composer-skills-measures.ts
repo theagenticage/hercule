@@ -2,7 +2,7 @@
  * The parts of the composer-skills perf script (`perf-composer-skills.ts`)
  * that need no app: the skills it seeds, the long message it types after, the
  * in-page probe that times a key from input to paint, and the statistics that
- * turn readings into the numbers spec 17 §Performance records.
+ * turn readings into numbers.
  *
  * It runs on plain Node, like the perf script, so it uses only TypeScript that
  * Node can strip.

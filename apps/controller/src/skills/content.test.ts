@@ -37,7 +37,7 @@ const refuse = async (
   (await Effect.runPromise(Effect.flip(checkSkillContent(name, entries)))).issues;
 
 describe("checkSkillContent", () => {
-  it("passes the spec's worked example and gives its revision hash", async () => {
+  it("passes the worked example and gives its revision hash", async () => {
     const entries = [
       file("scripts/hi.sh", "echo hi\n", 0o755),
       file("SKILL.md", "---\nname: demo\ndescription: Says hi.\n---\nRun scripts/hi.sh.\n"),

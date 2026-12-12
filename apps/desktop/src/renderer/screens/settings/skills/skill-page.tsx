@@ -1,7 +1,7 @@
 /**
- * The sections of a skill's page in Settings > Skills (spec 17 §Settings,
- * Skills): the lead, `SKILL.md`, Files and History. The route places them,
- * with the Delete section it owns, inside a `.skill-record`.
+ * The sections of a skill's page in Settings > Skills: the lead,
+ * `SKILL.md`, Files and History. The route places them, with the Delete
+ * section it owns, inside a `.skill-record`.
  *
  * Files and History are drawn whole: a skill holds at most 1000 files, and a
  * History grows by one row per import or applied update.
@@ -175,7 +175,7 @@ export function SkillFilesSection({
 
 /**
  * Renders the line under a History row, "applied by Ada, session 7c82ebeb,
- * 14:02" (spec 17 §Settings, Skills, History). A revision applied by a
+ * 14:02". A revision applied by a
  * session names the session's agent once it is read. Any other row
  * ("applied by you, 14:02") needs no read, so it subscribes to nothing.
  */

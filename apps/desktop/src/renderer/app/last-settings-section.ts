@@ -1,6 +1,5 @@
 /**
- * The Settings section opened last, which Settings opens again (spec 17
- * §Settings, The frame).
+ * The Settings section opened last, which Settings opens again.
  *
  * It is kept in memory only, so it lasts while the app runs: the section is
  * not kept across launches. The first time, Settings opens Appearance, as

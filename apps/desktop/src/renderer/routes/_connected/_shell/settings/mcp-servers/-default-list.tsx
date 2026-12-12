@@ -13,10 +13,10 @@ import { DefaultServers } from "../../../../../screens/settings/mcp-servers/serv
 import { LazyServerPickerDialog } from "../../../../../screens/settings/mcp-servers/lazy-server-picker";
 
 /**
- * Renders the group "Threads without a project" and owns its picker (spec 17
- * §Settings, MCP servers). The group shows the servers of the setting
- * `thread.mcpServerIds`. Change… opens the picker, which writes the setting
- * with `settings.update` at once on each change.
+ * Renders the group "Threads without a project" and owns its picker. The
+ * group shows the servers of the setting `thread.mcpServerIds`. Change…
+ * opens the picker, which writes the setting with `settings.update` at once
+ * on each change.
  *
  * The picker sends each click as a choice, which is applied to the setting
  * as the cache holds it when the edit runs (see `useMcpListEdit`), so a

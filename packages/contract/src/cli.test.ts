@@ -96,7 +96,7 @@ const HIDDEN = [
   "session.markSeen",
 ];
 
-/** The command spelling of every visible operation, as the spec's command table lists it. */
+/** The command spelling of every visible operation. */
 const COMMANDS: Record<string, string> = {
   "setup.read": "setup read",
   "setup.complete": "setup complete",

@@ -1,6 +1,6 @@
 /**
- * Tests the web app's artifacts in a browser, against a real controller
- * (spec 14, "Artifacts"): what only a real browser can show, because jsdom
+ * Tests the web app's artifacts in a browser, against a real controller:
+ * what only a real browser can show, because jsdom
  * has no sandboxed frame and no user activation.
  *
  * - A page put with input sends to its thread on a click, and the message

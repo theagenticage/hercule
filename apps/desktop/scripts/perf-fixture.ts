@@ -211,7 +211,7 @@ const buildUsageWindow = (
 
 /**
  * Returns the accounts the launch with Settings › Providers open has: seven,
- * the number spec 17's reference setup names. The first is the Anthropic
+ * the number of the reference setup. The first is the Anthropic
  * account the fleet makes, which gets an identity and a plan, and the others
  * are added, some with a label, so the cards draw both a name with a label and
  * a name without one. The Claude and Codex subscription accounts have usage
@@ -283,7 +283,7 @@ const buildProviderAccountFixtures = (now: number): ReadonlyArray<ProviderAccoun
 /**
  * The Model Profiles the launch with Settings › Providers open has besides
  * "Main", by name, with the accounts each holds as positions in the list of
- * `buildProviderAccountFixtures`. "Main" holds every account. Spec 17's
+ * `buildProviderAccountFixtures`. "Main" holds every account. The
  * reference setup has four profiles, so the tabs, the account cards' faces
  * and the pointer all have several to draw.
  */

@@ -1,9 +1,9 @@
 /**
- * The grant rule for an input that carries Review Comments (spec 11,
- * `session.input`, "Grant"). The comments are part of the session they are
- * for, so a session that sends them, or that edits or steers an input that
- * carries them, needs `review.read` and `session.read` as well as the
- * `session.steer` its operation already needs.
+ * The grant rule for an input that carries Review Comments. The comments
+ * are part of the session they are for, so a session that sends them, or
+ * that edits or steers an input that carries them, needs `review.read` and
+ * `session.read` as well as the `session.steer` its operation already
+ * needs.
  */
 import * as Effect from "effect/Effect";
 import type { Forbidden } from "@hercule/contract";

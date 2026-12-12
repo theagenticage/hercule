@@ -97,7 +97,7 @@ export class SessionObserver extends Context.Service<
      *
      * An event attributed to a subagent is never passed here: a subagent's
      * work changes nothing the session's own agent owns, such as an
-     * assistant's reply (spec 06 section 13.1).
+     * assistant's reply.
      */
     readonly sessionReported: (
       session: StoredSession,

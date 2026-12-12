@@ -1024,8 +1024,7 @@ describe("Thread: token tap", () => {
     // Coalescing flushes a row when an item completes, so the row and the
     // item's completion arrive together. The row holds the text the tail
     // held, so the text shows once, as prose. The completion ends the item as
-    // the open one, so a later tap for it has no effect. Spec 04 §Streaming
-    // deltas are coalesced owns the rule.
+    // the open one, so a later tap for it has no effect.
     pushRows(live, [buildAssistantTextRow(4, "Hello world"), buildAssistantCompletionRow(5)]);
 
     const answer = findAnswerArea(await screen.findByText("Hello world", { selector: "p" }));
@@ -1046,7 +1045,7 @@ describe("Thread: token tap", () => {
     // their text, so when the row lands the tail holds the row's text and
     // some text after it. The row's text leaves the tail and shows as prose;
     // the rest stays in the tail. Any answer longer than 4KB goes through
-    // this path. Spec 04 §Streaming deltas are coalesced owns the rule.
+    // this path.
     const { runFrame } = stubFrames();
     const busy = buildSession({ status: "busy" });
     const { live } = await openApp(busy, buildOpenTurnRows());
@@ -1658,7 +1657,7 @@ describe("Thread: auto-scroll follows new content", () => {
  * How these tests find the header:
  * - The breadcrumb `Threads`, the slash after it and the title are separate
  *   elements in one row, so the row is the slash's parent element.
- * - The overflow button's accessible name is the glyph `…`, as in spec 14.
+ * - The overflow button's accessible name is the glyph `…`.
  *   It has no `aria-label`; adding one means changing this test.
  */
 describe("Thread: the header is the screen's first row", () => {
@@ -1701,11 +1700,11 @@ describe("Thread: the header is the screen's first row", () => {
  * half of the "Web: composer" table). They drive the app only through
  * `renderApp` and the stubbed `fetch` and `LiveStub`.
  *
- * Where the spec leaves a rendering detail open, these tests make the same
+ * Where the design leaves a rendering detail open, these tests make the same
  * assumptions as `new.integration.test.tsx`:
  * - A lone icon button shows why it is disabled in its `title`.
  * - The accessible names of the send, Steer, Cancel and Stop controls contain
- *   the exact words from the spec ("send", "Steer", "Cancel", "Stop").
+ *   the exact words from the design ("send", "Steer", "Cancel", "Stop").
  */
 describe("Thread: composer read-only fields and model switch", () => {
   it("renders workspace, machine and access mode as read-only values with no menu", async () => {
@@ -2105,10 +2104,10 @@ describe("Composer: a model pick is pending until it is sent", () => {
 });
 
 /**
- * Tests for the permission card docked above the composer (spec 14 §The
- * thread surface). All the card's text comes from
- * `buildApprovalCard` in `client-core`, so these tests read the labels from
- * there instead of repeating text that `apps/web` does not own.
+ * Tests for the permission card docked above the composer. All the card's
+ * text comes from `buildApprovalCard` in `client-core`, so these tests read
+ * the labels from there instead of repeating text that `apps/web` does not
+ * own.
  */
 describe("Thread: the permission card", () => {
   const REQUEST: SessionRequest = {
@@ -2715,7 +2714,7 @@ describe("Thread: answering the agent's questions", () => {
  * - The workspace's other threads are tabs next to the title.
  * - A thread in a workspace offers a link to start a new thread there.
  *
- * The spec defines the text but not how to find these elements. These
+ * The design defines the text but not how to find these elements. These
  * tests assume:
  * - The header is still the breadcrumb's parent element, as above.
  * - A sibling tab is a link to that thread, so the tab strip is found

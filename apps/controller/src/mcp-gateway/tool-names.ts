@@ -1,9 +1,9 @@
 /**
- * The names the MCP Gateway gives the tools of a session's servers (spec 21
- * section 3.4). A tool is named `<server name>__<tool name>`. The name is a
- * pure function of the server's name and the tool's original name: no list,
- * no order and no memory decides what a name stands for, so a controller
- * restart cannot change it.
+ * The names the MCP Gateway gives the tools of a session's servers. A tool
+ * is named `<server name>__<tool name>`. The name is a pure function of the
+ * server's name and the tool's original name: no list, no order and no
+ * memory decides what a name stands for, so a controller restart cannot
+ * change it.
  */
 import { createHash } from "node:crypto";
 import { MCP_GATEWAY_HARNESS_PREFIX, MCP_GATEWAY_TOOL_SEPARATOR } from "@hercule/protocol";

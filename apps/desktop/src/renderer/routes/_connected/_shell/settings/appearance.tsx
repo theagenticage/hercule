@@ -16,10 +16,9 @@ import { SettingsHeaderActions } from "../../../../screens/settings/settings-fra
 import { useSavedAppearance } from "./-saved-appearance";
 
 /**
- * Settings > Appearance: how the app looks on this Mac (spec 17 §Settings,
- * Appearance). This part draws the theme cards, Follow the system with its
- * day and night themes, the Text size, the Glass level and Reduce
- * transparency.
+ * Settings > Appearance: how the app looks on this Mac. This part draws
+ * the theme cards, Follow the system with its day and night themes, the
+ * Text size, the Glass level and Reduce transparency.
  *
  * Every change shows in the window at once and is saved on this Mac, in
  * main's settings file, with one exception: while the Glass slider is

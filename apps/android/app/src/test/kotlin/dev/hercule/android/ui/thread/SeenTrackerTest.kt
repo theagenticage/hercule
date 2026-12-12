@@ -20,7 +20,7 @@ import org.junit.Test
 /**
  * Tests when [SeenTracker] marks the session on screen seen, on virtual time. The rules are the
  * desktop's, from apps/desktop/src/renderer/screens/thread/seen-tracker.tsx, and the unread
- * latch's from spec 18 §Thread, "The unread latch".
+ * latch's.
  */
 class SeenTrackerTest {
     private val firstTurnEnd = Instant.parse("2026-09-10T09:05:00Z")

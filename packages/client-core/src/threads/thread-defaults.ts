@@ -1,5 +1,5 @@
 /**
- * Computes what a new thread starts with (spec 02 §Thread, spec 06 §17.9).
+ * Computes what a new thread starts with.
  * The model comes from the first of these that applies:
  *
  * - in a project that names a Model Profile, the entry of the Recent list that

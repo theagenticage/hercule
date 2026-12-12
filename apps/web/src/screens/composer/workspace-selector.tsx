@@ -10,7 +10,7 @@ import { SelectorShell } from "./selector-shell";
  *
  * Projects are not set up from here. For a project with nothing to work in,
  * the selector is locked and its reason tells the user what to do; repos are
- * added in the New project dialog. Spec 14 §The composer owns the selector.
+ * added in the New project dialog.
  */
 export function WorkspaceSelector({
   menu,

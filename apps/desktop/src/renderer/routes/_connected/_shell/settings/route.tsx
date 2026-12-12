@@ -7,7 +7,7 @@ import { SettingsFrame } from "../../../../screens/settings/settings-frame";
 import { SettingsList } from "../../../../screens/settings/settings-list";
 
 /**
- * Settings: the layout route of its sections (spec 17 §Settings). It draws
+ * Settings: the layout route of its sections. It draws
  * the frame, the header and the Settings list, around the open section, one
  * child route each. Each section is a chunk of its own, loaded the first
  * time it opens.

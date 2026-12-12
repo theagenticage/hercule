@@ -1,5 +1,5 @@
 /**
- * The part of spec 17's motion rule (§Performance, rule 2) that says which
+ * The part of the desktop's motion rule that says which
  * properties a transition may change. Two checks read it, so it has one owner:
  * the ESLint rule in `apps/desktop/scripts/eslint-transition-rule.ts`, which
  * refuses a stylesheet while it is written, and `motion.test.ts`, which holds
@@ -27,7 +27,7 @@ const PAINT_PROPERTIES = [
 /**
  * The stylesheets of the desk (`screens/desk/`), which Work and the Inbox draw,
  * of the Work board (`screens/work/`) and of the Inbox (`screens/inbox/`) keep
- * the amended motion rule for Work and the Inbox (spec 17 §Performance, rule 2). The drawing's motion tokens run longer
+ * the amended motion rule for Work and the Inbox. The drawing's motion tokens run longer
  * than `--dur-3` and are named by who caused the motion, so these stylesheets
  * may transition for a `--m-*` duration, up to `--m-long` (560 ms), which is
  * for a one-off moment such as a landing ring. They may also transition
@@ -43,7 +43,7 @@ const DESK_PAINT_PROPERTIES = ["filter", "background-color", "rotate"];
 
 /**
  * The rules allowed to transition a layout property, each with that property,
- * because spec 17 records a measurement showing it is cheap:
+ * because a measurement showed it is cheap:
  *
  * - The box that holds the shell's sidebar, as the sidebar is shown or
  *   hidden. The sidebar inside keeps its width, so a frame never lays out

@@ -1,6 +1,6 @@
 /**
  * A Review Comment in the Changes surface's margin, and the form a new one is
- * written in (spec 17 §Change views, Review Comments). Both sit under the
+ * written in. Both sit under the
  * lines they are about, in the diff's annotation slots.
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
@@ -40,7 +40,7 @@ const isSaveKey = (event: KeyboardEvent): boolean =>
 /**
  * Handles Esc in a comment's form: it cancels the form and goes no further,
  * so the floating Thread Card and the maximized side pane keep theirs. A
- * form is the first thing Esc closes (spec 17 §Change views, Keys).
+ * form is the first thing Esc closes.
  */
 const cancelOnEscape = (event: KeyboardEvent, onCancel: () => void): void => {
   if (event.key !== "Escape") return;

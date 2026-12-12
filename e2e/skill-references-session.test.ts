@@ -1,8 +1,7 @@
 /**
  * Tests that a Skill Reference (`$name` for a library skill, `$<checkout>:name`
  * for a repository skill) in the text of an input runs the skill in Claude
- * Code, Codex and pi, through the release binary (spec 06 section 9.4,
- * "Composer rules").
+ * Code, Codex and pi, through the release binary.
  *
  * The text of an input is stored as typed. The runner translates each
  * reference for its harness and records the names it translated in

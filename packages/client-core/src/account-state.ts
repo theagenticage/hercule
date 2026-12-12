@@ -1,7 +1,7 @@
 /**
- * What the Providers page says when a Provider Account needs the user (spec 06
- * section 18.3, spec 17 §Settings, Providers): the card's state line and its
- * button, and the account sheet's Credential section, both read this.
+ * What the Providers page says when a Provider Account needs the user: the
+ * card's state line and its button, and the account sheet's Credential
+ * section, both read this.
  */
 import type { Provider, ProviderAccount } from "@hercule/contract";
 import {

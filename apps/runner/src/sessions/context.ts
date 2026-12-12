@@ -61,7 +61,7 @@ export interface Machine {
   readonly sessionSkillsFolders: SessionSkillsFolders;
   /** `<home>/runner/bin`, holding the `hercule` symlink, prepended to a session's `PATH`. */
   readonly binDir: string;
-  /** The skill and the Claude plugin directory, prepared once at runner start (spec 06 section 9.3). */
+  /** The skill and the Claude plugin directory, prepared once at runner start. */
   readonly herculeTool: HarnessRunnerContext["herculeTool"];
   /** The record of the folders harness adapters make for their processes. */
   readonly recordedFolders: RecordedFolders;
@@ -116,7 +116,7 @@ export interface Resolved {
 
 /**
  * Builds a session's environment in two layers, the second overriding the
- * first (spec 06 section 4):
+ * first:
  *
  * - the runner's own environment, with git's and Hercule's own variables
  *   removed;
@@ -129,8 +129,8 @@ export interface Resolved {
  * The token and the git identity come only from the frame. `GH_TOKEN` is the
  * token the caller resolved (see `resolveSessionContext`); the runner never
  * makes one up. They are passed through the environment and
- * nowhere else, because anything written to disk would outlive the session
- * (spec 06 section 9.3). When there is no GitHub token, the variable is left
+ * nowhere else, because anything written to disk would outlive the session.
+ * When there is no GitHub token, the variable is left
  * out: `gh` would read an empty one as a credential that failed, not as no
  * credential at all.
  *
@@ -155,7 +155,7 @@ const buildEnv = (
   HERCULE_TOKEN: frame.token,
   HERCULE_SESSION: "1",
   // The bin directory goes first, so `which hercule` finds this build, and the
-  // machine's own tools still work after it (spec 15 section 2). The rest is
+  // machine's own tools still work after it. The rest is
   // the machine's own `PATH`. An empty entry in `PATH` means the current directory,
   // so when the machine has no `PATH`, the result is the bin directory alone,
   // with no trailing colon.
@@ -244,8 +244,7 @@ const buildRefusal = (what: string, reason: string): string =>
  * A session without a workspace gets an empty scratch directory, not the
  * runner's own cwd, because every harness reads instruction files out of its
  * cwd. The adapter does the rest of keeping stray context out of the session:
- * no context-file discovery, auto memory off, and a strict MCP config
- * (spec 06 section 9.1).
+ * no context-file discovery, auto memory off, and a strict MCP config.
  *
  * A session that runs in the workspace root, which is when the workspace has
  * no single checkout, first gets the root boundary (see `ensureRootBoundary`).
@@ -335,7 +334,7 @@ const placeSession = (
  * Resolves the context an adapter needs to start a session: its cwd, the
  * account's Harness Home, the harness binary, the environment, the model
  * argument and the account's credential. When the frame's `userMaterial` flag is set, the context also
- * carries the user's own material (spec 06 section 9.1). Fails with a message the user can read
+ * carries the user's own material. Fails with a message the user can read
  * when the session cannot be placed on this machine.
  *
  * On success the caller owns the scratch, images and marks directories in the

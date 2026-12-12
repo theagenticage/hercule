@@ -36,8 +36,8 @@ interface SettingsListRow {
 }
 
 /**
- * The Settings list, in the book's groups and order (spec 17 §Settings, The
- * frame). Building a section means giving its row a `to`.
+ * The Settings list, in the book's groups and order. Building a section
+ * means giving its row a `to`.
  */
 const SETTINGS_GROUPS: ReadonlyArray<{
   readonly heading: string;
@@ -96,7 +96,7 @@ export const BUILT_SETTINGS_ROWS: ReadonlyArray<
 
 /**
  * Renders the Settings list beside a section's body: the book's four groups
- * of rows (spec 17 §Settings, The frame).
+ * of rows.
  *
  * - A built row is a link to its section; a row whose section is not built
  *   yet is drawn but inert (`SettingsNavRow`).

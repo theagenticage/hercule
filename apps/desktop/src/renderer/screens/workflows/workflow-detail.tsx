@@ -1,5 +1,5 @@
 /**
- * The parts of an open workflow (spec 17 §Workflows, "The open workflow"):
+ * The parts of an open workflow:
  * its lead, its tab bar, and the Runs list's, Triggers' and Inputs' rows.
  * Every component here is presentational: it takes values and callbacks, and
  * the route reads and saves.

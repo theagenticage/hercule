@@ -1,7 +1,7 @@
 /**
  * The workflow list: what each workflow's row shows, which group it is in,
  * how many workflows each filter keeps, and the entries a virtualized list
- * draws from the rows (spec 17 §Workflows, "The list").
+ * draws from the rows.
  *
  * A row holds only strings, numbers, booleans and null, and arrays of
  * strings or booleans: the strip, its run ids and the parts of Starts on.
@@ -135,8 +135,7 @@ export interface WorkflowListRow {
 }
 
 /**
- * What the list reads, and the workflow rows are built from (spec 17
- * §Workflows, "What the pages read").
+ * What the list reads, and the workflow rows are built from.
  */
 export interface WorkflowListReads {
   /** Every workflow, from `workflow.query`. */

@@ -1,8 +1,8 @@
 /**
  * The workflow graph's model: the cards and edges the graph draws for a
- * workflow definition, before they are laid out (spec 17 §Workflows, "The
- * open workflow"). It builds on `buildIndexedWorkflowGraph`, which lists the
- * nodes and edges, and adds what a card and an edge's label show.
+ * workflow definition, before they are laid out. It builds on
+ * `buildIndexedWorkflowGraph`, which lists the nodes and edges, and adds
+ * what a card and an edge's label show.
  *
  * The drawing holds no run. A run's page draws one on top of it with
  * `buildRunOverlay`: every node and edge has an id that stays the same for

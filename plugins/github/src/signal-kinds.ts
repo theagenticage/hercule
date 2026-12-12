@@ -2,8 +2,7 @@
  * The kinds of Signal GitHub's events raise: a review requested from the
  * user, a review requested from one of the user's teams, a comment that
  * mentions the user, an issue or pull request assigned to the user, changes
- * requested on the user's pull request, and failed checks on it. Spec 08
- * §5.1 lists them.
+ * requested on the user's pull request, and failed checks on it.
  *
  * Everything but `build` is CEL the core evaluates over the stored event.
  * Every kind's thread is the issue or pull request the event is about: an

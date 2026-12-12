@@ -1,6 +1,6 @@
 /**
  * Tests the GitHub plugin's signal kinds through the whole event pipeline of
- * a running controller (spec 08 §5.1, spec 10 §9.2). The controller loads the
+ * a running controller. The controller loads the
  * shipped GitHub plugin, and a GitHub Connection is created through the API.
  * Each event is written to the log as the plugin ingests it through that
  * Connection, with the payload the plugin's feeds build. The intake routing

@@ -22,7 +22,7 @@ import {
 } from "../../../../screens/wiki/wiki-page";
 
 /**
- * The search params of an open wiki page (spec 19 section 8.2):
+ * The search params of an open wiki page:
  *
  * - `full`: the open page fills the pane, and the list is hidden;
  * - `revision`: the page as of that older revision; without it, the current
@@ -53,7 +53,7 @@ const validateWikiPageSearch = (search: Record<string, unknown>): WikiPageSearch
 });
 
 /**
- * An open wiki page (spec 19 section 8.2). A row of the wiki list links here,
+ * An open wiki page. A row of the wiki list links here,
  * and its row is selected while the page is open.
  *
  * Its loader reads the page, as of `revision` when the URL names one, with

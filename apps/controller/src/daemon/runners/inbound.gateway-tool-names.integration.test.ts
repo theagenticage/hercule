@@ -1,8 +1,8 @@
 /**
  * Tests what the controller stores when a runner reports a call of a gateway
- * tool, over the runner socket against a real controller (spec 21 section
- * 3.4): a tool the gateway offers under a changed name is stored under its own
- * name, and everything else is stored as the runner sent it.
+ * tool, over the runner socket against a real controller: a tool the gateway
+ * offers under a changed name is stored under its own name, and everything
+ * else is stored as the runner sent it.
  *
  * The runner only knows the name the harness used, so the controller maps it
  * back from the tools the server stores. The same holds for the tool an
@@ -150,7 +150,7 @@ const startThread = async (arranged: Arranged): Promise<string> => {
 // An adapter writes the tool part of the gateway's name: the part after `notion__`.
 const toolPart = (tool: string) =>
   buildToolName({ serverName: SERVER, tool }).slice(`${SERVER}__`.length);
-// The example of spec 21 section 3.4.
+// A tool name changed to fit, with its hash suffix.
 const CHANGED = "search_pages_52ac82";
 
 const withServerPlugin = (run: (arranged: Arranged) => Promise<void>) =>

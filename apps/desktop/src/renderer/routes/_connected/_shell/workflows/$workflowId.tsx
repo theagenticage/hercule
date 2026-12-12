@@ -32,7 +32,7 @@ import { useTriggerSwitches, useWorkflowSwitch } from "./-switches";
 import { WorkflowTabs } from "./-tabs";
 
 /**
- * The search params of an open workflow (spec 17 §Workflows, "The routes"):
+ * The search params of an open workflow:
  *
  * - `full`: the open workflow fills the pane, and the list is hidden;
  * - `runsView`: the Runs tab shows its runs on a timeline; without it, as a
@@ -69,7 +69,7 @@ const validateWorkflowSearch = (search: Record<string, unknown>): WorkflowSearch
 });
 
 /**
- * An open workflow (spec 17 §Workflows, "The open workflow"). A row of the
+ * An open workflow. A row of the
  * workflow list links here, and its row is selected while the workflow is
  * open.
  *

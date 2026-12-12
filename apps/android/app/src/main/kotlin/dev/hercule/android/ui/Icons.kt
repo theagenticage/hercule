@@ -47,8 +47,7 @@ object BureauIcons {
     val ChevronDown = buildIcon(strokes = listOf("M3.8 6.2L8 10.4l4.2-4.2"))
 
     /**
-     * crew.js `more`, its three dots stood upright, as Android draws the menu at the end of a bar
-     * (spec 18's ⋮ menu).
+     * crew.js `more`, its three dots stood upright, as Android draws the menu at the end of a bar.
      */
     val More = buildIcon(
         strokes = listOf(

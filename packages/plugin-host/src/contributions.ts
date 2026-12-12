@@ -28,7 +28,7 @@ export const DeclaredCapabilities = Schema.Struct({
   disallowedTools: Support,
   structuredOutput: Schema.Literals(["supported", "unsupported"]),
   /**
-   * `unsupported` means the harness makes no text generations (spec 06 section 14), so the
+   * `unsupported` means the harness makes no text generations, so the
    * controller never offers or picks a model in it for `textGeneration.model`.
    */
   textGeneration: Schema.Literals(["supported", "unsupported"]),
@@ -148,7 +148,7 @@ export type HarnessKindSupport = Schema.Schema.Type<typeof HarnessKindSupport>;
 /**
  * How a harness runs the models of one provider: the account kinds it can run
  * for that provider, each with how it names a model, and which of the
- * account's models it can run (spec 06 section 2).
+ * account's models it can run.
  */
 export const HarnessProviderSupport = Schema.Struct({
   /** The qualified id of the provider, such as `anthropic/anthropic`. The provider's plugin need not be loaded. */
@@ -539,7 +539,7 @@ export interface EventSourceContribution {
  * One kind of Signal an event source can raise, such as a review request.
  * Everything but `build` is data that the core evaluates: the plugin never
  * writes a Signal itself. Each expression is CEL over `event`, the stored
- * event without its `raw` body. Spec 10 §9.2 owns how the core raises one.
+ * event without its `raw` body.
  *
  * - `word` is the unqualified kind. The host qualifies it with the plugin's
  *   id, so `review-requested` becomes `github/review-requested`.
@@ -848,7 +848,6 @@ export interface AnswerAction extends WorkflowActionFields {
 /**
  * A workflow action that a plugin registers. Where it may be bound decides
  * its shape: an action that lists a `*.answer` place in `usableIn` must have
- * `describe`, and TypeScript refuses one without it. Spec 05 §4.4 owns the
- * rules.
+ * `describe`, and TypeScript refuses one without it.
  */
 export type WorkflowActionContribution = WorkflowStepAction | AnswerAction;

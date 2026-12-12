@@ -38,7 +38,7 @@ export type RegisteredProvider = Omit<ProviderDefinition, "id"> & {
 
 /**
  * The name a key account's key is stored under. Every key kind has one
- * `credentials` field of this name (spec 06 section 15.2), and the secret
+ * `credentials` field of this name, and the secret
  * migration of an old Z.ai key writes it under the same name.
  */
 const API_KEY_SECRET_NAME = "apiKey";
@@ -242,9 +242,8 @@ export const registerProviderContribution = (
       }
       kindIds.add(kind.id);
       // A key account stores one Secret, named `apiKey`, and the controller
-      // reads only that one when it sends a harness the key (spec 06 section
-      // 15.2). A kind with other fields would accept values that are never
-      // used.
+      // reads only that one when it sends a harness the key. A kind with
+      // other fields would accept values that are never used.
       for (const step of kind.setup) {
         if (step.kind !== "credentials") continue;
         if (step.fields.length !== 1 || step.fields[0]?.name !== API_KEY_SECRET_NAME) {

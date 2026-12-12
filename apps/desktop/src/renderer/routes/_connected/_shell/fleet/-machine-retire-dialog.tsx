@@ -13,11 +13,10 @@ import { keepSavedRecord } from "../../../../app/saved-record-field";
 import { ConfirmDialog } from "../../../../screens/confirm-dialog";
 
 /**
- * Renders the dialog that asks before the machine `runner` is retired (spec
- * 17 §Fleet, A machine's page). Its question and warnings are the ones
- * `buildRetireQuestion` builds: an unreachable machine is retired with
- * `force`, and the default machine is named as such. `defaultRunnerId` is the
- * controller's default runner.
+ * Renders the dialog that asks before the machine `runner` is retired. Its
+ * question and warnings are the ones `buildRetireQuestion` builds: an
+ * unreachable machine is retired with `force`, and the default machine is
+ * named as such. `defaultRunnerId` is the controller's default runner.
  *
  * On success the retired machine replaces the cached one at once, so the
  * Fleet page never draws it as a card while the runners are read again. The

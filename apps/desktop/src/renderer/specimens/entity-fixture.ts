@@ -1,7 +1,7 @@
 /**
  * What the sources of the Fix thread's linked things answer, for the Entity
- * surface specimen and the Changes surface's pull request overlay (spec 17
- * §Change views), on the Thread Card's world (thread-card-fixture.ts):
+ * surface specimen and the Changes surface's pull request overlay, on the
+ * Thread Card's world (thread-card-fixture.ts):
  *
  * - pull request #1291, on the Fix thread's branch: its seven files, the
  *   branch's own diffs; its checks, one failed and one still running; its

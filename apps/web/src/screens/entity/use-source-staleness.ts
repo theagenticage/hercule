@@ -1,6 +1,6 @@
 /**
  * Keeps what the app holds of linked things' sources from being shown stale
- * after their tab was closed (spec 14 §Change views on the thread surface).
+ * after their tab was closed.
  * An open Entity tab, and the Changes overlay, read their source again on a
  * push that names the thing (`useEntityPush`); a tab that is closed hears no
  * push, so its reads, kept for a while in the cache, would show what the

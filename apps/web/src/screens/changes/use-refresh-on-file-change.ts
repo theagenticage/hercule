@@ -1,7 +1,7 @@
 /**
- * Reads the changes again while the thread edits files (spec 17 §Change views,
- * Refresh; spec 14 builds the same): 2 seconds after the last `file_change`
- * item the thread's transcript gained, so a burst of edits costs one read.
+ * Reads the changes again while the thread edits files: 2 seconds after the
+ * last `file_change` item the thread's transcript gained, so a burst of edits
+ * costs one read.
  *
  * It watches the transcript in the query cache, which the thread's live
  * stream already keeps current, so it adds no subscription and no read of

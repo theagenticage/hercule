@@ -1,6 +1,6 @@
 /**
  * The repositories checked out in a session's workspace, and the repository a
- * call is about when it names none (spec 19 section 3.2). They live with the
+ * call is about when it names none. They live with the
  * workspaces because a checkout is a workspace's.
  *
  * Discussions and Wiki Pages belong to one Resource of kind `repo`. A session
@@ -64,8 +64,7 @@ const refuseOtherKind = (resourceId: string, kind: string): Validation =>
 /**
  * Checks whether the `resourceId` a listing is filtered by names a repo.
  * Returns `false` when it names no Resource: the listing then matches
- * nothing, even the records of a deleted repository that keep its id, as
- * spec 19 section 3.2 says. Those records stay readable unfiltered and by
+ * nothing, even the records of a deleted repository that keep its id. Those records stay readable unfiltered and by
  * their own id. Fails with `Validation` when the id names a Resource that is
  * not a repo.
  */

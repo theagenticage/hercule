@@ -1,5 +1,5 @@
 /**
- * The old controller's side of a promotion transfer (spec 03 section 8.2).
+ * The old controller's side of a promotion transfer.
  *
  * A machine holding a promotion token previews what it would take over, then
  * pulls a copy of the data, and can cancel the pull before it switches:
@@ -233,8 +233,7 @@ const make = Effect.gen(function* () {
      * with the freeze's errors when the controller is not serving or stays
      * busy for too long, and with `InvalidState` when an attachment's file or
      * a Skill Revision's archive or an artifact file is missing. The token is spent before the
-     * freeze, so it is used up even when the freeze fails (spec 03 section
-     * 8.2).
+     * freeze, so it is used up even when the freeze fails.
      *
      * A controller that is already frozen or sealed refuses before it spends
      * the token, because after a transfer's copy the database refuses every

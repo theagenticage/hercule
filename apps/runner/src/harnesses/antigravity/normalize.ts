@@ -3,9 +3,7 @@
  * events. The input is one message and a small mutable state per session; the
  * output is a list of events. This module does no I/O and knows no process or
  * socket, but it is not pure: it mints ids and reads the clock through the
- * shared `buildEnvelope`, as the pi and Codex normalizers do. Spec 06 sections
- * 6.2 (turns), 6.3 (items), 6.6 (usage) and 6.7 (the decision for every message)
- * own the rules.
+ * shared `buildEnvelope`, as the pi and Codex normalizers do.
  *
  * ACP has no turn, no item ids for text, and no todo list, so this module
  * supplies them. The Turn (`turn.ts`) decides when a user's turn opens and
@@ -933,7 +931,7 @@ const mustBuffer = (state: NormalizerState, update?: SessionUpdate): boolean => 
 
 /**
  * Returns the events for one `session/update` notification. Every update
- * value has a decision (spec 06 section 6.7):
+ * value has a decision:
  *
  * - message and thought chunks are `assistant_message` and `reasoning` items
  *   with `content.delta`;

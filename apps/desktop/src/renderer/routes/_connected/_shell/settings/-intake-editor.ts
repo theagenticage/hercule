@@ -135,8 +135,8 @@ const saveConnectionLevel = async (
 
 /**
  * Returns the Intake settings of a plugin's level, or of one Connection's
- * level when `connectionId` is given, whose toggles save on every change
- * (spec 17 §Settings, The frame, Saving). The editor reads the settings
+ * level when `connectionId` is given, whose toggles save on every change.
+ * The editor reads the settings
  * itself: the plugin's from the plugin list the shell holds, a Connection's
  * from a read of that Connection.
  *

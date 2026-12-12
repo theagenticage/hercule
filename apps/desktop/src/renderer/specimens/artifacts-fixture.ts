@@ -1,5 +1,5 @@
 /**
- * The Fix thread with artifacts in its replies (spec 17 §Artifacts): a chart
+ * The Fix thread with artifacts in its replies: a chart
  * that may send to the thread, the user's message sent from it, a page that
  * fails, and one still being read; with a page of another thread of the
  * workspace, for the side pane's browser.

@@ -1,7 +1,6 @@
 /**
  * Tests what the controller does with a runner's disk usage report, over the
- * runner socket against a real controller and one fake runner (spec 03,
- * section 6.9):
+ * runner socket against a real controller and one fake runner:
  *
  * - the entries show on the workspaces and the totals on the runner, as the
  *   API reads them;

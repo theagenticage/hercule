@@ -1,6 +1,6 @@
 /**
  * The rules for what a Task's linked things count as, and for which change of
- * a linked thing is a fact (spec 09). They are pure: the Task service reads
+ * a linked thing is a fact. They are pure: the Task service reads
  * the states and writes the facts.
  */
 import type { EntityLifecycle } from "@hercule/contract";

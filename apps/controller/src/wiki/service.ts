@@ -1,6 +1,6 @@
 /**
  * The Wiki operations: `wikiPage.query`, `read`, `create`, `update`,
- * `archive` and `restore` (spec 19 sections 2.3 and 3).
+ * `archive` and `restore`.
  *
  * The checks run in the order the API promises, and the first check that fails
  * decides the error: the grant (`Forbidden`), the input (`Validation`), the page or

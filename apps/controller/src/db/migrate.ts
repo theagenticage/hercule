@@ -1,5 +1,5 @@
 /**
- * Boot-time migrations (spec 04, Migrations on boot; spec 15 section 8).
+ * Boot-time migrations.
  *
  * On `hercule serve` the controller:
  *
@@ -31,11 +31,11 @@ const MIGRATIONS_TABLE = "effect_sql_migrations";
 
 /**
  * The file name suffix of a pre-migration copy, which tells it apart from the
- * daily backups (spec 15 section 8).
+ * daily backups.
  */
 const PREMIGRATION_SUFFIX = "-premigration.db";
 
-/** How many pre-migration copies a prune keeps (spec 04, Backups). */
+/** How many pre-migration copies a prune keeps. */
 const KEEP_PREMIGRATION_COPIES = 3;
 
 /**
@@ -134,7 +134,7 @@ export const copyDatabaseTo = (path: string): Effect.Effect<void, SqlError, SqlC
 
 /**
  * Copies the database into `backupsDir` and prunes the older copies, keeping
- * the newest three (spec 04, Backups). Returns the path of the new copy.
+ * the newest three. Returns the path of the new copy.
  *
  * Uses `VACUUM INTO` rather than a file copy, because after an unclean shutdown
  * the `-wal` file holds writes the `.db` file does not have. `VACUUM INTO`

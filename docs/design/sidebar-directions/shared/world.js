@@ -48,7 +48,7 @@
 
   /*
    * The threads, in no particular order. Fields:
-   *   pose      working | waiting | idle | asleep | away (spec 17's poses)
+   *   pose      working | waiting | idle | asleep | away
    *   status    the row's status slot: "working", "approval", "question", "queued", or null (age)
    *   ask       a waiting thread's Request as one question; `askShort` is the Waiting row's line
    *   started   when the thread was started; `last` its last activity

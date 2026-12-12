@@ -119,7 +119,7 @@ export function NumberedStep({
  * refused.
  *
  * Why not `navigator.clipboard.writeText`: main grants the renderer no
- * permission at all (spec 17, Security), and Chromium refuses that call
+ * permission at all, and Chromium refuses that call
  * without the `clipboard-sanitized-write` permission. The copy command needs
  * no permission, only the click that runs it. It selects the code where it
  * is drawn, rather than in a scratch element added to the page, because

@@ -6,8 +6,7 @@
    is scoped under the section, `.connection-list`. The values are the book's.
 
    The book's table has seven columns. The app draws six: it leaves out the
-   Default Topic, because Connections no longer carry a topic (spec 17
-   §Settings, Connections). */
+   Default Topic, because Connections no longer carry a topic. */
 
 /* The book widens this page's column from Settings' 760px to 900px, to fit
    the table's columns, and spaces its parts 30px apart. */
@@ -183,7 +182,7 @@
   margin: calc((1lh - 7px) / 2) 8px 0 0;
 }
 
-/* A narrow window (spec 17 §Settings, The frame). While the body is narrower
+/* A narrow window. While the body is narrower
    than 640px, where the name's column would be squeezed to nothing, each row
    stacks: the mark, then the name with the account under it, the bars with
    the event count beside them, and the health, then ⋯. The column headings
@@ -338,7 +337,7 @@ button.conn-tools:hover {
 }
 
 /* Add a Connection's items have two lines: the type's name, and under it
-   what setting it up takes. Spec 14's narrow menu width. */
+   what setting it up takes. The narrow menu width. */
 .add-conn-menu {
   width: 320px;
 }

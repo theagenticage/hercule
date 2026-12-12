@@ -179,7 +179,7 @@ export function findSkillReferences(text: string): ReadonlyArray<SkillReference>
  * escaped, so `$20` and a `$review` inside code keep their text.
  *
  * Codex scans a message for `$name` itself, so the backslash does not stop
- * Codex from starting a skill (spec 06 section 9.4).
+ * Codex from starting a skill.
  */
 export function escapeSkillReferences(
   text: string,

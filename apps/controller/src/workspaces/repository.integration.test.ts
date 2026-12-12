@@ -70,9 +70,9 @@ describe("freezing legacy preparation instructions", () => {
 
 /**
  * Whether a checkout's branch is on its remote is all the controller keeps of
- * the remote's branches: the link from a branch to a task reads it (spec 20
- * §14.5). A current runner reports it; a runner older than the branch list
- * capability reports the remote's branches, and the controller derives it.
+ * the remote's branches: the link from a branch to a task reads it. A current
+ * runner reports it; a runner older than the branch list capability reports
+ * the remote's branches, and the controller derives it.
  */
 describe("recording whether a checkout's branch is on its remote", () => {
   it("stores what the runner reports, derives it for an older runner, and keeps it only for the same branch when a report says neither", async () => {

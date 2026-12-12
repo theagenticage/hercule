@@ -7,8 +7,8 @@ import { ConfirmDialog } from "../../../../../screens/confirm-dialog";
 import { SettingRow } from "../../../../../screens/settings/setting-row";
 
 /**
- * Renders the Delete section of skill `name`, the last section of its page
- * (spec 17 §Settings, Skills). Delete… asks for a confirmation in a dialog
+ * Renders the Delete section of skill `name`, the last section of its page.
+ * Delete… asks for a confirmation in a dialog
  * before anything is deleted. A refusal by the controller stays in the
  * dialog.
  *

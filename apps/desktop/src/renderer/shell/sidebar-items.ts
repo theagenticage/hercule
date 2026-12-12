@@ -283,12 +283,12 @@ export type SidebarItemOf<Kind extends SidebarItemKind> = Extract<SidebarItem, {
  *   so is the "Show fewer" row, which is drawn as it is.
  *
  * The book's thread row (`.side-row`) is 35, with two tight lines. This
- * app's group row is 52, so two lines read apart at a glance (spec 17 §The
- * sidebar): 6px of padding above and below, the 13px title on an 18px line,
- * 6px, then the 12px second line on a 16px line. The draft's row and a done
- * group's row are drawn the same way. The headings of the Threads list, the
- * Working shelf and the Done shelf are section headers. A line of an unfolded
- * group, and the "n quiet" line, are 32.
+ * app's group row is 52, so two lines read apart at a glance: 6px of padding
+ * above and below, the 13px title on an 18px line, 6px, then the 12px second
+ * line on a 16px line. The draft's row and a done group's row are drawn the
+ * same way. The headings of the Threads list, the Working shelf and the Done
+ * shelf are section headers. A line of an unfolded group, and the "n quiet"
+ * line, are 32.
  */
 export const ITEM_HEIGHT_PROPERTIES: Readonly<Record<SidebarItemKind, string>> = {
   "waiting-header": "--side-height-header",
@@ -945,9 +945,8 @@ interface GoMenuEntry {
  * assistant, or `null` for any other item. A group's row opens the session
  * its click opens, and a waiting row opens the session that asks. A line of
  * an unfolded group is not listed, nor a run's session's row: the Go menu
- * stays about the user's own work and assistants (spec 17, "From runs" in
- * Waiting on you). A group on the Done shelf is not listed either, because
- * the user put it away.
+ * stays about the user's own work and assistants. A group on the Done shelf
+ * is not listed either, because the user put it away.
  */
 const buildGoMenuEntry = (item: SidebarItem): GoMenuEntry | null => {
   switch (item.kind) {

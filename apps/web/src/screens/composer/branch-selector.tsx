@@ -23,7 +23,7 @@ import { SelectorShell } from "./selector-shell";
  *
  * A field with nothing to choose from is shown as read-only text. Examples: a
  * repo no machine has cloned, or a multi-repo worktree (a base per repo comes
- * after v1). Spec 14 §The composer owns the selector.
+ * after v1).
  *
  * A repository can have more branches than a menu can hold, so when the field
  * has a repo and a runner to search, the menu lists the newest branches below
@@ -51,7 +51,7 @@ export function BranchSelector({
     <SelectorShell
       // The branch mark is part of the value, not a decoration beside it: the
       // mark and the name together are the value. The mark is centred
-      // vertically on the name. Spec 14 §Measurements sets its size.
+      // vertically on the name.
       label={
         field.glyph ? (
           <span className="flex items-center gap-1 font-mono text-[11px]">

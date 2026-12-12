@@ -6,9 +6,9 @@ import type { SavedField } from "../../../../app/saved-field";
 
 /**
  * Returns the save and the last save's error of one row of Settings >
- * Appearance, whose controls save on every change (spec 17 §Settings, The
- * frame, Saving). The row's value comes from `useAppearance`, because every
- * row shows the one Appearance `store` holds.
+ * Appearance, whose controls save on every change. The row's value comes
+ * from `useAppearance`, because every row shows the one Appearance `store`
+ * holds.
  *
  * - A save shows its change at once, and `store` saves it after the saves
  *   made before it.

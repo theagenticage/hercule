@@ -1,7 +1,6 @@
 /**
  * Tests Settings > Providers > Models and the composer menu it feeds, in the
- * packaged app, signed in to a real controller (spec 17 §Settings, Providers,
- * and §Design system, **The thread**; spec 06 §17):
+ * packaged app, signed in to a real controller:
  *
  * - the Models section draws the account's models in the order the Default
  *   Selection gave them, with the provider's default marked;

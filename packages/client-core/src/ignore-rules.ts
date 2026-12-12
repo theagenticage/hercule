@@ -1,7 +1,6 @@
 /**
  * How the apps present an Ignore Rule's row in Settings > Signals: what the
- * rule caught, and which rules belong to a plugin's section. Spec 10 §9.9
- * owns the rule and what it does; spec 17 §Settings owns where the apps show it.
+ * rule caught, and which rules belong to a plugin's section.
  */
 import type { IgnoreRuleWithCatches } from "@hercule/contract";
 import { parsePluginId } from "./plugin-id";

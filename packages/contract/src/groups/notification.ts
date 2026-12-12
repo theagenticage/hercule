@@ -13,8 +13,6 @@
  * The core stamps the producer from the credential, never from the payload: a
  * session produces as itself and a workflow step as its run and step. The core
  * produces its own `core.*` kinds, which nobody else may use.
- *
- * Spec 10 §7 owns the record, its lifecycle and the router.
  */
 import { DescribeLinePart, PluginId } from "@hercule/plugin-host";
 import { Fact } from "@hercule/protocol";
@@ -136,7 +134,7 @@ export const CORE_KIND_PREFIX = "core.";
  * and so is not installed. It names the workflow by its shipped key, and the
  * next boot that installs it withdraws it. `core.mcp-server-failed` is
  * informational: an MCP Server became unreachable or went to `error`, once
- * per episode. Spec 10 §7.2 owns the list.
+ * per episode.
  */
 export const CORE_NOTIFICATION_KINDS = [
   "core.approval",

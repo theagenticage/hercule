@@ -1,7 +1,6 @@
 /**
  * The thread's side pane, to the right of the open page: a container of
- * surfaces shown as tabs, kept per work (spec 14 §Subagents on the thread
- * surface, spec 17 §The thread and §Change views). The thread's split loads
+ * surfaces shown as tabs, kept per work. The thread's split loads
  * this module lazily, the first time a pane opens, so its code stays out of
  * the first screen's chunk.
  */
@@ -66,7 +65,7 @@ declare module "react" {
 /**
  * The Changes surface, loaded the first time a Changes tab opens, together
  * with the diff's highlighter, so a diff is coloured in its first paint and
- * neither is in the first screen's chunk (spec 17 §What change views cost).
+ * neither is in the first screen's chunk.
  */
 const useChangesSurface = createSurfaceLoader(async () => {
   const module = await import("../changes/changes-surface");
@@ -117,7 +116,7 @@ const focusShownTab = (pane: HTMLElement): void => {
  *
  * While the user drags, each pointer move writes the width straight into
  * the pane's style, with no React render, and only the end of the drag
- * stores it, which renders once (spec 17 §What subagents cost).
+ * stores it, which renders once.
  *
  * Maximized, the pane covers the whole split (thread-split.css) and has no
  * edge to drag.

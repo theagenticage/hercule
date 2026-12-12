@@ -1,8 +1,7 @@
 /**
  * Converts the Claude Agent SDK's message stream into the normalized event
  * taxonomy. `normalize` takes one message and a small mutable state, and
- * returns events. It does not call the SDK or read the clock itself. Spec 06
- * section 6 owns the taxonomy.
+ * returns events. It does not call the SDK or read the clock itself.
  *
  * The state is needed because the taxonomy groups what the SDK reports as a
  * flat sequence of messages:
@@ -11,13 +10,13 @@
  * - a text item runs from `content_block_start` to `content_block_stop`;
  * - a tool item is closed by the `tool_result` that arrives one message later;
  * - a subagent's frames name it only by the `Agent` call that started it, and
- *   its turns are the adapter's own (spec 06 section 13.6).
+ *   its turns are the adapter's own.
  *
  * Nothing throws. Every message type and `system` subtype of the pinned SDK has
  * an entry in `CLAUDE_MESSAGE_DECISIONS`: an item, a notice, a warning, or a
  * drop with its reason. A message with no entry, and a message of a known type
  * whose fields could not be read, becomes an `unknown` item that carries a
- * label and the raw payload (spec 06 section 6.7).
+ * label and the raw payload.
  */
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -191,7 +190,7 @@ export interface Normalizing {
 
 /**
  * A `context_compaction` item that has started and not yet completed. Claude
- * reports a compaction in several messages (spec 06 section 6.3). What each
+ * reports a compaction in several messages. What each
  * one does to the item, and who closes the turn:
  *
  * - `status` `compacting`: starts the item, in a synthetic turn if none is
@@ -254,7 +253,7 @@ const MAX_HELD_FRAMES = 1000;
 /**
  * Returns the state for a new session. `seeded` lists the subagents a resumed
  * session already has records of, so a subagent the harness continues lands
- * on its record (spec 06 section 13.2).
+ * on its record.
  *
  * `resumed` says the session continues an earlier one (a resume or a fork). The
  * runner never saw that session's todo list, so the session's own agent and
@@ -357,7 +356,7 @@ const ensureAgentTodo = (state: Normalizing, agent: TurnOwner): AgentTodo => {
  * The item kind for each Claude tool name. Only the tool families the
  * taxonomy has an item kind for are mapped: shell commands, file changes, file
  * reads, file searches, web search and fetch, subagents and plans. Every other tool is a
- * plain `tool_call` (spec 06 section 6.3).
+ * plain `tool_call`.
  */
 const TOOL_KINDS: Readonly<Record<string, ItemKind>> = {
   Bash: "command_execution",
@@ -383,8 +382,8 @@ const TOOL_KINDS: Readonly<Record<string, ItemKind>> = {
 
 /**
  * The tools that can write files: those whose items are commands or file
- * changes, the two kinds the edit watch keeps windows for (spec 19 section
- * 4.1). Each waits for the gate that marks its start.
+ * changes, the two kinds the edit watch keeps windows for. Each waits for
+ * the gate that marks its start.
  */
 export const FILE_WRITING_TOOLS: ReadonlyArray<string> = Object.entries(TOOL_KINDS)
   .filter(([, kind]) => kind === "command_execution" || kind === "file_change")
@@ -494,8 +493,7 @@ type Emit = Array<HarnessEvent>;
  * one `turn.started`, or none when a turn was already open.
  *
  * Besides turns for user input, this also covers output the harness sends
- * outside any turn Hercule opened, because every item must belong to a turn
- * (spec 06 section 6.2).
+ * outside any turn Hercule opened, because every item must belong to a turn.
  */
 export const openTurn = (
   state: Normalizing,
@@ -522,7 +520,7 @@ export const openTurn = (
  * Opens the agent's turn if none is open, and returns it. The events that open
  * it go to `out`.
  *
- * For a subagent the turn opens like this (spec 06 section 13.6):
+ * For a subagent the turn opens like this:
  *
  * - `turn.started`, with `model` when the frame that opens it names one;
  * - the subagent's brief as a `user_message` item, when `task_started` gave
@@ -764,7 +762,7 @@ type RuntimeEventTag = "runtime.warning" | "runtime.notice";
  * (something went wrong, but the session goes on). With a `subagentId` the
  * event names that subagent and no turn. Without one it names the open turn of
  * the session's own agent, if there is one, and never opens one: a notice
- * between turns is drawn without a turn around it (spec 06 section 6.2).
+ * between turns is drawn without a turn around it.
  */
 export const buildRuntimeEvent = (
   state: Normalizing,
@@ -790,8 +788,8 @@ const emitRuntimeEvent = (state: Normalizing, out: Emit, tag: RuntimeEventTag, t
 };
 
 /**
- * Emits `subagent.started` for a subagent not yet introduced in this process
- * (spec 06 section 13.2). The event belongs to the subagent's parent, so it
+ * Emits `subagent.started` for a subagent not yet introduced in this process.
+ * The event belongs to the subagent's parent, so it
  * has no `subagentId` field of its own. `task` adds what only `task_started`
  * reports: the parent's short name for the task, and the kind of agent. Each
  * is left out when it is missing, not a string, or empty.
@@ -852,7 +850,7 @@ const onStreamEvent = (
       // (`tool_use`, `server_tool_use`, `mcp_tool_use` and every result block)
       // streams as partial JSON, which the taxonomy has no kind for, and the
       // SDK sends it whole in the assistant message it emits for each completed
-      // block (spec 06 section 6.3). Reading it here too would show the same
+      // block. Reading it here too would show the same
       // call twice.
       const kind: ItemKind | undefined =
         block.type === "text"
@@ -920,7 +918,7 @@ const onStreamEvent = (
  * Returns what a `subagent` item lists in `detail.subagentIds`: for a
  * `SendMessage`, the subagent its `to` names, when that is a known subagent.
  * An `Agent` call lists none, because the subagent it starts has no id yet;
- * `subagent.started` links the two (spec 06 section 13.2).
+ * `subagent.started` links the two.
  */
 const listMessagedSubagents = (
   state: Normalizing,
@@ -1384,8 +1382,8 @@ const onAssistant = (
 /**
  * Handles a user message from the harness. The harness repeats back the input
  * Hercule sent, but the repeated message does not show whether that input was
- * steered into a running turn, which `user_message` must report as `steered`
- * (spec 06 section 6.3). So the adapter reports user messages itself, and this
+ * steered into a running turn, which `user_message` must report as `steered`.
+ * So the adapter reports user messages itself, and this
  * function ignores their text. A subagent's brief arrives as a user message
  * too, and is reported from `task_started` instead. This function only
  * handles `tool_result` blocks, each of which completes a tool item.
@@ -1450,8 +1448,7 @@ const readTurnState = (sdk: Extract<SDKMessage, { type: "result" }>): TurnState 
  * `modelUsage`, not `usage`: the SDK documents `usage` as covering only the
  * main agent loop, and only the current turn in a streaming-input session,
  * which every Hercule session is. `modelUsage` and `total_cost_usd` add up
- * across turns, which is what the usage snapshot must hold (spec 06 section
- * 6.6).
+ * across turns, which is what the usage snapshot must hold.
  */
 const readUsage = (sdk: Extract<SDKMessage, { type: "result" }>): Usage => {
   const models = Object.values(sdk.modelUsage);
@@ -1625,8 +1622,7 @@ const convertTaskStatusToTurnState = (status: "completed" | "failed" | "stopped"
  * turn then waits for the subagent's first frame, so the turn's model is
  * known when it opens. A subagent whose turn is pending or open is left alone:
  * a later `task_started` is never read as a `SendMessage`, because a subagent
- * also wakes by itself when its background shell finishes (spec 06 section
- * 13.6).
+ * also wakes by itself when its background shell finishes.
  */
 const onTaskStarted = (
   state: Normalizing,
@@ -1658,7 +1654,7 @@ const onTaskStarted = (
 /**
  * Handles `task_notification` for a subagent: it ends the subagent's turn,
  * opening it first if no frame did. The turn carries no usage: Claude's count
- * per task is not what the subagent spent (spec 06 section 13.5). A
+ * per task is not what the subagent spent. A
  * notification for a subagent with no turn is ignored: it is an orphan, or a
  * `worker_restart` on a resume. One for any other task is trimmed.
  *
@@ -1686,7 +1682,7 @@ const onTaskNotification = (
  * Starts the `context_compaction` item in the session's own agent's turn, tracks
  * it in `state.compaction`, and returns it. `detail` is what is known so far.
  * Known limit: compaction names no agent, so a subagent's is reported as the
- * session's own agent's (spec 06 section 13.6).
+ * session's own agent's.
  */
 const startCompaction = (
   state: Normalizing,
@@ -1762,7 +1758,7 @@ export const completeCompactionAtEnd = (state: Normalizing, out: Array<HarnessEv
  * Returns the summary Claude writes after a compaction: the text of a
  * synthetic user message from the session's own agent (`parent_tool_use_id` is
  * null) whose content is a plain string. Returns `undefined` for any other
- * message. Measured on the real CLI (spec 06 section 6.3).
+ * message. Measured on the real CLI.
  */
 const readCompactionSummary = (sdk: SDKMessage): string | undefined => {
   if (sdk.type !== "user" || sdk.parent_tool_use_id !== null || sdk.isSynthetic !== true) {
@@ -1985,12 +1981,11 @@ const MODEL_OUTPUT_TYPES: ReadonlySet<string> = new Set(["assistant", "stream_ev
  * Checks whether a message is self-contained: the turn it opens is closed after
  * that same message. Claude sends informational messages after the `result`
  * that closed the last turn, and a turn opened for one of them would wait for
- * a `result` that never comes, so the session would look busy for good (spec
- * 06 section 6.2, synthetic turns). Every message that is not model output is
- * self-contained, including one of a type this build does not know, which
- * becomes an `unknown` item. A message of model output that could not be read
- * also becomes an `unknown` item, and `normalizeFrame` closes its turn after
- * that item as well.
+ * a `result` that never comes, so the session would look busy for good. Every
+ * message that is not model output is self-contained, including one of a type
+ * this build does not know, which becomes an `unknown` item. A message of model
+ * output that could not be read also becomes an `unknown` item, and
+ * `normalizeFrame` closes its turn after that item as well.
  *
  * The same holds for a subagent that woke by itself: a turn its `user` or
  * `system` message opens is closed after that message.
@@ -2110,7 +2105,7 @@ const normalizeFrame = (state: Normalizing, sdk: SDKMessage): Emit => {
 
 /**
  * Ends a turn that a message opened outside any turn, when nothing else will
- * end it (spec 06 section 6.2, synthetic turns). `out` holds the events of the
+ * end it. `out` holds the events of the
  * message from index `ownOutputStart`, and `endsWithMessage` says the message is
  * complete in itself: it is not model output (`isSelfContained`), or it became
  * an `unknown` item whatever its type.
@@ -2227,7 +2222,7 @@ type ClaudeMessageDecision<Key extends ClaudeMessageKey> =
   | string;
 
 /**
- * The decision for every Claude message (spec 06 section 6.7). Each entry is
+ * The decision for every Claude message. Each entry is
  * checked against the message it names: a handler takes that message's type,
  * and a key the SDK does not list is an error. A message type this build
  * does not know is not here, and `dispatch` turns it into a labelled `unknown`
@@ -2343,12 +2338,12 @@ type BlockDecision<Type extends AssistantBlockType> =
   | string;
 
 /**
- * The decision for every content block of an assistant message (spec 06
- * section 6.7). Like `CLAUDE_MESSAGE_DECISIONS`, it is checked when the code is
- * compiled: a block type the pinned SDK lists and this table lacks is an error,
- * so an SDK upgrade that adds a block type fails typecheck until someone
- * decides it. A block type this build does not know is not here, and
- * `handleBlock` turns it into a labelled `unknown` item.
+ * The decision for every content block of an assistant message. Like
+ * `CLAUDE_MESSAGE_DECISIONS`, it is checked when the code is compiled: a block
+ * type the pinned SDK lists and this table lacks is an error, so an SDK upgrade
+ * that adds a block type fails typecheck until someone decides it. A block type
+ * this build does not know is not here, and `handleBlock` turns it into a
+ * labelled `unknown` item.
  */
 const CLAUDE_BLOCK_DECISIONS = {
   text: emitAssistantText,

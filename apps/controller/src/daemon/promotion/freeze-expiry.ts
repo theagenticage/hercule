@@ -1,6 +1,5 @@
 /**
- * The driver that ends a promotion freeze at its promotion token's expiry
- * (spec 03 section 8.2).
+ * The driver that ends a promotion freeze at its promotion token's expiry.
  *
  * A machine that pulled a transfer and then went quiet, without a switch or
  * a cancel, would otherwise leave this controller frozen forever. The

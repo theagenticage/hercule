@@ -1,10 +1,10 @@
 /**
  * Recognises the shell commands that may write content from elsewhere into a
  * checkout: git operations that write the files of another commit, a stash or
- * a patch, such as `git merge` or `git checkout main -- f` (spec 19 section
- * 4.1). The edit watch credits nobody for what changes while such a command
- * runs, because nothing in a file's state tells content git wrote from an
- * edit the session made in the same call.
+ * a patch, such as `git merge` or `git checkout main -- f`. The edit watch
+ * credits nobody for what changes while such a command runs, because nothing
+ * in a file's state tells content git wrote from an edit the session made in
+ * the same call.
  *
  * The check errs towards recognising a command. A command counts when any of
  * its words is `git` followed by a subcommand listed below, wherever that word

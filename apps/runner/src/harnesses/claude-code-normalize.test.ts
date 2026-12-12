@@ -399,7 +399,7 @@ describe("normalizing SDK messages one at a time", () => {
     },
     {
       // No event kind streams tool arguments. The whole call arrives on the
-      // assistant message that follows (spec 06 section 6.3).
+      // assistant message that follows.
       name: "does not stream a tool block's partial arguments",
       messages: [MESSAGE_START, TOOL_START, TOOL_ARGUMENT_DELTA],
       events: [],
@@ -515,8 +515,7 @@ describe("normalizing SDK messages one at a time", () => {
     },
     {
       // A rate limit that still allows work and a plain status update hold
-      // nothing a reader needs, so both are dropped on purpose (spec 06
-      // section 6.7).
+      // nothing a reader needs, so both are dropped on purpose.
       name: "drops informational messages instead of turning them into items",
       messages: [RATE_LIMIT, STATUS],
       events: [],

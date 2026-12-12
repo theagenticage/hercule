@@ -1,8 +1,8 @@
 /**
  * Tests what the runner prepares on the machine at start, so that every session
  * it hosts can reach Hercule: the `hercule` binary and the `gh` shim in a
- * directory it puts at the front of PATH (spec 15 section 2), and the Claude
- * plugin directory that holds the skill (spec 06 section 9.3).
+ * directory it puts at the front of PATH, and the Claude
+ * plugin directory that holds the skill.
  *
  * All of them are rewritten at every start, because an upgraded binary must replace an
  * older build's symlink and an older build's skill text.
@@ -68,8 +68,8 @@ describe("the hercule binary a session calls", () => {
       skill: SKILL,
     });
 
-    // The bin directory has one fixed place, `<home>/runner/bin`
-    // (spec 15 section 2). Together with the PATH change, it makes
+    // The bin directory has one fixed place, `<home>/runner/bin`.
+    // Together with the PATH change, it makes
     // `which hercule` work inside a session.
     expect(binDir).toBe(join(home, "runner", "bin"));
     const link = join(binDir, "hercule");

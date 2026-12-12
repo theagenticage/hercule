@@ -1,6 +1,5 @@
 /**
- * Measures what the composer's skills cost in the packaged app (#769), for
- * spec 17 §Performance:
+ * Measures what the composer's skills cost in the packaged app (#769):
  *
  *     pnpm --filter @hercule/desktop perf:composer-skills
  *

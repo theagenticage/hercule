@@ -1,7 +1,7 @@
 /**
  * Functions about the workspace a thread works in: the display names of repos
  * and workspaces, the workspace a draft opens in by default, and the lead
- * sentence shown above a draft (spec 14 §The composer).
+ * sentence shown above a draft.
  *
  * A workspace has no name of its own:
  *
@@ -283,7 +283,7 @@ export interface DraftSubject {
 /**
  * Returns what the draft's heading names: the workspace it joins, if any, else
  * its project. Returns `null` when there is neither, and the heading is then
- * just "What should the agent do?" (spec 14 §The composer).
+ * just "What should the agent do?".
  */
 export const findDraftSubject = (
   pick: WorkspacePick,
@@ -312,8 +312,7 @@ export const parsePreferredWorkspace = (
 ): ThreadWorkspace | null => (stored === "primary" || stored === "ephemeral" ? stored : null);
 
 /**
- * Returns the workspace a draft opens in before the user picks one (spec 14
- * §The composer):
+ * Returns the workspace a draft opens in before the user picks one:
  *
  * - a project with no repo works without a checkout, whatever the setting;
  * - otherwise the stored `thread.workspace` setting, when it is set;
@@ -379,8 +378,7 @@ const describeThreadTitles = (workspace: Workspace, sessions: readonly Session[]
 /**
  * Returns the composer's placeholder text. It lives next to the lead sentence
  * because it follows the same rules: a draft that joins a workspace works on
- * files that already exist, so the placeholder names the workspace (spec 14
- * §The composer).
+ * files that already exist, so the placeholder names the workspace.
  */
 export const buildComposerPlaceholder = ({
   readOnly,
@@ -418,7 +416,6 @@ export const buildComposerPlaceholder = ({
  *
  * When no runner has cloned the main workspace yet, its branch is unknown, so
  * the branch clause is left out rather than filled with a word for "unknown".
- * Spec 14 §The composer owns the wording.
  */
 export const buildWorkspaceLead = (
   pick: WorkspacePick,

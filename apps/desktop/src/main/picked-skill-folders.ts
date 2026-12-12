@@ -6,7 +6,7 @@
  * answer, and main reads that skill's folder, which main remembered. With the
  * reader's rule for links, a link inside a skill's folder must point inside
  * that folder, so a compromised renderer can make main read nothing but the
- * folder the user picked (spec 13 §8, spec 17 §The IPC contract).
+ * folder the user picked.
  *
  * Main imports the folder reader, `@hercule/client-core/skill-folder`, only
  * when a method is first called: the Skills screen calls the methods, and a

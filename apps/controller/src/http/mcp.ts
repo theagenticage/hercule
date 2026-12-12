@@ -1,5 +1,5 @@
 /**
- * The MCP Gateway's route (spec 21 section 3.1, spec 11 section 1.4): `POST`,
+ * The MCP Gateway's route: `POST`,
  * `GET` and `DELETE /mcp`. It is not derived from the contract, serves no
  * operation of it, and is matched before everything else in the request's
  * path: CORS (no browser may call it), the error envelope, the body limit,

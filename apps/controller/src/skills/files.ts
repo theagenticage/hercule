@@ -1,11 +1,10 @@
 /**
  * The files of the Skill Library: each Skill Revision is one file,
  * `<Data Root>/skills/<revisionHash>.tar`, holding the revision's archive as
- * `buildSkillArchive` builds it from the revision's files (spec 04
- * "Relocatable Data Root"). A file's path follows from the revision's hash,
- * so the database stores no path, and two Skills with the same content share
- * one file. The archive carries each file's mode, and it is what promotion
- * sends, so the file is sent as is.
+ * `buildSkillArchive` builds it from the revision's files. A file's path
+ * follows from the revision's hash, so the database stores no path, and two
+ * Skills with the same content share one file. The archive carries each
+ * file's mode, and it is what promotion sends, so the file is sent as is.
  *
  * - **Publish.** A revision's archive is written as `skills/.tmp-<random>.tar`
  *   and then renamed to its hash. A rename is atomic, so a half-written file

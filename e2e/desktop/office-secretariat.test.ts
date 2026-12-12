@@ -2,7 +2,7 @@
  * Tests the assistants in the Office, in the packaged app, signed in to a real
  * controller:
  *
- * - the assistants are colleagues in the Secretariat (spec 17, §The Office):
+ * - the assistants are colleagues in the Secretariat:
  *   the Rooms directory lists the Secretariat and counts every assistant in
  *   it, and the top bar counts the assistants that work, wait or are idle;
  * - an assistant clicked in the sidebar while the Office is open opens its

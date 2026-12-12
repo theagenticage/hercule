@@ -2,8 +2,8 @@
 
 > **Superseded 2026-10-10 ([#395](https://github.com/theagenticage/hercule/issues/395)).** These notes
 > are kept as history. The model they led to is written in
-> [spec 10 §9](../../../spec/10-triage-intake-and-notifications.md#9-signals), the desktop screen in
-> [spec 17 §Intake](../../../spec/17-desktop-app.md#intake), and the decision in
+> the triage and notifications design, the desktop screen in
+> the desktop app design's Intake section, and the decision in
 > [ADR 0040](../../../adr/0040-intake-holds-signals-notifications-are-hercules-own-messages.md). Where
 > these notes disagree with those documents, the documents win: an "ask" is now a **Signal**, and a
 > signal is its own record, not a Notification.
@@ -67,7 +67,7 @@ Approve, Comment, Review with an agent and Done as its answers. When Rogier appr
 instead, the next poll sees his review and the ask leaves Intake.
 
 An ask is not a new record. It is a Notification with a plugin's kind, a body made of blocks, and
-Bound Actions as answers. That keeps the rule from spec 01: "If the Intake surface ever forces a
+Bound Actions as answers. That keeps the rule from the v1 scope: "If the Intake surface ever forces a
 new core concept, that is a design smell to escalate, not a feature to add."
 
 | | Ask | Triage finding | Agent request |
@@ -188,7 +188,7 @@ Not on a page, an invitation, a deployment approval or a triage finding.
 ## What a plugin contributes
 
 Ask kinds are a new facet of the **event source** contribution, not a fifth extension point. The
-plugin that ingests the events is the one that knows what in them is an ask. Spec 05 allows new
+plugin that ingests the events is the one that knows what in them is an ask. The plugin design allows new
 contribution facets to be added without a breaking change.
 
 | Facet | What the plugin declares | Rogier's example | Noor's example |
@@ -250,38 +250,38 @@ Triage runs at most hourly and acts on a batch, so by the time it runs, anything
 usually been on the list for a while. It never raises such a thing again. When its batch touches
 an open item, the item says so in one line: "Triage at 11:00 added 38 events and 3 customer
 emails to this. It did not raise it again." This builds on triage's first duty, which already
-sets aside events whose refs an open Task carries (spec 10 §2.2).
+sets aside events whose refs an open Task carries.
 
-Its findings (Proposal, Offer, Unsure) keep their answers from spec 10 and sit under the asks,
+Its findings (Proposal, Offer, Unsure) keep their answers from the triage and notifications design and sit under the asks,
 quieter: regular weight, dimmed marks, the Triage face in the header of the open item.
 
 ## Departures
 
-### In the spec, but not built yet
+### In the written design, but not built yet
 
 This design depends on them.
 
-- **The `notifications` capability** (spec 05 §5 and §11, spec 10 §7.2): how a plugin creates
+- **The `notifications` capability**: how a plugin creates
   a Notification at all.
-- **The reasons in `github.notification`** (spec 08 §5.1, `review_requested`, `mention`, `assign`):
+- **The reasons in `github.notification`**:
   the event the GitHub asks start from.
-- **The fast lane** (spec 10, Post-v1): an event trigger for mentions and assignments.
+- **The fast lane**: an event trigger for mentions and assignments.
   Asks replace it: they need no workflow, because no agent step is involved.
-- **Plugin actions as answers** (spec 16 §A, open: "No plugin action is on the list of operations
+- **Plugin actions as answers** (the open items list, open: "No plugin action is on the list of operations
   an answer may run"). Every Act and Reply answer here is a plugin action.
 
-### Needs a spec change
+### Needs a design-doc change
 
 - **Intake's definition.** GLOSSARY.md defines Intake as triaged signals "before they spawn tasks
-  or reach the user", and spec 10 §8 lists Intake's members by Notification kind, all from triage
+  or reach the user", and the triage and notifications design lists Intake's members by Notification kind, all from triage
   or the core. Asks are neither. This is Rogier's call; GLOSSARY.md is not edited here.
-- **Typed text as an answer.** Spec 10 §7.4: "Free-text answers are not a button: the user opens
+- **Typed text as an answer.** The triage and notifications design: "Free-text answers are not a button: the user opens
   the session and types." A Reply answer is one plugin action with one typed field. The core
   still writes its describe line, so the user still sees exactly what the click does.
-- **Plugin kinds that resolve when answered elsewhere.** Spec 10 §7.7 has only the core resolve
+- **Plugin kinds that resolve when answered elsewhere.** The triage and notifications design has only the core resolve
   its own kinds. ADR 0027 states the principle ("wherever"), so this extends it rather than
   breaks it: the plugin declares the event that answers its ask.
-- **Who you are on each system.** No Connection field holds it (spec 08 §8). Spec 12 §4.1
+- **Who you are on each system.** No Connection field holds it. The assistants design
   already records a Platform Identity on the user, for chat platforms only. Widening it to every
   system (GitHub login, Linear user, email address) would cover this.
 - **Marks shipped by plugins.** The design language fixes the set of system marks (GitHub,
@@ -289,15 +289,15 @@ This design depends on them.
   Calendar and Intercom need one each.
 - **Two spellings for one kind.** An ask kind is a contribution, so ADR 0034 names it
   `github/review-requested`. A Notification kind is dotted (`triage.proposal`). The Notification
-  an ask raises must carry one of the two; spec 10 §7.1 or ADR 0034 has to say which.
-- **Snooze.** Spec 10 §7.1 has no snooze, and §7.7 says notifications have "no expiry concept".
-  Snooze is a per-user fact beside the Notification ("hidden until 14:00"), modelled like a mute
-  (§7.2): the record does not change, so resolution stays the only way off the list for good.
-  §7.1 or §7.2 needs a line for it, and a core operation with its CLI row (spec 11 §6.3).
+  an ask raises must carry one of the two; the triage and notifications design or ADR 0034 has to say which.
+- **Snooze.** The triage and notifications design has no snooze, and says notifications have "no expiry concept".
+  Snooze is a per-user fact beside the Notification ("hidden until 14:00"), modelled like a mute:
+  the record does not change, so resolution stays the only way off the list for good.
+  The notification rules need a line for it, and a core operation with its CLI row.
 - **The stop list.** A new per-user record (thread ref, since, until), two core operations (stop,
   and ask again) with their CLI rows, and a rule in the core that drops an ask whose kind does
   not name you when its thread ref is stopped. Ask kinds need a "names you" flag.
-- **Two new stamps.** Spec 10 §3 stamps events by what they led to, first match wins. Asks add
+- **Two new stamps.** The triage and notifications design stamps events by what they led to, first match wins. Asks add
   "→ ask" and "stopped", and both go first: an event that raised an ask, or hit a stopped
   thread, never reaches triage.
 - **Searching events.** The events API has no text filter. Everything's search needs one.
@@ -326,7 +326,7 @@ Both contradicted a rule; Rogier chose to change the rule.
 1. **Waiting on others.** Should Intake also show what you are waiting for, such as your own PR
    that nobody has reviewed yet? It is the other half of a to-do list, but it is not an ask.
 2. **Work an agent does before you look.** A drafted reply or a first review, ready when you open
-   the item. Spec 10 §8 says Intake reads Tasks, Notifications and Events, never run outputs, so
+   the item. The triage and notifications design says Intake reads Tasks, Notifications and Events, never run outputs, so
    this needs a rule for where the draft lives.
 3. **Agent requests.** They stay in Check-in. Should Intake show a one-line pointer to them, or
    is the sidebar's "Waiting on you" enough?

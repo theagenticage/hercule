@@ -1,6 +1,6 @@
 /**
  * The open workflow's page: the chips under its name, and the rows of its
- * Runs, Triggers and Inputs tabs (spec 17 §Workflows, "The open workflow").
+ * Runs, Triggers and Inputs tabs.
  *
  * Like the list's rows in `workflow-rows.ts`, a row holds only strings,
  * numbers, booleans and null, and times are kept as instants. The screen

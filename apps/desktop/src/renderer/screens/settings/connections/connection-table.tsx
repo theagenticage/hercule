@@ -28,7 +28,7 @@ const UNKNOWN_COUNT = (
 );
 
 /**
- * Renders Settings > Connections' page (spec 17 §Settings, Connections): a
+ * Renders Settings > Connections' page: a
  * strip of counts, then the "Event sources" table with one row per
  * Connection, in the order given. Every Connection type the plugins declare
  * today has an event source, so every Connection is a row.

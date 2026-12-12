@@ -128,7 +128,7 @@ const PARK = "0199e0e7-0000-7000-8000-0000000000fb";
 
 /**
  * The controller's default inactivity and absolute timeouts, 30 minutes and
- * 8 hours (spec 03 section 6.2). Only the test clock can reach them.
+ * 8 hours. Only the test clock can reach them.
  */
 const INACTIVITY_MS = 30 * 60 * 1000;
 const ABSOLUTE_MS = 8 * 60 * 60 * 1000;
@@ -1113,7 +1113,7 @@ describe("a start the controller sends twice", () => {
         yield* Effect.sync(() => writeFileSync(join(scratch, "work.txt"), "half a turn"));
         // After a reconnect the controller sends again every command whose work
         // the runner did not report, so a start can arrive twice, and the
-        // second must not be destructive (spec 03 section 2.3).
+        // second must not be destructive.
         yield* supervisor.start(withToken);
         // Wait for the watch to read past the duplicate before counting.
         // Otherwise an event the duplicate wrongly published could still be

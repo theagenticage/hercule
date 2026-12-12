@@ -1,6 +1,6 @@
 /**
  * Tests Edit Overlaps end to end against a real controller and one fake
- * runner (spec 19 sections 4 and 5.3): sessions report finished edits over
+ * runner: sessions report finished edits over
  * the runner socket, and the Discussions are read through the API.
  *
  * - two sessions that edit the same file of one repository meet in one

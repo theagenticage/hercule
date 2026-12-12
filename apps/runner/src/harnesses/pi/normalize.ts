@@ -2,7 +2,7 @@
  * Converts pi's event lines into normalized harness events. The input is one
  * raw line from pi's stdout and a small mutable state per session; the output
  * is a list of events. Nothing here touches a process or a socket, and the
- * only clock read is the wall clock. Spec 06 section 6 owns the event taxonomy.
+ * only clock read is the wall clock.
  *
  * The line arrives raw, not parsed, because a line that is not JSON must be
  * reported too: pi writes its own error output to the same pipe as its events,
@@ -910,7 +910,7 @@ const ensureAnnouncedTurn = (
  * could not be read (`error` is what failed): an `unknown` item with a label,
  * holding the raw message. The item goes in the open turn. When no turn is
  * open, it goes in a synthetic turn that closes right after it, because
- * nothing else would close that turn (spec 06 section 6.2). The runner's log
+ * nothing else would close that turn. The runner's log
  * hears of the label once.
  */
 const buildUnknownItem = (
@@ -1232,7 +1232,7 @@ type PiEventHandler = (state: Normalizing, event: PiEvent) => ReadonlyArray<Harn
 type PiEventDecision = PiEventHandler | string;
 
 /**
- * The decision for every pi event (spec 06 section 6.7). Checked when the code
+ * The decision for every pi event. Checked when the code
  * is compiled: an entry missing for a `PiEventType` is an error. pi has no
  * type package this build depends on, so adding a type to `PiEventType` after
  * reading a new pi release is what makes the compiler ask for its decision. A

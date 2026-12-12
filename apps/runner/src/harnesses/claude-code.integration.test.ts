@@ -502,8 +502,7 @@ describe.skipIf(!authed)("a real Claude Code session continued on this machine",
  * Checks that the Claude CLI really finds the skill of an explicitly loaded
  * plugin with `settingSources: []`. The SDK's types document that `plugins`
  * loads a local plugin directory, but not how it combines with
- * `settingSources`, and hercule-as-a-tool on Claude depends on it. Spec 06
- * section 9.3 owns how the skill reaches a session.
+ * `settingSources`, and hercule-as-a-tool on Claude depends on it.
  *
  * The plugin directory is written by the runner's own `prepareTooling` into a
  * temporary home. The skill text is written by this test, not the shipped
@@ -1373,7 +1372,7 @@ const createRealAdapter = (): {
  * Checks the skills Claude Code loads from a checkout while a session works in
  * it. Besides the working directory, Claude looks at every directory between a
  * file a tool touches and the working directory, and loads the
- * `.claude/skills` it finds (spec 06 section 9.4). In a workspace with several
+ * `.claude/skills` it finds. In a workspace with several
  * checkouts, the working directory is above them, so a skill in
  * `web/.claude/skills` loads once the session reads a file in `web/`. If that
  * folder is a link to the user's own skills, the user's skills load (#369).
@@ -1545,7 +1544,7 @@ describe.skipIf(binary === undefined)(
       async () => {
         // Claude looks at every directory down to the file, and the adapter
         // lists only the checkout's own `.claude/skills`. The folder cannot be
-        // known before the session reads there (spec 06 section 9.4).
+        // known before the session reads there.
         const lay = ({ web }: { readonly web: string }) =>
           writeSkill(join(web, "src", ".claude", "skills"), "deep");
 
@@ -1725,7 +1724,7 @@ describe.skipIf(binary === undefined)("full-access in a real Claude Code session
 
 /**
  * Replays a recorded live run with two subagents through the adapter, and
- * checks the events a user would see (spec 06 section 13, #436). The fixture
+ * checks the events a user would see (#436). The fixture
  * was recorded from CLI 2.1.289 and scrubbed. Each line is one of these:
  *
  * - `{ frame }`: a message the SDK's query yielded;
@@ -2240,7 +2239,7 @@ describe("recorded Claude Code subagent runs, replayed", () => {
 /**
  * Replays recorded live runs in which the host stopped subagents, and checks
  * that each stopped subagent reads `stopped` and that the stop sets no agent
- * working again (spec 06 sections 13.4 and 13.6, #436). The fixture was
+ * working again (#436). The fixture was
  * recorded from CLI 2.1.289 and scrubbed. It holds several runs, each one
  * after a `{ scenario }` line, and besides the lines of the fixture above it
  * has `{ host }` lines: the host called `stopTask` for one subagent, or

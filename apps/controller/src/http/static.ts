@@ -75,7 +75,7 @@ const IDENTITY_PORTS = Array.from(
  * - the loopback ports above, where the app asks each runner whether it is
  *   on the browser's machine;
  * - any HTTPS address for an image, because images that content names, such
- *   as a markdown image in an agent's prose, render inline (spec 14). What
+ *   as a markdown image in an agent's prose, render inline. What
  *   that costs is tracked in #503.
  */
 export const CONTENT_SECURITY_POLICY = [
@@ -83,7 +83,7 @@ export const CONTENT_SECURITY_POLICY = [
   // Code blocks are coloured by `@pierre/highlights`, whose tokenizer is
   // WebAssembly compiled from bytes in its own chunk. `'wasm-unsafe-eval'`
   // allows compiling WebAssembly and nothing else: no `eval`, no inline
-  // script, nothing fetched (spec 14).
+  // script, nothing fetched.
   "script-src 'self' 'wasm-unsafe-eval'",
   `connect-src 'self' ${IDENTITY_PORTS}`,
   "img-src 'self' data: blob: https:",
@@ -98,7 +98,7 @@ export const CONTENT_SECURITY_POLICY = [
   // remaining cost is tracked in #503. `script-src` still blocks inline scripts.
   "style-src 'self' 'unsafe-inline'",
   // An artifact is drawn in the controller's own frame, `/artifact-frame/`,
-  // sandboxed, so its page runs in an opaque origin (spec 13 section 13).
+  // sandboxed, so its page runs in an opaque origin.
   // `default-src` allows it already; the frame's one source is said here.
   "frame-src 'self'",
   "frame-ancestors 'none'",

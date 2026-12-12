@@ -5,7 +5,7 @@
  * into it.
  *
  * The assistant's text is never on `item.started` or `item.completed`: it
- * only arrives as `content.delta` events (spec 06 §6.3-6.4). So:
+ * only arrives as `content.delta` events. So:
  *
  * - each user message comes from the `user_message` item's `item.started`:
  *   its text from `detail.text`, its images from `detail.attachments`, whether
@@ -312,7 +312,7 @@ interface DetailField {
  * searched for, or a tool call's description. The first of these that is
  * present wins, even when it is not a string. Returns `undefined` when none is
  * present. Each harness adapter shapes `detail` its own way, so every field
- * is optional (spec 06 §6.3).
+ * is optional.
  */
 const findDetailField = (detail: Record<string, unknown>): DetailField | undefined => {
   const input = readJsonObject(detail.input);
@@ -757,7 +757,7 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
         const turn = findOrStartTurn(event.turnId, event.at);
         turn.completedAt = event.at;
         turn.endState = event.state;
-        // The controller's rule (spec 06 §6.2): the late end of an earlier
+        // The controller's rule: the late end of an earlier
         // turn is only recorded, and the open turn stays open. A completion of
         // a turn that never started ends the open turn, so a lost start row
         // cannot leave a turn open for good.

@@ -1,5 +1,5 @@
 /**
- * The core's Ignore Rule offer (spec 10 §9.9, "The core suggests rules").
+ * The core's Ignore Rule offer.
  *
  * When the user marks the newest signals of one group done, one after the
  * other, without answering them, the core raises an `offer` signal asking

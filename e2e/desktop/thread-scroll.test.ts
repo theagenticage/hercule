@@ -1,8 +1,7 @@
 /**
  * Tests how the thread view's transcript holds still while the reader moves
  * through long messages, in the packaged app, signed in to a real controller
- * whose threads scripted runners fill with messages (spec 17, §Design system,
- * **The thread**):
+ * whose threads scripted runners fill with messages:
  *
  * - long messages of the user's are collapsed as they mount, without
  *   setting off a resize loop;

@@ -1,6 +1,6 @@
 /**
  * The compact list of a read's Changed Files, which "N files" in the
- * toolbar shows and hides (spec 17 §Change views). A press on a row scrolls
+ * toolbar shows and hides. A press on a row scrolls
  * the diffs to that file.
  */
 import type { JSX } from "react";

@@ -20,7 +20,7 @@ import type { ConfigReadParams, JsonValue } from "./types";
  *
  * - `prompt` asks about every call, whatever the tool's annotations. A tool's
  *   annotations (such as "read only") come from an outside server, so they
- *   must never lower the mode (spec 06 section 10.2). Every Access Mode but
+ *   must never lower the mode. Every Access Mode but
  *   full access uses it. In `auto` mode, Codex's own reviewer then judges each
  *   call, as it does for other actions.
  * - `approve` asks nobody. Full access uses it, and Codex never asks under the

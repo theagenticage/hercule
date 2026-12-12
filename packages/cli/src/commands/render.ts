@@ -1050,7 +1050,7 @@ const ITEMS_RENDERERS: Partial<Record<OperationId, ItemsRenderer>> = {
     renderTableColumns(items, ["id", "kind", "caughtCount", "lastCaughtAt", "text"]),
   "discussion.query": (items) =>
     renderDiscussionList(items as unknown as ReadonlyArray<DiscussionSummary>),
-  // The repository by its name, never its Resource id alone (spec 19 section 3.5).
+  // The repository by its name, never its Resource id alone.
   "wikiPage.query": (items) =>
     renderTableColumns(items, ["id", "repository", "slug", "revision", "updatedAt", "title"]),
   "skill.query": (items) => renderSkillList(items as unknown as ReadonlyArray<Skill>),
@@ -1268,7 +1268,7 @@ const renderMemorySaved = (
  * Returns a Wiki Page as `wiki-page read` prints it: its title, summary and
  * revision, and for an archived page who archived it, when and why; then its
  * body between two marker lines, then one line per listed revision. The markers show an agent where text another agent wrote starts
- * and ends (spec 19 section 3.5).
+ * and ends.
  */
 const renderWikiPage = ({ page, revisions }: WikiPageWithRevisions): ReadonlyArray<string> => {
   // The revisions are listed newest first, so the first is the current one.

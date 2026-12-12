@@ -10,7 +10,7 @@
  * are lost when the process stops, which `strandedByTheLastRun` corrects
  * before the server starts listening.
  *
- * Every database write here passes the promotion gate (spec 03 section 8.2).
+ * Every database write here passes the promotion gate.
  * A frozen controller must not write, because the copy the new machine
  * receives would miss the write, and a sealed controller never writes again.
  * Each write decides what to do while frozen:

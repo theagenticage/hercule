@@ -6,7 +6,7 @@ import { useAgeWords } from "../../../../../app/age-clock";
 import { SettingsHeaderActions } from "../../../../../screens/settings/settings-frame";
 
 /**
- * Renders the header's Check now (spec 17 §Settings, Skills, Updates), which
+ * Renders the header's Check now, which
  * starts an update check with `skill.check`: of skill `name`, on its page, or
  * of every skill with a GitHub source, on the list, when `name` is left out.
  * Before the button, a skill's page shows "Checked 2 hours ago" from

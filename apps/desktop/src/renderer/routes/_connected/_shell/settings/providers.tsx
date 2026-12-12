@@ -48,7 +48,7 @@ interface FixingAccount {
  * account's sheet, and the header's Add an account opens the sheet that adds
  * one. With no account, one line says so in place of the cards. Under them is
  * the Models section, the menu of the open Model Profile, which shows with or
- * without accounts (spec 17 §Settings, Providers). The open profile is the URL's
+ * without accounts. The open profile is the URL's
  * `profile` search parameter (`useOpenModelProfile`); the add-account sheet's
  * Done adds the account to it.
  *

@@ -4,8 +4,7 @@
  * newer than everything a person has decided, and a stage that a person or an
  * agent writes overrules every fact recorded so far.
  *
- * One table holds the cases, one row per line of the table in spec 09 ("Facts
- * and the fence") and then the rows of the rules around it. Each row plays a
+ * One table holds the cases, one row per line of the stage-fence table and then the rows of the rules around it. Each row plays a
  * story on a fresh database and then reads the Task's stage, fence and cause,
  * and what each delivery of a fact did. The facts come from the code that
  * writes them: a link (`create`, `update`) and an entity write
@@ -764,7 +763,7 @@ const ROWS: ReadonlyArray<Row> = [
 ];
 
 describe("a stage write that comes from a fact, and the stage writes that overrule facts", () => {
-  it("applies every stage-fence rule from spec 09", async () => {
+  it("applies every stage-fence rule", async () => {
     for (const { name, story, expected } of ROWS) {
       const outcome = await run(
         Effect.gen(function* () {

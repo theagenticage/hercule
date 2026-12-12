@@ -2,7 +2,7 @@
  * The router, built from the generated route tree.
  *
  * It keeps its history in memory. A desktop window has no address bar, so no
- * URL is shown or kept (spec 17 §Process model), and the app and a test build
+ * URL is shown or kept, and the app and a test build
  * the same router.
  */
 import { QueryClientProvider } from "@tanstack/react-query";

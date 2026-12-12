@@ -1,5 +1,5 @@
 /**
- * The themes of the Appearance (spec 17 §Settings, Appearance), the rule
+ * The themes of the Appearance, the rule
  * that picks the one in use, and the Appearance before the user changes it.
  * Main and the renderer both need them at run time, so they live here with
  * no Effect: the renderer imports this file, and `./contract.ts` builds the
@@ -34,7 +34,7 @@ export type NightTheme = (typeof NIGHT_THEMES)[number];
 /**
  * The four steps of the Text size, smallest first. Step 2 is the default,
  * the text tokens as they are; each step moves the five text tokens by one
- * pixel (spec 17 §Settings, Appearance).
+ * pixel.
  */
 export const TEXT_SIZE_STEPS = [1, 2, 3, 4] as const;
 export type TextSizeStep = (typeof TEXT_SIZE_STEPS)[number];
@@ -57,7 +57,7 @@ export const decideThemeInUse = (choice: ThemeChoice, darkAppearance: boolean): 
 
 /**
  * The Appearance before the user changes it, the app's look before the
- * Appearance page existed (spec 17 §Settings, Appearance): Follow the system,
+ * Appearance page existed: Follow the system,
  * Whitehaven by day and Orient Express by night, with the book's 40% glass.
  * `theme` is used only once Follow the system is turned off, and a picked
  * theme replaces it then.

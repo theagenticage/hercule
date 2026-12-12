@@ -1,5 +1,5 @@
 /**
- * Adds up Token Usage across a session's processes (spec 06 section 6.6).
+ * Adds up Token Usage across a session's processes.
  *
  * A harness reports a cumulative snapshot: everything its current process has
  * used so far. A resumed session is a new process that counts from zero

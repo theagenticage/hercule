@@ -4,7 +4,7 @@ import type { StoredProviderAccount } from "./repository";
 /**
  * Returns the Harness Home an account uses for one harness: a path relative to
  * the runner's storage directory, which the runner joins to it and never
- * works out itself (spec 06 section 9.1).
+ * works out itself.
  *
  * - An account made by the upgrade from the previous version (which had
  *   one folder per harness login) keeps that folder,

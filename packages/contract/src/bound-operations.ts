@@ -28,8 +28,7 @@
  * A plugin's workflow action may be bound too, by its qualified id. This
  * module does not check one: the controller holds the action's input schema
  * and its own `usableIn`, and checks it against those.
- *
- * Spec 10 §7.4 and §9.4, and spec 11 §2 (`notification`), own the rules.
+
  */
 import type { AnswerPlace } from "@hercule/plugin-host";
 import { Effect, Schema } from "effect";

@@ -21,11 +21,10 @@ import { useSavedRunnerDrain, useSavedRunnerField } from "./-saved-runner-field"
 const replaceValue = <Value,>(_shown: Value, change: Value): Value => change;
 
 /**
- * Renders the Settings section of the machine `runner`'s page (spec 17
- * §Fleet, A machine's page): the session cap, the labels, whether the machine
- * is reserved, its disk limit, Stop new work and Retire. Each row saves as
- * Settings' rows do: on every change, with the failed save's message under
- * its row and the control put back.
+ * Renders the Settings section of the machine `runner`'s page: the session
+ * cap, the labels, whether the machine is reserved, its disk limit, Stop new
+ * work and Retire. Each row saves as Settings' rows do: on every change, with
+ * the failed save's message under its row and the control put back.
  *
  * - Text the user typed that does not parse is refused under its row by the
  *   row itself, and nothing is sent.

@@ -119,8 +119,6 @@ const ARITHMETIC: Record<"+" | "-" | "*" | "/" | "%", (left: number, right: numb
  *   whole decimal is written without `.0`, as JavaScript writes it.
  * - A list or map literal may mix value types, such as `[1, inputs.price]`.
  *
- * Spec 07 section 5 owns these extensions.
- *
  * Every handler is pure and synchronous. A registered handler is the only way
  * custom code enters the evaluator, and an asynchronous one is the only thing
  * that would turn `evaluate` into a `Promise`, so evaluation stays synchronous

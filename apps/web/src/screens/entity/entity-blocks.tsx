@@ -1,9 +1,9 @@
 /**
  * The blocks a linked thing's source shows of it (`externalEntity.readBlocks`),
- * as the Entity surface draws them (spec 14 §Change views on the thread
- * surface): text, messages, a change, checks, fields, a trend and code, and
- * one quiet line for a block of a type this app does not know. They are the
- * blocks the desktop app's Inbox draws, in the web app's design language.
+ * as the Entity surface draws them: text, messages, a change, checks, fields, a
+ * trend and code, and one quiet line for a block of a type this app does not
+ * know. They are the blocks the desktop app's Inbox draws, in the web app's
+ * design language.
  */
 import type { JSX, ReactNode } from "react";
 import {

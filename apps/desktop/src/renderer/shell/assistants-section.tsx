@@ -57,8 +57,8 @@ export function AssistantsSection({
  * its own screen or in the drawer.
  *
  * The face is still in every pose, also while the assistant works: the
- * sidebar shows only still poses, so it costs nothing while the app is idle
- * (spec 17 §Performance, rule 2). The pose's word is drawn in the attention hue while the assistant
+ * sidebar shows only still poses, so it costs nothing while the app is idle.
+ * The pose's word is drawn in the attention hue while the assistant
  * waits on the user. It is memoized, so a live push redraws only the rows
  * whose assistant changed.
  */

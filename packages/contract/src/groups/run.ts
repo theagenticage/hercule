@@ -436,7 +436,7 @@ export const RunSummary = Schema.Union(
       /**
        * The ids of the signal triggers the run waits on, in the plan's order.
        * Not empty only when none of the run's step records is running or
-       * pending and its plan has signal triggers. See spec 07 §7.2.
+       * pending and its plan has signal triggers.
        */
       awaitedSignalIds: Schema.Array(Schema.String),
     },

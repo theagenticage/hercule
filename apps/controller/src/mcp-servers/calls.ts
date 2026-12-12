@@ -1,7 +1,6 @@
 /**
  * The calls the MCP Gateway makes to outside MCP servers: calling one tool of
- * one server, and ending the upstream MCP sessions of a Session Token (spec 21
- * sections 3.5, 3.6, 3.10, 5.1, 5.3 and 5.6).
+ * one server, and ending the upstream MCP sessions of a Session Token.
  *
  * Upstream MCP sessions live in memory, one per Session Token and server, and
  * the first call that needs one opens it. A session is replaced when the
@@ -567,7 +566,7 @@ const make = Effect.gen(function* () {
        * refresh token. The write is against the revision the call started
        * with, so a sign-in that landed meanwhile keeps its status. Any other
        * failure, such as a provider that cannot be reached, is for this call
-       * only (spec 21 section 5.1).
+       * only.
        */
       const refuseUnavailable = (error: ServerCredentialsUnavailable) =>
         Effect.andThen(

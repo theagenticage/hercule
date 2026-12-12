@@ -1,8 +1,7 @@
 /**
  * Connecting the app to a controller: the user types an address on the
  * connect screen, or main finds Hercule on this Mac, and main checks the
- * controller there before it saves its URL. Spec 17 (§Connecting) owns the
- * rules.
+ * controller there before it saves its URL.
  *
  * The check lives in `./controller-check`, which main imports only when it
  * first checks a controller, so it stays off the launch path.

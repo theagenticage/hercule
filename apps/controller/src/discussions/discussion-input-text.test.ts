@@ -45,7 +45,7 @@ const mintSessionIds = (count: number) =>
   Array.from({ length: count }, (_, index) => `01a13a99-0000-7000-8000-00000000000${index}`);
 
 describe("the text of a Discussion Input", () => {
-  it("writes one entry as spec 19 shows it", () => {
+  it("writes one entry in its documented form", () => {
     const text = buildText({
       entries: [entry(D1, [{ path: "src/app.ts", sessionIds: [OTHER, THIRD] }])],
       notTold: [OTHER],

@@ -1,6 +1,6 @@
 /**
  * Reads a checkout's changes: the Changed Files of a Diff Scope, one File
- * Diff, and the Change Totals (spec 03 section 6.10). Nothing is stored.
+ * Diff, and the Change Totals. Nothing is stored.
  *
  * Every read follows the same four steps:
  *

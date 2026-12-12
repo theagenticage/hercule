@@ -414,8 +414,7 @@ export const createLive = (options: LiveOptions): Live => {
             : { topic: subscription.topic, cursor: subscription.cursor };
         // The controller answers a subscription with a cursor with the replay
         // first, even when there is nothing to replay, and a mutable
-        // subscription with a push that says every record may have changed
-        // (spec 14 §Live model).
+        // subscription with a push that says every record may have changed.
         let replay = subscription.cursor !== undefined;
         const cursorAtStart = subscription.cursor;
         const startedAt = performance.now();

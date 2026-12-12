@@ -1,7 +1,7 @@
 # Plugins
 
-One workspace package per plugin, at `plugins/<id>`, named `@hercule/plugin-<id>`
-(see [`docs/spec/05-plugins.md`](../docs/spec/05-plugins.md)).
+One workspace package per plugin, at `plugins/<id>`, named `@hercule/plugin-<id>`.
+The API a plugin is written against is `@hercule/plugin-host`.
 
 A plugin package depends on `@hercule/plugin-host` and `effect`, and on nothing else in
 this repository: a plugin reaches no controller internal, and everything it needs is

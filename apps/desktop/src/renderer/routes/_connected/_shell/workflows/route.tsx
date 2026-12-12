@@ -34,7 +34,7 @@ import {
 } from "../../../../screens/list-pane/list-with-open-pane";
 
 /**
- * Workflows: the workflow list and the open workflow (spec 17 §Workflows).
+ * Workflows: the workflow list and the open workflow.
  * It is the layout route of the workflow pages, so the list keeps its filter
  * and search while workflows open and close under it (`$workflowId.tsx`).
  * The list is one list at three widths:
@@ -106,8 +106,7 @@ function WorkflowsLayout(): JSX.Element {
   const navigate = useNavigate();
   const openWorkflow = useMatch({ from: OPEN_WORKFLOW_ROUTE, shouldThrow: false });
   const width = computeListPaneWidth(openWorkflow);
-  // The spec does not say whether hiding the list replaces the history
-  // entry, so it pushes one, and Back shows the list again. `runsView` and
+  // Hiding the list pushes a history entry rather than replacing one, and Back shows the list again. `runsView` and
   // `daysBack` are kept.
   const toggleList = useToggleListPane(openWorkflow, width);
   const initialWorkflowId = useLastOpenItemId(openWorkflow?.params.workflowId);

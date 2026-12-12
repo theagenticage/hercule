@@ -12,7 +12,7 @@
  * so restarting the count on a reconnect would make the controller drop events
  * it has never seen. There is no disk-backed outbox yet to replay events after
  * a reconnect, so an event produced while no connection is attached is still
- * lost on the way to the controller (spec 03 section 2.3).
+ * lost on the way to the controller.
  */
 import { rm } from "node:fs/promises";
 import * as Cause from "effect/Cause";
@@ -149,7 +149,7 @@ type SessionDirectories = Pick<Resolved, "scratch" | "attachmentsDir" | "session
 
 /**
  * A session this runner holds. The binding is not stored here, because the
- * adapters are the source of truth for what they host (spec 03 section 2.2).
+ * adapters are the source of truth for what they host.
  */
 interface Live {
   readonly inputCancellation: InputCancellation;
@@ -209,7 +209,7 @@ interface Live {
    * subagents alike. Between turns the harness is idle, so it cannot be stuck.
    * This is a set of turn ids, not a flag, because a subagent can run after
    * the session's own turn has ended, and one agent's `turn.completed` must
-   * not close another agent's turn (spec 03 section 6.2).
+   * not close another agent's turn.
    */
   readonly openTurns: Set<string>;
   /**
@@ -217,7 +217,7 @@ interface Live {
    * with the subagent that asked it, or `undefined` when the session's own
    * agent did. A session waiting for its user is not stuck, however long it
    * waits, so it is not watched while any Request is open. Several agents can
-   * each wait at once (spec 06 section 13.3). An async question is not in this
+   * each wait at once. An async question is not in this
    * map: its agent does not wait on it.
    *
    * A Request leaves this map on exactly the events that close it at the
@@ -611,7 +611,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
   let stopped = false;
   // The connection the session events go out on, set by `attach` once the
   // controller has proved its identity. Undefined while no such connection is
-  // up, and then the events are dropped (spec 03 section 2.3).
+  // up, and then the events are dropped.
   let attached: Connection | undefined;
   // Told when a session starts or exits in a workspace. Set by `observeWorkspaceSessions`.
   let workspaceSessions: WorkspaceChangeObserver | undefined;
@@ -1003,7 +1003,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
 
   /**
    * Returns `event` with the files a finished edit changed attached to its
-   * `item.completed` (spec 19 section 4.1). Only an `item.completed` of kind
+   * `item.completed`. Only an `item.completed` of kind
    * `file_change` with status `completed` changes: its `detail` paths are
    * converted, and the files become `editedFiles`. Every other event is
    * returned as it is. When the conversion leaves paths unchecked, the list
@@ -1414,7 +1414,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
         // Ask the adapter, not the `live` table. In practice the controller
         // never sends a second start for a session that has started, but a
         // start for a session the adapter still holds is a no-op for the
-        // session whatever its cause (spec 03 section 2.3). Its input is
+        // session whatever its cause. Its input is
         // refused, never delivered, so the harness is never handed the same
         // input twice.
         //
@@ -1721,7 +1721,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
         // A stop that arrived while the context was being resolved, after
         // `prepareStart` last checked, was saved on the arrived start and
         // copied into this entry. No harness is spawned for it, the same as
-        // for a stop that arrived earlier (spec 03 section 2.2). The reason is
+        // for a stop that arrived earlier. The reason is
         // always `stopped`: only the controller's stop marks an arrived start,
         // and nothing else can reach this entry before this line.
         if (held.pendingStop !== undefined) {
@@ -1801,8 +1801,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
      * The checks, the move to `running` and the call to the adapter happen in
      * one step, with nothing between them that waits. So a stop requested
      * before that step is saved in `pendingStop` and found here, and a stop
-     * requested after it goes to the adapter, where it races the input
-     * (spec 06 section 4.2). An input with images is the exception: it waits
+     * requested after it goes to the adapter, where it races the input.
+     * An input with images is the exception: it waits
      * for its images to be fetched between the move to `running` and the
      * call to the adapter, and a stop that arrives during that wait goes to
      * the adapter and refuses the input.
@@ -1994,8 +1994,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
 
       /**
        * Delivers input to the session, or reports that it could not. The runner
-       * never queues input; queuing is the controller's job
-       * (spec 06 section 5). The controller waits for the answer under the
+       * never queues input; queuing is the controller's job.
+       * The controller waits for the answer under the
        * Queued Input row's id, `requestId`.
        */
       input: (frame: SessionInput): Effect.Effect<void> => {

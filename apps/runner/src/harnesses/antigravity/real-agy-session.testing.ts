@@ -18,7 +18,7 @@
  * short `PATH`). The binary is copied into a scratch folder and only the copy
  * runs, because `agy` can replace its own binary. The scratch folders are made
  * under the developer's home folder and not under `/tmp`, because `agy`
- * treats `/tmp` as a place that is always safe to write (spec 06 section 8.1).
+ * treats `/tmp` as a place that is always safe to write.
  */
 import {
   chmodSync,

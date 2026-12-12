@@ -72,8 +72,7 @@ export const isSubagentId = Schema.is(SubagentId);
  * harness opened it, and the subagent that asked. The agent is parked on it,
  * except on an async question, which the agent does not wait on.
  *
- * - `subagentId` is absent when the session's own agent asked (spec 06
- *   section 13.3).
+ * - `subagentId` is absent when the session's own agent asked.
  * - `subagentName` is the asking subagent's name: its `description`, else its
  *   `agentType`, read from its Subagent record every time the session is
  *   read, so it is never older than the record. It is absent when the
@@ -307,7 +306,7 @@ export const Session = Schema.Struct({
    * stored since that resume, and it could otherwise be resumed (`resumable`).
    * Such a session is not resumed automatically, because it would most likely
    * die the same way again: its input waits, and the next input anyone sends
-   * resumes it with all of it (the crash-loop guard, spec 12 section 5.1). An
+   * resumes it with all of it (the crash-loop guard). An
    * assistant's owner is told with a "can't be reached" notice when the hold
    * starts.
    */
@@ -504,10 +503,10 @@ export const SubagentStatus = Schema.Literals(SUBAGENT_STATUSES);
 export type SubagentStatus = Schema.Schema.Type<typeof SubagentStatus>;
 
 /**
- * An agent a session's harness delegated work to while the session runs (spec
- * 02, Subagent). It is part of its session, never a session of its own, so it
- * is read through its session. Every field is written as the session's events
- * arrive, so a list row needs no second read.
+ * An agent a session's harness delegated work to while the session runs. It
+ * is part of its session, never a session of its own, so it is read through
+ * its session. Every field is written as the session's events arrive, so a
+ * list row needs no second read.
  */
 export const Subagent = Schema.Struct({
   /** The harness's own id for the subagent, unique within its session. */
@@ -816,7 +815,7 @@ export const SessionSpawnInput = closedStruct({
    * The Task to join. Fails `NotFound` when no such Task exists or it was
    * deleted, and `InvalidState` when the Task is `done` or `dropped`: reopen
    * the Task, or start without it. When absent, the session joins a Task by
-   * the rules in spec 09.
+   * the controller's own rules.
    */
   taskId: Schema.optionalKey(Id),
   /**

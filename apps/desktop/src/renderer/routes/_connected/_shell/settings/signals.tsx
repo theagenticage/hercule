@@ -9,7 +9,7 @@ import { PluginSection } from "./-plugin-section";
 /**
  * Settings > Signals: for each plugin that raises signals or reads events,
  * which of its signal kinds are raised and which of its event kinds triage
- * may read (spec 17 §Settings, Signals). Every toggle saves as soon as it is
+ * may read. Every toggle saves as soon as it is
  * pressed. A plugin that has Ignore Rules keeps its section for them, even
  * after it stops declaring the kinds or is removed.
  *

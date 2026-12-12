@@ -398,7 +398,7 @@ export const buildComposerFields = (
     },
     machine: {
       // An existing workspace is on one runner and never moves, so joining it
-      // decides the runner instead of offering a choice (spec 02 §Workspace).
+      // decides the runner instead of offering a choice.
       locked:
         joined === undefined
           ? findLockedReason(kind, "machine")

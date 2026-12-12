@@ -11,12 +11,11 @@ export interface TextDraftProps {
 }
 
 /**
- * Returns the props of a text input or textarea that edits `stored` (spec 17
- * §Settings, The frame, Saving). The text typed is kept in the control until
- * the user commits it; then `onCommit` receives it, unless it is still
- * `stored`, and the control shows `stored` again: the saved value, or the
- * new one once the caller saves it. So text the caller refuses reverts on
- * its own.
+ * Returns the props of a text input or textarea that edits `stored`. The
+ * text typed is kept in the control until the user commits it; then
+ * `onCommit` receives it, unless it is still `stored`, and the control shows
+ * `stored` again: the saved value, or the new one once the caller saves it.
+ * So text the caller refuses reverts on its own.
  *
  * - Leaving the control commits.
  * - Cmd+Enter commits and leaves the control; on Linux, `platform`, it is Ctrl+Enter.

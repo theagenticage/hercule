@@ -1,6 +1,6 @@
 /**
  * The loop that keeps Account Usage and credential expiry current for the
- * accounts nobody is running a session for (spec 06 section 18).
+ * accounts nobody is running a session for.
  *
  * Every tick it warns about credentials that are about to expire, then reads
  * the usage of each account whose kind asks for an active read:

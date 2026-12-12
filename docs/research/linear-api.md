@@ -1,6 +1,6 @@
 # Linear API facts for the Linear plugin
 
-These facts back the Linear plugin's spec. They come from Linear's developer documentation, its published GraphQL schema and SDK source, and read-only calls against one real Linear workspace on 2026-10-13. No content of that workspace appears here: every name, identifier and value below is invented or generic.
+These facts back the Linear plugin. They come from Linear's developer documentation, its published GraphQL schema and SDK source, and read-only calls against one real Linear workspace on 2026-10-13. No content of that workspace appears here: every name, identifier and value below is invented or generic.
 
 ## Method
 

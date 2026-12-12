@@ -1,5 +1,5 @@
 /**
- * The one rule for when a session is unfinished (spec 19 section 4.2): only
+ * The one rule for when a session is unfinished: only
  * unfinished sessions are put into overlap Discussions. It is written once,
  * as SQL, and read through `SessionRepository.isUnfinished` when TypeScript
  * needs the answer.

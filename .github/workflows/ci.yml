@@ -159,7 +159,7 @@ jobs:
       - uses: ./.github/actions/setup
 
       # Mode isolation: the runner entrypoint links no controller package
-      # (spec 15 section 3, ADR 0018).
+      # (ADR 0018).
       - run: pnpm dep-lint
 
       # A landed migration is never edited: editing one in place breaks every
@@ -402,7 +402,7 @@ jobs:
           path: apps/desktop/out/ui-metrics
           retention-days: 7
 
-  # The desktop counts check (spec 17 §Performance › The counts check):
+  # The desktop counts check:
   # `perf:counts` builds the desktop bundle, runs the Work board's and the
   # Inbox's speed tests in their counts mode, and drives the Inbox and Work in
   # Chromium on a fake controller, all at once. It took 23 s on 2026-11-12 in
@@ -520,7 +520,7 @@ jobs:
           path: apps/desktop/out/perf-counts
           retention-days: 7
 
-  # The Android app's check (spec 18, Testing). It runs on every change, like
+  # The Android app's check. It runs on every change, like
   # every other job: the path filter at the top applies to the whole
   # workflow, not to single jobs.
   #
@@ -683,8 +683,7 @@ jobs:
   # it is split over several runners, one per entry of `shard`, and the job
   # finishes with its slowest shard. `--shard` splits the files by their
   # recorded run times, as in `test-node` (see `test-plan`). The target is a
-  # job of under 5 minutes; the spec's Testing section records what was
-  # measured. More shards finish sooner, but queue for runners and use more
+  # job of under 5 minutes. More shards finish sooner, but queue for runners and use more
   # of them. Add a shard when the slowest one grows.
   #
   # Each shard prepares itself: it installs the dependencies on the host,
@@ -1115,8 +1114,8 @@ jobs:
 
   # Builds the rolling `edge` prerelease: the binary and the desktop app for
   # macOS on Apple silicon, and the Linux binaries and the desktop app's
-  # `.deb` and Arch package, from the commit that just passed the jobs above
-  # (spec 15 section 1). `edge-publish` then publishes what it built.
+  # `.deb` and Arch package, from the commit that just passed the jobs above.
+  # `edge-publish` then publishes what it built.
   #
   # The asset names and the format of SHA256SUMS are what `install.sh` reads;
   # change them together.
@@ -1178,7 +1177,7 @@ jobs:
         run: |
           # Without the certificate electron-builder signs the app ad hoc and
           # carries on. Every build would then be a different app to the
-          # Keychain, and each update would sign the user out (spec 17).
+          # Keychain, and each update would sign the user out.
           if [ -z "$SIGNING_CERTIFICATE" ] || [ -z "$SIGNING_CERTIFICATE_PASSWORD" ]; then
             echo "::error::The secrets SIGNING_CERTIFICATE and SIGNING_CERTIFICATE_PASSWORD are not set in the desktop-signing environment. They hold the desktop app's signing certificate; docs/signing-certificate.md describes how to make it."
             exit 1
@@ -1225,7 +1224,7 @@ jobs:
 
       # A designated requirement that names the certificate is what keeps the
       # Keychain trusting the app across updates; the hardened runtime is what
-      # keeps other code from being loaded into it (spec 17).
+      # keeps other code from being loaded into it.
       - name: Check that the app is signed with the certificate, under the hardened runtime
         run: |
           signature=$(codesign --display --verbose=2 --requirements - "$APP" 2>&1)

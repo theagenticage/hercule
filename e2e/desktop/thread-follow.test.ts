@@ -1,7 +1,7 @@
 /**
  * Tests which part of a streaming transcript the thread view follows, in the
  * packaged app, signed in to a real controller whose threads scripted
- * runners stream long messages (spec 17, §Design system, **The thread**):
+ * runners stream long messages:
  *
  * - a reader at the bottom follows a streaming message, leaves it by
  *   scrolling up and rejoins it by scrolling down past the end;

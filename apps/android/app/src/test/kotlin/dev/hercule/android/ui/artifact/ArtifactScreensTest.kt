@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Draws an Artifact where the phone shows one (spec 18, Artifacts): its card in a message, the
+ * Draws an Artifact where the phone shows one: its card in a message, the
  * "From" mark on what its page sent, and a thread's Artifacts screen; and checks that the card and
  * a row open it.
  */

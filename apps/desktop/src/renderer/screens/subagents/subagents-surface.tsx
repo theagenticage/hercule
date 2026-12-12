@@ -1,10 +1,9 @@
 /**
  * The Subagents surface of the side pane: every subagent of the thread,
  * running and finished, as a tree in which a subagent sits on a rail under
- * the one that started it, with a footer that sums them up (spec 14
- * §Subagents on the thread surface). Each row shows the subagent's face
- * where the web app shows a state mark, still in its pose (spec 17 §The
- * thread, Subagents).
+ * the one that started it, with a footer that sums them up. Each row shows
+ * the subagent's face where the web app shows a state mark, still in its
+ * pose.
  */
 import { useId, useRef, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";

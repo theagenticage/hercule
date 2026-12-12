@@ -25,7 +25,7 @@ import { ServerRow } from "./-server-row";
 import { UrlServerRow } from "./-url-server-row";
 
 /**
- * Settings > MCP servers, the list (spec 17 §Settings, MCP servers): the
+ * Settings > MCP servers, the list: the
  * group "From your Connections", one switch for each Connection whose plugin
  * offers a server, the group "Added by URL", with "Add by URL" at the right of
  * its heading, and the group "Threads without a project", the default list.

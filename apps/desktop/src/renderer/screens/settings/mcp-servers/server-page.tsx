@@ -1,8 +1,8 @@
 /**
- * The parts of a server's page in Settings > MCP servers (spec 17 §Settings,
- * MCP servers): the heading with its chips and status band, the Server
- * section, and Tools. The Projects section is in `server-projects.tsx`; the
- * Remove section belongs to the route, which owns its confirmation.
+ * The parts of a server's page in Settings > MCP servers: the heading with
+ * its chips and status band, the Server section, and Tools. The Projects
+ * section is in `server-projects.tsx`; the Remove section belongs to the
+ * route, which owns its confirmation.
  */
 import type { JSX } from "react";
 import { Link } from "@tanstack/react-router";

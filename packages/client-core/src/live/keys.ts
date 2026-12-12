@@ -170,7 +170,7 @@ export const queryKeys = {
    * `default` for the checkout's default scope), read from its runner on
    * demand. It sits outside the `workspace` prefix on purpose: a workspace
    * push never reads it again. The Changes surface reads it again after the
-   * thread edits a file, and on Refresh (spec 17 §Change views).
+   * thread edits a file, and on Refresh.
    */
   workspaceChanges: (workspaceId: string, checkoutId: string, scopeKey: string): LiveQueryKey => [
     "workspace-changes",

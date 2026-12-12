@@ -1,6 +1,6 @@
 /**
  * When the Changes surface reads its list again, and what the Refresh button
- * shows of it (spec 17 §Change views, Refresh; spec 14 builds the same).
+ * shows of it.
  */
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";

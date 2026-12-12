@@ -18,14 +18,13 @@
  *   when the newest delta alone reaches the size, or when that text has no
  *   whitespace in its last `DELTA_FLUSH_BYTES / 2` characters.
  *
- * Every other event becomes its own row. Spec 04 (Streaming) owns the rule
- * that deltas are not stored per token.
+ * Every other event becomes its own row.
  *
  * A session's events come from its own agent and from its subagents. Only the
  * session's own agent moves the session's status and closes its own Requests
- * at the end of a turn (spec 06 section 13.1).
+ * at the end of a turn.
  *
- * One agent never has two turns at once (spec 06 section 6.2). A harness can
+ * One agent never has two turns at once. A harness can
  * still report the end of an earlier turn after a newer one has started, or
  * report the end of a turn twice. A `turn.completed` that names a turn which
  * started in the agent's current process and is no longer current is record
@@ -116,7 +115,7 @@ export const startTracking = (from: Omit<Tracked, "buffers">): Tracked => ({
  * Returns the agent an event is stored under: the subagent it names, or
  * `undefined` for the session's own agent. A `subagent.started` belongs to the
  * agent that started the subagent, so it is stored under its
- * `parentSubagentId` rather than the id it introduces (spec 06 section 13.2).
+ * `parentSubagentId` rather than the id it introduces.
  */
 export const attributeEvent = (event: HarnessEvent): SubagentId | undefined => {
   if (event._tag === "subagent.started") return event.parentSubagentId;
@@ -246,7 +245,7 @@ export const isRequestEvent = (event: HarnessEvent): event is RequestEvent =>
  *
  * A record-only `turn.completed` (see `Folded.recordOnly`) never reaches this
  * function: the service skips it, because the end of a past turn must not close
- * the Requests of the agent's current turn (spec 06 section 6.2).
+ * the Requests of the agent's current turn.
  */
 export const computeOpenRequestsAfter = (
   event: RequestEvent,
@@ -302,7 +301,7 @@ export const compareOpenRequests = (
  * (see `TurnStanding`). The caller reads it only for a `turn.completed` and
  * passes `undefined` for every other event. A `turn.completed` of a `past` turn
  * is record only: `recordOnly` is true and `status` is `undefined`. One of a
- * `current` or `unknown` turn counts (spec 06 section 6.2).
+ * `current` or `unknown` turn counts.
  */
 export const fold = (
   tracked: Tracked,

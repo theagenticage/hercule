@@ -1,7 +1,6 @@
 /**
  * Finds the file edits a thread's transcript reports, which tell an open
- * Changes surface to read the changes again (spec 17 §Change views,
- * Refresh).
+ * Changes surface to read the changes again.
  */
 import type { TranscriptRow } from "@hercule/contract";
 

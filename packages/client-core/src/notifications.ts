@@ -2,8 +2,7 @@
  * How the notification center shows a notification: who produced it, which
  * mark it gets, what each answer of a decision does, how a resolved decision
  * was resolved, how often a signal's build has failed, and whether its
- * producer is muted. Spec 10 §7 owns the record; spec 14 §Notification
- * center owns the screen.
+ * producer is muted.
  */
 import {
   toIdTail,
@@ -115,8 +114,7 @@ export const describeFailedBuildCount = (
 
 /**
  * One answer of a decision as the answer ledger shows it: the label, what
- * taking the answer does, and the producer's description of it. Spec 14
- * §Answers as a ledger owns the layout.
+ * taking the answer does, and the producer's description of it.
  */
 export interface BoundActionRow {
   /** The answer's id, which `notification.act` takes. */

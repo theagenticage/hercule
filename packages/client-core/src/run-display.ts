@@ -557,7 +557,7 @@ export interface TextGenerationWait {
  * generation, and why, from the controller's text generation status. A text
  * generation step waits while its record is pending or running and the
  * status gives a reason why no text generation can run now. The step record
- * has no status of its own for this wait (spec 07 §7.2): the record is
+ * has no status of its own for this wait: the record is
  * `running` while its call waits inside the controller for a runner, and
  * the call looks again when a runner connects, a probe changes what a
  * runner offers, or the setting changes.
@@ -599,7 +599,7 @@ export const describeTextGenerationWait = (
  * A run has no status of its own for this wait: it stays `running` until it
  * ends, because each signal trigger can fire again while the run lives. A
  * signal that just fired has a pending record until the run takes it up, so
- * for that moment the run does not wait. See spec 07 §7.2.
+ * for that moment the run does not wait.
  */
 export const listAwaitedSignals = (
   run: Pick<Run, "status" | "plan" | "steps">,

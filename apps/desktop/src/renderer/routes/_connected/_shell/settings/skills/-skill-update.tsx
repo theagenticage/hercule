@@ -8,12 +8,12 @@ import { SkillBand, SkillFileChanges } from "../../../../../screens/settings/ski
 import { SkillApprovalWarnings } from "../../../../../screens/settings/skills/skill-page";
 
 /**
- * Renders the update waiting on `skill` under the lead of its page (spec 17
- * §Settings, Skills, Updates): the band with Update, which applies the
- * revision with `skill.apply`, then the section "What it changes", with the
- * warning lines for the approval effects of `availableRevision`, the page's
- * record of the update, and the files it changes, read with `skill.diff`. Renders nothing unless the skill has a GitHub
- * source, a current revision and an available one.
+ * Renders the update waiting on `skill` under the lead of its page: the
+ * band with Update, which applies the revision with `skill.apply`, then the
+ * section "What it changes", with the warning lines for the approval
+ * effects of `availableRevision`, the page's record of the update, and the
+ * files it changes, read with `skill.diff`. Renders nothing unless the
+ * skill has a GitHub source, a current revision and an available one.
  *
  * The page's loader reads the diff when the page opens on an update. An
  * update that a check finds while the page is open is read here, so the

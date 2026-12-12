@@ -7,8 +7,7 @@ import { InboxIcon } from "../../icons/inbox";
 import { GitHubMark } from "../../logos";
 
 // The starters show only while a project has no planned task, so they load the
-// first time they show, and are not part of the first screen's scripts
-// (spec 17 §Performance).
+// first time they show, and are not part of the first screen's scripts.
 const StarterThreads = lazy(() =>
   import("./starter-threads").then((module) => ({ default: module.StarterThreads })),
 );

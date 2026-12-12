@@ -10,8 +10,7 @@ import { SUBAGENT_HUE_CLASSES } from "./subagent-mark-glyph";
 
 /**
  * Renders the card that takes the composer's place on a subagent's page,
- * because a subagent takes no messages (spec 14 §Subagents on the thread
- * surface). It shows:
+ * because a subagent takes no messages. It shows:
  *
  * - how the subagent stands, such as "Working for 16m 2s", in its state's hue;
  * - who started it, its tokens, and that it takes no messages;

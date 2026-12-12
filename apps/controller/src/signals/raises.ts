@@ -1,11 +1,11 @@
 /**
  * Raising a plugin's signal from a pending raise: the step after the intake
  * routing table decided, in the router's transaction, that an event raises a
- * signal (spec 10 §9.2).
+ * signal.
  *
  * For one pending raise, `SignalRaises.raise`:
  *
- * 1. checks the Ignore Rules of the kind (spec 10 §9.9). When one matches the
+ * 1. checks the Ignore Rules of the kind. When one matches the
  *    signal's match values, it deletes the raise and records the oldest
  *    matching rule's catch, in one transaction. No signal is written, and
  *    `build` does not run;
@@ -366,7 +366,7 @@ const make = Effect.gen(function* () {
         );
         if (open.some((other) => other.eventId > raise.eventId)) return;
         // The replacement keeps Not urgent, so a new event on the thread
-        // does not bring it back to Now (spec 10 §9.7).
+        // does not bring it back to Now.
         const lowered = (yield* Effect.forEach(open, (old) =>
           signals.isPriorityLowered(old.id),
         )).includes(true);

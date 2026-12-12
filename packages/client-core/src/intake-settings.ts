@@ -2,8 +2,7 @@
  * How Settings > Intake reads the Intake settings of a plugin and of its
  * Connections: which plugins get a section, which Connections the section's
  * segments switch between, what a row says about where its value comes from,
- * when it offers Reset, and the payload a change sends. Spec 17 §Settings
- * owns the section, and spec 05 §8.2 owns what the three levels mean.
+ * when it offers Reset, and the payload a change sends.
  *
  * The controller works out the levels, so nothing here merges them: a row
  * arrives with the value in effect and the level it comes from. These
@@ -63,7 +62,7 @@ export const declaresIntakeKind = (plugin: Pick<PluginDetail, "intake">): boolea
  * - then, sorted, the plugin of each rule whose plugin is not in `plugins`.
  *
  * An Ignore Rule outlives its kind: a plugin update that removes the kind,
- * or removing the plugin, keeps the rule (spec 10 §9.9). Its section stays,
+ * or removing the plugin, keeps the rule. Its section stays,
  * so the user can still see the rule and delete it.
  */
 export const listIntakeSettingsPluginIds = (

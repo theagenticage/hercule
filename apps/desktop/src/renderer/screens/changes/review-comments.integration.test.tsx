@@ -1,6 +1,6 @@
 /**
  * Tests the Review Comments of the Changes surface against the stubbed
- * controller (spec 17 §Change views, Review Comments): each comment under the
+ * controller: each comment under the
  * lines its excerpt matches, an outdated one in the file's strip, the form the
  * gutter opens and what it saves, Esc in the form, a finding's actions, the
  * keys n, p and a, a tab pinned to another workspace than the thread's, a

@@ -12,7 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Tests when [VisitEffect] ends a visit to a thread (spec 18 §Thread, "The unread latch"): when
+ * Tests when [VisitEffect] ends a visit to a thread: when
  * another screen is pushed over it or it is popped, whether or not it is still drawn, and never
  * when it is only drawn again while on top.
  */

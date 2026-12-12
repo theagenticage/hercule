@@ -281,7 +281,7 @@ interface Held {
 }
 
 /**
- * The Codex thread settings for each access mode (spec 06 section 8.1). Codex
+ * The Codex thread settings for each access mode. Codex
  * supports every access mode natively, so there is no fallback here and
  * nothing is silently substituted.
  */
@@ -328,7 +328,7 @@ export const CONTROL_DEADLINE: Duration.Duration = Duration.seconds(5);
 /** How long a session's exit waits for the app-server's output to end after the process has exited. */
 const OUTPUT_DRAIN_PATIENCE_MS = 2000;
 
-/** The error code for a server too busy to start a turn (spec 06 section 10.2). */
+/** The error code for a server too busy to start a turn. */
 const OVERLOADED = -32001;
 
 /** The standard JSON-RPC code for a method this build does not handle. */
@@ -431,7 +431,7 @@ const UNREACHABLE_TOKEN_LIMIT = "9223372036854775807";
  *
  * `false` turns Codex's automatic compaction off, as far as Codex allows. An
  * assistant's session is rotated by the controller instead of being
- * compacted (spec 06 section 9.2). The pinned Codex release has no setting
+ * compacted. The pinned Codex release has no setting
  * that turns automatic compaction off, so this is partial:
  *
  * - In the default scope, Codex caps the token limit at 90% of the context
@@ -459,7 +459,7 @@ const buildCompactionOverrides = (spec: SessionSpec): ReadonlyArray<string> => {
 };
 
 /**
- * The gate of a Codex session (spec 19 section 4.1): the command of a hook
+ * The gate of a Codex session: the command of a hook
  * that Codex runs before every shell command and every patch, and that the
  * tool waits for. Codex writes the hook's input to it as one line of JSON,
  * which already holds the call's `tool_use_id` and, for a subagent, its
@@ -684,7 +684,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
    * that process runs inherits it. If a second session shared the host, its
    * work would run under the first session's credential, grants and actor
    * stamp, and the host would stop working for both as soon as the first
-   * session's token was revoked (spec 06 section 9.3). As a result, the auth
+   * session's token was revoked. As a result, the auth
    * refresh and the model catalog are per process too.
    */
   const hosts = new Map<string, Host>();
@@ -919,7 +919,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
    * Tells a session's app-server to load skills from
    * `<librarySkillsFolder>/skills`, the session's skills from the Skill
    * Library, and from `<folder>/skills` for each of its repository skills
-   * folders (spec 06 section 9.4), all in one request. Does nothing for a
+   * folders, all in one request. Does nothing for a
    * session with neither. Fails with an `AdapterError` when the app-server
    * refuses the request or does not answer it (see `buildStartError`).
    *
@@ -1696,9 +1696,8 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
    * Builds the params shared by starting, resuming and forking a thread: the
    * session's directory, model and access mode, and its instructions. The
    * system prompt, the user's own instructions and the skill are sent as
-   * developer instructions, which all three methods accept (spec 06 section
-   * 9.3). No `AGENTS.md` is written, so the scratch directory a session runs
-   * in stays empty.
+   * developer instructions, which all three methods accept. No `AGENTS.md`
+   * is written, so the scratch directory a session runs in stays empty.
    *
    * The user's instructions go in the developer instructions rather than into
    * the Harness Home's Codex directory. Codex reads an `AGENTS.md` there for every

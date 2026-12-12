@@ -13,8 +13,8 @@ import { ConfirmDialog } from "./confirm-dialog";
 const DEFAULT_KEPT_DAYS = 7;
 
 /**
- * Renders the confirmation that asks before the rows of `plan` are archived
- * (spec 17 §Archiving a row), and archives them on Archive. The header's More
+ * Renders the confirmation that asks before the rows of `plan` are archived,
+ * and archives them on Archive. The header's More
  * menu opens it for one row, and the Done shelf for a row or for "Archive
  * all". The caller unmounts it when `onClose` is called, which happens
  * whenever the dialog closes.

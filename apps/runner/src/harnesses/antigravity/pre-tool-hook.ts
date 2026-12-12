@@ -1,6 +1,6 @@
 /**
- * `hercule antigravity-pre-tool-hook`: the pre-tool hook of an `agy` session
- * (spec 06 section 8.1). The hooks file in the Harness Home runs it before
+ * `hercule antigravity-pre-tool-hook`: the pre-tool hook of an `agy` session.
+ * The hooks file in the Harness Home runs it before
  * every `run_command`, `edit_file`, `write_file`, `search_web`,
  * `invoke_subagent` and MCP tool (`mcp_`) call, and the tool waits for it. `agy`
  * writes the call as one JSON document on stdin; the hook prints a denial as
@@ -24,7 +24,7 @@
  * browser call, and says so.
  *
  * One call goes through one straight line: read the rules, decode the call,
- * take the edit-watch mark (spec 19 section 4.1), then decide. The mark is
+ * take the edit-watch mark, then decide. The mark is
  * best effort and its errors never reach the decision. The decision reads one
  * more file, the session's conversation id (`conversationIdFile`), but only for
  * a shell, edit or MCP call and only to tell a subagent's call from the
@@ -38,7 +38,7 @@
  * `conversationId`, `toolCall.id`, `toolCall.name`, `toolCall.args`). The text of a command or a file is never
  * searched, so a model cannot plant a field in it.
  *
- * Known limits, recorded in spec 06 section 8.1:
+ * Known limits:
  * - A subagent's `read_file` outside the workspace also waits for an approval
  *   that cannot come. The hook does not run for reads, and `agy` ends the wait
  *   by itself after 60 s with its own error, which the subagent reports.
@@ -183,14 +183,14 @@ const classifyTool = (name: string): ToolKind | undefined =>
  * cannot come (measured: it waited 90 s and never reached the server), and
  * only the hook can refuse it. The cost: the hook also runs before the
  * session's own MCP calls, which it allows. That adds 63 to 77 ms to each such
- * call, as measured on Linux (spec 06 section 8.1).
+ * call, as measured on Linux.
  */
 const HOOK_MATCHER = [...TOOLS.keys(), `${MCP_TOOL_PREFIX}.*`].join("|");
 
 /**
  * How long `agy` lets the hook run, in seconds: its own default, written out
  * so the deadline below cannot drift from it. Since 1.5.25 `agy` lets the tool
- * run when the hook times out (spec 06 section 8.1), so the hook must answer
+ * run when the hook times out, so the hook must answer
  * well before this.
  */
 const HOOK_TIMEOUT_SECONDS = 30;
@@ -389,10 +389,9 @@ const decodeCall = (input: RawInput): DecodedCall | undefined => {
  * is best effort.
  *
  * It runs for every call, before the decision, including a call the hook then
- * denies. A failed item can still have an attribution window (spec 19 section
- * 4.1 forgets only the windows of declined items), and a mark taken early
- * bounds that window. Without a mark the observer would not know where the
- * window starts.
+ * denies. A failed item can still have an attribution window, and a mark
+ * taken early bounds that window. Without a mark the observer would not know
+ * where the window starts.
  */
 const takeMark = (
   call: DecodedCall,
@@ -658,7 +657,7 @@ const readPluginFolders = (file: string, root: string): ReadonlyArray<string> =>
   }
 };
 
-/** Returns every place the agent may not change in a session in `cwd` (spec 06 section 8.1). */
+/** Returns every place the agent may not change in a session in `cwd`. */
 const buildGuardedPlaces = (cwd: string, rules: HookRules): ReadonlyArray<GuardedPlace> => {
   const places: Array<GuardedPlace> = [];
   for (const root of listConfigRoots(cwd)) {
@@ -868,9 +867,9 @@ const decide = (
  * edit-watch mark as a side effect. `input` is undefined when stdin could not
  * be read, and `INPUT_TOO_LARGE` when it held more than the hook reads.
  *
- * `agy` lets the tool run when the hook fails (since 1.5.25, spec 06 section
- * 8.1), so any unexpected error still ends in a valid answer: a denial that
- * says the check failed, unless the rules say Full access.
+ * `agy` lets the tool run when the hook fails (since 1.5.25), so any
+ * unexpected error still ends in a valid answer: a denial that says the
+ * check failed, unless the rules say Full access.
  */
 export const answerPreToolCall = (
   input: RawInput,

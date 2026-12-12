@@ -1,10 +1,10 @@
 /**
  * What the Models page draws about harnesses: the pill in a section's head,
- * and the "Runs in" and "Also offer in" choices on each row (spec 06 section
- * 15.4, spec 17). The page draws these as they come. The rule for which
- * harness a choice is struck through for, and why, is only here and in the
- * account sheet's `listProviderAccountHarnessChoices`, which this reuses for
- * everything the account decides by itself.
+ * and the "Runs in" and "Also offer in" choices on each row. The page draws
+ * these as they come. The rule for which harness a choice is struck through
+ * for, and why, is only here and in the account sheet's
+ * `listProviderAccountHarnessChoices`, which this reuses for everything the
+ * account decides by itself.
  */
 import {
   isModelMissingFromHarness,

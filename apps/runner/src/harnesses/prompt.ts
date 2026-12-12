@@ -71,11 +71,10 @@ export const buildHarnessPrompt = (input: AdapterTurnInput, text: string = input
  * instead of sending it empty.
  *
  * Every caller passes the coordination paragraph right before an assistant's
- * memory, and the memory as the last part (spec 12 section 6.3, spec 19
- * section 7.1). Memory changes more often than anything before it, and the
- * paragraph changes more often than the parts before it, so the text before
- * both stays the same from one session to the next, and a harness can reuse
- * its cached prompt for that text.
+ * memory, and the memory as the last part. Memory changes more often than
+ * anything before it, and the paragraph changes more often than the parts
+ * before it, so the text before both stays the same from one session to the
+ * next, and a harness can reuse its cached prompt for that text.
  */
 export const joinInstructions = (parts: ReadonlyArray<string | undefined>): string | undefined => {
   const present = parts.filter((part): part is string => part !== undefined && part !== "");

@@ -167,7 +167,7 @@ describe("what the github plugin registers", () => {
     }
   });
 
-  it("lets a Signal's answer run the five actions spec 05 lists, and no other", async () => {
+  it("lets a Signal's answer run the five bindable actions, and no other", async () => {
     const actions = (await collectContributions(github)).actions;
 
     const answers = actions

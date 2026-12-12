@@ -11,7 +11,7 @@ import "./configure-connection.css";
 
 /**
  * Renders the header and the form of Configure, the dialog that edits a
- * Connection (spec 17 §Settings, Connections), for a `GlassDialog` with the
+ * Connection, for a `GlassDialog` with the
  * class `configure-connection-dialog`. The form holds three groups:
  *
  * - the name and the topic, with `missingType`'s note under them when the

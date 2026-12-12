@@ -1,5 +1,5 @@
 /**
- * What a thread tells the artifacts drawn inside it (spec 17 §Artifacts):
+ * What a thread tells the artifacts drawn inside it:
  * which thread they are shown in, which decides whether a page may send input
  * and where "Ask agent to fix" sends, and how to show one in the side pane.
  * The thread's split provides it. An artifact drawn anywhere else, such as in

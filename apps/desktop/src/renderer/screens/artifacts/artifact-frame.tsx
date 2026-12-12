@@ -1,7 +1,6 @@
 /**
  * One Artifact Revision's page, in the sandboxed artifact frame the controller
- * serves at `/artifact-frame/` (spec 13 §The artifact frame, spec 17
- * §Artifacts).
+ * serves at `/artifact-frame/`.
  *
  * The app reads the revision with its own token and posts it into the frame,
  * so no token is ever in a frame's URL. A frame costs memory in a renderer
@@ -53,7 +52,7 @@ const readTheme = (element: Element): ThemeMessage => {
  * - `send`: passed to `onSend`, only when `input` is set, the user clicked
  *   or pressed a key in the app within the last few seconds, and the focus is
  *   in the frame. A page can post to the app without `hercule.send`, so the
- *   app checks for itself (spec 13 §13);
+ *   app checks for itself;
  * - `open`: opened in the browser, through main, under the same two checks.
  */
 export function ArtifactFrame({
@@ -116,7 +115,7 @@ export function ArtifactFrame({
     };
     // Opening the thread is itself a click, so activation alone would let a page send as it
     // loads. The focus check narrows that, but Electron 44 lets the frame focus itself by
-    // script, so it is a mitigation, not a guarantee (spec 13 §13).
+    // script, so it is a mitigation, not a guarantee.
     const isActedOn = (): boolean =>
       navigator.userActivation.isActive && document.activeElement === iframe;
     const onMessage = (event: MessageEvent): void => {

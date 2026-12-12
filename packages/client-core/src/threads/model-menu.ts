@@ -1,8 +1,7 @@
 /**
- * Builds the composer's model menu from the user's Model Profiles (spec 06
- * §17, spec 14 "The composer is the thread's configuration"). The web app and
- * the desktop app draw the result as it is, so neither interprets a profile
- * itself.
+ * Builds the composer's model menu from the user's Model Profiles. The web
+ * app and the desktop app draw the result as it is, so neither interprets a
+ * profile itself.
  *
  * - A **draft** shows every profile as one head of an accordion, in the
  *   profiles' order, with exactly one unfolded. The unfolded profile shows

@@ -1,7 +1,7 @@
 /**
  * Tests the sidebar's thread list for a large project in the packaged app,
  * signed in to a real controller whose threads a fleet of scripted runners
- * puts in known states (spec 17, §Design system, **The sidebar**): the list
+ * puts in known states: the list
  * mounts about as many rows for a project of 500 threads as for one of 40.
  *
  * Run `pnpm build:desktop` and `pnpm build:binary` first.

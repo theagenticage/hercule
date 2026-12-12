@@ -1,6 +1,5 @@
 /**
- * The inside of a node's card on the workflow graph (spec 17 §Workflows, "A
- * step's card"). The card shows:
+ * The inside of a node's card on the workflow graph. The card shows:
  *
  * - the node's id and kind;
  * - one label and value row per field its definition sets;
@@ -8,8 +7,7 @@
  *   generation step's instructions and input.
  *
  * On a run's page, the card starts with where the run is at the node, and
- * ends with each time the run came to it and the thread it opens (spec 17
- * §Workflows, "A node's card on a run").
+ * ends with each time the run came to it and the thread it opens.
  */
 import type { JSX, ReactNode } from "react";
 import type { PluginIdentity } from "@hercule/client-core";

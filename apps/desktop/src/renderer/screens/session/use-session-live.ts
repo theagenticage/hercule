@@ -16,14 +16,14 @@
  * - its tap (`session:<id>:tap`, or `session:<id>:subagent:<subagentId>:tap`)
  *   delivers token deltas, which go into the agent's tail buffer
  *   (`createTailBuffer`). It is subscribed only while the window is visible,
- *   because nobody reads a hidden window (spec 17, rule 3), whichever agent's
+ *   because nobody reads a hidden window, whichever agent's
  *   tap it is.
  *
  * While the window is hidden, the merged rows are kept aside instead of being
  * written to the cache. Each cache write runs the `select` of every query
  * that reads the rows, which builds the thread's blocks and compares them
  * with the previous ones, and then renders the page. Doing that for each
- * stored row is wasted on a page nobody sees (spec 17, rule 3). When the
+ * stored row is wasted on a page nobody sees. When the
  * window is shown, the rows kept aside go into the cache in one write, so the
  * page renders once however many rows arrived. Rows kept aside are dropped if
  * something else writes the cache meanwhile, such as a read another component

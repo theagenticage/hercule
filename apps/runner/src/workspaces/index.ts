@@ -1,7 +1,6 @@
 /**
  * Workspaces on this runner, built on git: provisions a workspace when the
- * controller asks for one, finds its directory afterwards, and tears it down
- * (spec 03 sections 6.1-6.6).
+ * controller asks for one, finds its directory afterwards, and tears it down.
  *
  * The controller sends workspace ids and the runner works out the paths. The
  * registry on this runner, not the controller, records where each workspace is.
@@ -101,7 +100,7 @@ export interface Workspaces {
    */
   readonly listBranches: (request: BranchListRequest) => Effect.Effect<BranchListReport["outcome"]>;
   /**
-   * Reads one checkout's Changed Files (spec 03 section 6.10). Fails with a
+   * Reads one checkout's Changed Files. Fails with a
    * message for the user when the workspace is not held ready here, the
    * checkout is unknown, the scope is unavailable or git fails.
    */

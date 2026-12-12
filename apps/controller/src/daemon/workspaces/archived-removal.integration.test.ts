@@ -1,7 +1,7 @@
 /**
- * Integration tests for removing the workspace of archived Threads (spec 03
- * section 6.9). The test plays the runner, and Threads are archived through
- * `session.archive`. What is checked here is what the workspace does with them:
+ * Integration tests for removing the workspace of archived Threads. The test
+ * plays the runner, and Threads are archived through `session.archive`. What is
+ * checked here is what the workspace does with them:
  *
  * - the sweep and `workspace.dispose` remove an archived workspace whole,
  *   and list the archived sessions whose harness files go with it;

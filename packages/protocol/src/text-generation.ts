@@ -1,6 +1,6 @@
 /**
  * The frames of a text generation: one model call on a runner, with no tools,
- * no workspace, no transcript and no turn (spec 06 section 14). The controller
+ * no workspace, no transcript and no turn. The controller
  * sends instructions, an input and an output schema; the runner answers with
  * a value that matches the schema, or with why it has none.
  *

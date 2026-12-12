@@ -24,7 +24,7 @@ import { StepKicker } from "./first-run-frame";
 
 /**
  * GitHub's page for a new classic token, with the scopes Hercule's GitHub
- * Connection reads with already ticked (spec 08 §9.3).
+ * Connection reads with already ticked.
  */
 const GITHUB_TOKEN_URL =
   "https://github.com/settings/tokens/new?scopes=repo,read:org,notifications,workflow&description=Hercule";

@@ -1,6 +1,6 @@
 /**
  * Tests the Fleet page in the packaged app, signed in to a real controller
- * whose machines are scripted runners (spec 17 §Fleet). `fleet-machine.test.ts`
+ * whose machines are scripted runners. `fleet-machine.test.ts`
  * tests a machine's page:
  *
  * - the Fleet row of the Hercule face opens the page, the row stays selected

@@ -149,7 +149,7 @@ export interface ThreadServersJoined {
 
 /**
  * Renders `children` inside the servers of the open `thread`, the one owner
- * of its reads (spec 17 §What MCP servers cost):
+ * of its reads:
  *
  * - The list of servers is read, and the `mcpServer` topic held, while the
  *   thread's stored list is not empty, its transcript holds a line about

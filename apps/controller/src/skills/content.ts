@@ -1,6 +1,6 @@
 /**
- * Checks a skill's content against the content rules of the public API
- * (spec 11 §2 `skill`, "The content rules"), and reads from a skill that
+ * Checks a skill's content against the content rules of the public API,
+ * and reads from a skill that
  * passes them what its Skill Revision records: its files, its hash, its
  * `description` and its `approvalEffects`.
  *
@@ -79,7 +79,7 @@ export const checkSkillContent = (
 
     const fileEntries = entries.filter((entry) => entry.kind === "file");
 
-    // The issues are listed in the order of the rules in spec 11.
+    // The issues are listed in the order of the rules.
     const skillMd = fileEntries.find((entry) => entry.path === SKILL_MD);
     const frontmatter =
       skillMd === undefined

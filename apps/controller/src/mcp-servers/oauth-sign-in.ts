@@ -1,7 +1,6 @@
 /**
  * The OAuth sign-in of one MCP Server added by URL, from the start to the
- * finish (spec 21 section 5.2, spec 11 `mcpServer.startSignIn` and
- * `mcpServer.finishSignIn`). The browser does the user's part, and it may be
+ * finish. The browser does the user's part, and it may be
  * on another machine than the controller, so a sign-in is two calls:
  *
  * - `start` discovers the server's authorization server, registers a fresh

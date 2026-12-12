@@ -12,7 +12,7 @@ import { CONNECT_PATH } from "../app/entry-guard";
 import { CenteredFooter, CenteredScreen } from "./centered-screen";
 import "./render-failure.css";
 
-/** The headline of both forms of the screen (spec 14, "A screen that threw while rendering"). */
+/** The headline of both forms of the screen. */
 const HEADLINE = "This screen did not load";
 
 /**

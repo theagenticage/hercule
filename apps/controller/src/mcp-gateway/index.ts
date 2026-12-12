@@ -1,6 +1,6 @@
 /**
  * The MCP Gateway: the controller's one MCP endpoint, which serves each
- * session the tools of the MCP Servers in its list (spec 21 section 3). Only
+ * session the tools of the MCP Servers in its list. Only
  * the `/mcp` route and the controller daemon import this domain.
  */
 import * as Effect from "effect/Effect";

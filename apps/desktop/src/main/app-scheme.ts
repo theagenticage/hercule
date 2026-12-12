@@ -3,7 +3,7 @@
  *
  * - The packaged app serves the files of the renderer's build, from its own
  *   bundle. It reads them itself rather than fetching `file://` URLs: the app
- *   loads nothing over `file://` (spec 17, §Security baseline).
+ *   loads nothing over `file://`.
  * - In development, main forwards each request to the renderer's Vite dev
  *   server.
  *

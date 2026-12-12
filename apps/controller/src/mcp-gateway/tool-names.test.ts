@@ -1,5 +1,5 @@
 /**
- * Tests how the gateway names a session's tools (spec 21 section 3.4): a name
+ * Tests how the gateway names a session's tools: a name
  * is a pure function of the tool, a valid original name stays as it is, every
  * changed name ends in a hash, and the whole name fits behind `mcp__tools__`.
  */

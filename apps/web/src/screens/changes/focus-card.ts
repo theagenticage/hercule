@@ -1,6 +1,5 @@
 /**
- * Focuses a Review Comment's card that a list asked to show (spec 14 §Change
- * views on the thread surface).
+ * Focuses a Review Comment's card that a list asked to show.
  */
 
 /**

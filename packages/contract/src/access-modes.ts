@@ -1,5 +1,5 @@
 /**
- * The access-mode fallback (spec 06 §8.4). When a harness declares a mode
+ * The access-mode fallback. When a harness declares a mode
  * `unsupported`, a session asking for it runs in the nearest less permissive
  * mode the harness declares `native`, never in a more permissive one.
  *

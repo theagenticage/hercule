@@ -1,6 +1,6 @@
 /**
  * Stores and reads the taint flag of a session: whether it has read
- * third-party messages (spec 13 section 10). The flag lives in
+ * third-party messages. The flag lives in
  * `sessions.tainted`, stays inside this module, and is never part of the
  * session record the API returns.
  *

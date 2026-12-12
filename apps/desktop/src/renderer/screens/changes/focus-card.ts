@@ -1,6 +1,6 @@
 /**
  * Focuses a Review Comment's or an outside thread's card that a list asked
- * to show (spec 17 §Change views, Review Comments).
+ * to show.
  */
 
 /**

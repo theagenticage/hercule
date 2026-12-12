@@ -1,8 +1,7 @@
 /**
  * Removes credential values from the text an outside MCP server sent back, so
  * that a server that echoes its request, in an error, in a result or in a tool
- * definition, never hands the Connection's token on to the harness (spec 13:
- * no vendor token reaches a runner).
+ * definition, never hands the Connection's token on to the harness.
  */
 
 /** What replaces a credential value that was found. */

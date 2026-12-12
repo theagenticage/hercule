@@ -34,8 +34,7 @@ export type SkillRevisionHash = Schema.Schema.Type<typeof SkillRevisionHash>;
  * hello when it fetches the Skill Revisions a `SessionStart` names and gives
  * them to the harness; the controller lists it when it sends
  * `SessionStart.skills`. A runner without it still gets the start, only
- * without the field, so its session runs with no library skills (spec 03
- * section 2.2).
+ * without the field, so its session runs with no library skills.
  */
 export const SKILLS_CAPABILITY = "skills";
 
@@ -207,7 +206,7 @@ const computeSha256Hex = async (bytes: Uint8Array): Promise<string> => {
  * `compareSkillPaths`. A line is the path, a zero byte, the mode, a zero byte,
  * the sha256 of the content in lowercase hex, and a newline. Only paths,
  * modes and contents count, so the same files always have the same hash,
- * however they arrived (spec 02, Skill Revision, "The hash").
+ * however they arrived.
  */
 export const computeSkillRevisionHash = (files: ReadonlyArray<SkillFile>): Effect.Effect<string> =>
   Effect.promise(async () => {
@@ -603,8 +602,8 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 const DEFAULT_IGNORABLE_CODE_POINTS = /\p{Default_Ignorable_Code_Point}/gu;
 
 /**
- * Checks a skill's file paths against the path rules of the content rules
- * (spec 11 section 2 `skill`), and returns the issue messages, or an empty
+ * Checks a skill's file paths against the path rules of the content rules,
+ * and returns the issue messages, or an empty
  * list when every path follows them. The paths are relative to the skill's
  * root. The rules refuse unsafe paths, paths a disk that ignores case could
  * not hold apart, and paths too long for a tar archive.

@@ -1,7 +1,7 @@
 /**
- * The Review Comments a message carries, as chips (spec 14 §Change views on
- * the thread surface): above the composer's field, one per comment included
- * in the next message, and under a queued input, one per comment it carries.
+ * The Review Comments a message carries, as chips: above the composer's
+ * field, one per comment included in the next message, and under a queued
+ * input, one per comment it carries.
  */
 import type { JSX } from "react";
 import { openSidePaneTab, readErrorMessage, type SidePaneTab } from "@hercule/client-core";

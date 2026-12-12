@@ -5,7 +5,7 @@ import { HerculeHomeError } from "./errors";
 
 /**
  * Hercule Home: the one directory holding everything Hercule keeps on a machine.
- * Only `dataDir` (the Data Root) moves with promotion (spec 15 section 5).
+ * Only `dataDir` (the Data Root) moves with promotion.
  *
  * The layout itself is defined in `@hercule/home`, which every role links.
  * This module provides it as a controller service, plus the two effects that
@@ -20,7 +20,7 @@ export class HerculeHome extends Context.Service<HerculeHome, HomePaths>()(
  * nothing when the directory exists. Fails with `HerculeHomeError`.
  *
  * The home holds the master key, the setup URL and the database, so no other
- * user may read anything in it (spec 13 section 2.2).
+ * user may read anything in it.
  */
 export const createDirectory = Effect.fn("createDirectory")(function* (path: string) {
   yield* Effect.try({
@@ -30,7 +30,7 @@ export const createDirectory = Effect.fn("createDirectory")(function* (path: str
 });
 
 /**
- * Creates every directory of the layout (spec 15 section 5), and makes the
+ * Creates every directory of the layout, and makes the
  * home readable only by the owner. Fails with `HerculeHomeError`. An existing
  * home keeps everything already in it.
  */

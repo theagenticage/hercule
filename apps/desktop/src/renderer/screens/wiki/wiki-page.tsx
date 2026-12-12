@@ -1,5 +1,5 @@
 /**
- * The parts of an open wiki page (spec 19 section 8.2): the band over an
+ * The parts of an open wiki page: the band over an
  * archived page, the band over an older revision, the lead with its title,
  * summary and repository, and the History list beside the body. Every component here is presentational: it takes
  * values, and the route reads.

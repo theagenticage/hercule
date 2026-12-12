@@ -24,7 +24,6 @@ import {
  *
  * A fresh install has no project, so the picker shows only the New project
  * row. Projects are created in the New project dialog, not in the picker.
- * Spec 14 §The composer owns the picker.
  */
 export function ProjectPicker({
   client,

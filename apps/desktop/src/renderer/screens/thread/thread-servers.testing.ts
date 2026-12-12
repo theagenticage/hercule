@@ -165,7 +165,7 @@ export const findSwitch = (name: string): HTMLElement =>
 /**
  * Waits until the app holds the `mcpServer` topic, its first push has arrived
  * and the reads it started have finished. That push reads the servers once
- * more (spec 17 §What MCP servers cost), so a test that counts the reads
+ * more, so a test that counts the reads
  * waits for it first.
  */
 export { waitForTopicReads } from "../settings/mcp-servers/mcp-world.testing";

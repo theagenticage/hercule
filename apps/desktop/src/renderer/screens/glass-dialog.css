@@ -1,5 +1,5 @@
 /* A modal dialog on glass (`.pop` in menus.css), 18vh from the top of the
-   window, over a scrim. Spec 14 places the project picker there, and the
+   window, over a scrim. The project picker sits there, and the
    other dialogs New thread opens sit in the same place. Each dialog sets its
    own width. */
 .glass-dialog {

@@ -862,7 +862,7 @@ input.field[type="password"]:not(:placeholder-shown) {
 
 /* ---------- Spinner ---------- */
 /* A ring with a gap that turns while a wait the user started runs: Hercule
-   starting, or a provider login waiting for the browser. Spec 17 allows no
+   starting, or a provider login waiting for the browser. The app has no
    other spinner. With Reduce motion, the ring stands still, closed and
    half faded. */
 .spin {

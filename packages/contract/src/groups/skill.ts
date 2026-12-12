@@ -1,6 +1,6 @@
 /**
  * The Skill Library: the user's skills, kept by the controller and given to
- * every Thread on every runner (spec 11 section 2, `skill`).
+ * every Thread on every runner.
  *
  * A Skill is a folder with a `SKILL.md` and the files beside it, named by a
  * name that is unique in the library. Each version of its files is a Skill

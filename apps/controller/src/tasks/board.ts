@@ -1,6 +1,6 @@
 /**
  * The Work board's read: `task.queryBoard` returns every unfinished Task as a
- * card, with the three facts a card shows (spec 09, spec 11).
+ * card, with the three facts a card shows.
  *
  * - `openQuestion`: a Thread of the Task has a question open. This is the
  *   only thing that means "wants you".

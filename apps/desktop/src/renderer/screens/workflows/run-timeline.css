@@ -202,7 +202,7 @@ a.run-bar:hover::before {
   right: -18px;
 }
 
-/* The timeline's arrival (spec 17, "Workflows' motion", item 6). Opening
+/* The timeline's arrival. Opening
    the timeline or stepping to a day is the user's action, so the day's bars
    arrive in a chain:
 
@@ -211,8 +211,8 @@ a.run-bar:hover::before {
    - each of the first eight bars arrives 30ms after the one before: its
      line sweeps from its start to its end, and its mark pops in over
      --dur-2, starting --dur-2 after its line starts. The last mark ends
-     after 7 * 30ms + 2 * --dur-2 (200ms today), inside the 640ms the spec
-     allows.
+     after 7 * 30ms + 2 * --dur-2 (200ms today), inside the 640ms
+     allowed.
 
    A bar whose run arrives or changes later was not brought by the user's
    action, so it draws its line at once and only pops its mark. Its mark is

@@ -238,7 +238,7 @@ colleague. It makes 140 agents manageable the way a manager handles a big team: 
 - **Trades away**: seriousness headroom; must never feel childish, and the list view must be first
   class.
 - **Don't become**: Concierge (Crew is many faces, no single mediator) or Docket.
-- **Spec change to declare**: home screen is the office/roster instead of the Threads face or
+- **Design-doc change to declare**: home screen is the office/roster instead of the Threads face or
   Intake.
 
 ---
@@ -335,5 +335,5 @@ dimmed when asleep).
 - **Trades away**: direct manipulation at scale; must never hide the underlying objects or silently
   decide for the user (every decision in a briefing is a real bound action with its describe line).
 - **Don't become**: Crew (one mediator, not many faces) or Docket.
-- **Spec change to declare**: home is the primary assistant's Conversation; Intake is still
+- **Design-doc change to declare**: home is the primary assistant's Conversation; Intake is still
   there, rendered as a briefing on the home screen.

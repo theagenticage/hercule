@@ -13,7 +13,7 @@ import { ConfirmDialog } from "../../../../screens/confirm-dialog";
 
 /**
  * Renders the dialog that asks before the Connection `connection` is
- * deleted (spec 17 §Settings, Connections). Its title names the Connection
+ * deleted. Its title names the Connection
  * as its row does, such as "Delete GitHub · work?". It says that Hercule
  * forgets the Connection's credentials but does not revoke them at the
  * provider, which is named by its type's display name, or by the

@@ -66,8 +66,7 @@ const isFileDrag = (event: DragEvent): boolean => event.dataTransfer.types.inclu
  * agent's question. It edits the thread's list, not the answer, so it does.
  * Set it to `false` to draw the row off, as the attach row is while
  * answering, with `SERVERS_OFF_WHILE_ANSWERING` as the reason. This is the
- * one place that decides it. Decided by Rogier, 2026-11-22 (spec 17, the `+`
- * menu, answer mode).
+ * one place that decides it. Decided by Rogier, 2026-11-22.
  */
 const SERVERS_WORK_WHILE_ANSWERING = true;
 const SERVERS_OFF_WHILE_ANSWERING = "Not while answering a question";
@@ -96,8 +95,7 @@ const SERVERS_OFF_WHILE_ANSWERING = "Not while answering a question";
  * The `+` opens a menu: Attach, and the thread's MCP servers (`ThreadPlusMenu`).
  * Answer mode turns Attach off but leaves the MCP servers row working,
  * because that row edits the thread's list and not the answer being written
- * (`SERVERS_WORK_WHILE_ANSWERING`; decided by Rogier, 2026-11-22: spec 17, the
- * `+` menu, answer mode). The servers are read only when the thread has
+ * (`SERVERS_WORK_WHILE_ANSWERING`; decided by Rogier, 2026-11-22). The servers are read only when the thread has
  * some, or when the MCP row or the picker opens.
  */
 export function Composer({

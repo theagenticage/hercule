@@ -190,10 +190,9 @@ function IdleWorkspace({ row }: { readonly row: IdleWorkspaceRow }): JSX.Element
 }
 
 /**
- * Renders the Storage section of a machine's page (spec 17 §Fleet, A
- * machine's page, point 5) from `storage`: the free space and the forecast in
- * the head, the bar with its legend, the line on automatic cleanup, and the
- * largest idle workspaces.
+ * Renders the Storage section of a machine's page from `storage`: the free
+ * space and the forecast in the head, the bar with its legend, the line on
+ * automatic cleanup, and the largest idle workspaces.
  *
  * - `cleanUp` is drawn at the right of the head of "Largest idle workspaces":
  *   the button that opens the cleanup dialog.

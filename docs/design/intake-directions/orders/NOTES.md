@@ -83,8 +83,8 @@ phone; `.editor-cols`, `.editor-tools` on the web.
   hold a select of the decision's answers. Not drawn. That is how the swarm's "Add to backlog"
   (from Accept) and its Dismiss order (from Dismiss) were made.
 - Not on:
-  - approvals: "always allow" would be a permission grant, which belongs in a permission profile
-    (spec 13), not in a start trigger;
+  - approvals: "always allow" would be a permission grant, which belongs in a permission profile,
+   not in a start trigger;
   - breaker answers: they act on a trigger that already exists;
   - Unsure: there is no answer to repeat. "Not work, every time" is a triage note, which is later;
   - an answer that cannot be taken.
@@ -102,31 +102,31 @@ phone; `.editor-cols`, `.editor-tools` on the web.
   exactly a start Trigger (Event Selector or Schedule, inputs, Spawn Bound) on a workflow. The
   editor's subtitle and the describe line say "start trigger". If this direction is chosen,
   GLOSSARY.md gets the word, or the UI says "start trigger" everywhere.
-- **Departs from spec 10 §2.5 ("Tasks are the buffer"; triage is the only doorway) because an order
+- **Departs from the triage and notifications design ("Tasks are the buffer"; triage is the only doorway) because an order
   acts without a click, which is its point.**
   - An order made from a Proposal's Start answer listens on `task.created` for proposed Tasks in
     its scope (project, priority, topic). Its workflow's first step removes `proposed` and sets
-    the status to in progress. §2.4 says work workflows never trigger on `task.created`; this
+    the status to in progress. The triage design says work workflows never trigger on `task.created`; this
     one does on purpose, narrowed by its filter and its bound.
   - An order made from Accept or Dismiss starts a one-step workflow that runs `task.update`, the
     same operation the answer binds. An order can only start a workflow, so it carries the
     workflow's name: the swarm order is "Add to backlog", not "Accept".
   - An order made from an Offer (Merge 4, Draft reply, Label new issues) listens to raw events and
-    skips triage. §2.5 calls its topology a convention, never enforced; the Spawn Bound is the
+    skips triage. The triage design calls its topology a convention, never enforced; the Spawn Bound is the
     guard.
-- **Needs an addition to spec 10 §7.7 because its "answered elsewhere" table covers only the core's
+- **Needs an addition to the triage and notifications design because its "answered elsewhere" table covers only the core's
   own kinds.** When an order takes a proposed Task, triage's Proposal about that Task stays open,
   and Intake would ask about something already done. A Proposal must resolve when its Task stops
   being proposed, whoever changed it. In the same way, triage must not offer an Offer for an event
   an order already started a run for (the trigger-effects table has that row).
-- **Departs from spec 10 §7.4 (one describe line per answer, shown in full) because a row has 84
+- **Departs from the triage and notifications design (one describe line per answer, shown in full) because a row has 84
   to 156px per answer.** Rows show a short describe line, which the core derives by a rule. See
-  "Proposed spec change" below.
-- **Departs from spec 10 §8 (approvals are Check-in's Needs-you; the two views stay separate in
+  "Proposed design-doc change" below.
+- **Departs from the triage and notifications design (approvals are Check-in's Needs-you; the two views stay separate in
   v1) because the npm approval sits in Intake under Waiting on you.** The page asks for every
   answer the user owes in one place. If this direction is chosen without merging the views, the
   tier goes and the approval stays in Check-in.
-- **Departs from spec 10 §5 ("Resume and discard backlog") because the label must fit a 156px
+- **Departs from the triage and notifications design ("Resume and discard backlog") because the label must fit a 156px
   ledger button.** It reads "Resume, discard", with "Resumes and discards the 34 held events"
   beside it.
 - **Departs from Crew Bureau 2 (a section head above each list) because the tier name sits in a
@@ -152,9 +152,9 @@ phone; `.editor-cols`, `.editor-tools` on the web.
   ledger takes it as a fourth line. On the phone, `.m-strip` would become two by two, like
   `.m-choices`. Park is not drawn.
 
-## Proposed spec change: short describe lines (spec 10 §7.4)
+## Proposed design-doc change: short describe lines
 
-Spec 10 §7.4 gives each answer one describe line, shown in full wherever the answer can be taken.
+The triage and notifications design gives each answer one describe line, shown in full wherever the answer can be taken.
 A row in Intake has 84 to 156px under each button. Rather than short copy written by hand, the
 core derives a short line by this rule:
 
@@ -197,9 +197,9 @@ Where each form appears:
 | Dismiss (Offer) | Does nothing | Does nothing |
 | Close all 9 (swarm) | Cannot be taken: the GitHub plugin changed this action's inputs at 08:30, after triage proposed it | The same line, whole |
 
-"Review first" binds no operation: the surface opens the pull requests on GitHub. Spec 10 §7.4 would
+"Review first" binds no operation: the surface opens the pull requests on GitHub. The triage and notifications design would
 write "Does nothing" for it, which is true of the system but tells Rogier nothing. This direction
-lets a link answer's line name what it opens. That is a second, smaller spec change.
+lets a link answer's line name what it opens. That is a second, smaller design-doc change.
 
 The fine print in the lead card: "Fix it now; the cause is known." (Start), "This is work; it
 stays in the backlog." (Accept), "Not work, or not worth doing." (Dismiss).
@@ -214,8 +214,8 @@ Three points the rule settles that the review left open:
   Merge examples also drop the thread and the pull requests. So the rule keys on the whole
   `subject` list, which every notification carries, typed. This assumes triage puts an Offer's
   thread and pull requests into its `subject`.
-- **The approval's full line is a guess**: "for session **Ship release v2.15**" follows the
-  spec's own example for `session.input` ("Reply ... to session ...").
+- **The approval's full line is a guess**: "for session **Ship release v2.15**" follows the written
+  design's own example for `session.input` ("Reply ... to session ...").
 
 ## What animates on desktop, and what it costs
 
@@ -223,10 +223,10 @@ The desktop page sets `data-motion="off"`. `intake.css` has no animation and no 
 
 | What | When | Cost |
 |---|---|---|
-| Nothing | Idle: no decision arriving, no pointer moving | A still page: no timers, no animation frames. Spec 17 measured a still page at 6 GPU and 0 renderer wakeups a second |
-| Working runs (Fix bug, Draft reply) | While they run | None. Their marks are drawn still (`.mark-still`); spec 17 allows one continuous animation, and it belongs to the open thread, not to a list |
+| Nothing | Idle: no decision arriving, no pointer moving | A still page: no timers, no animation frames. The desktop app design measured a still page at 6 GPU and 0 renderer wakeups a second |
+| Working runs (Fix bug, Draft reply) | While they run | None. Their marks are drawn still (`.mark-still`); the desktop app design allows one continuous animation, and it belongs to the open thread, not to a list |
 | Faces (orders, Triage, the lead's foot) | Always | None. Drawn still in their pose; `data-motion="off"` stops the blink |
-| Durations ("14m", "1m") | Once a minute | One text change; spec 17 allows a time label to change |
+| Durations ("14m", "1m") | Once a minute | One text change; the desktop app design allows a time label to change |
 | Row hover | The pointer enters a row | System.css's 120ms background fade on the button under the pointer. The row background and "Always…" switch in one frame. Paint of one row |
 | The editor opens (make) | A click on "Always…" | Shown in one frame in this prototype. If it animates: opacity and a 4px translate of the panel, 320ms at most (`--dur-3`), on an HTML element, so it runs on the compositor |
 | Meters and the lever bar | A count changes | Snap; no animation |
@@ -240,7 +240,7 @@ A decision is one message with one button per answer. Slack and Discord cap a bu
 about 75 to 80 characters, and the full describe line of "Merge all 4" is longer than that. So the
 button carries the label and the short describe line, and the message body lists the full lines.
 The message shows the decision's title, as a row does, so the same rule applies (see "Proposed
-spec change" above).
+design-doc change" above).
 
 ```
 [GitHub] Merge 4 dependency bumps
@@ -269,7 +269,7 @@ same editor the web page shows, with its URL), or the sheet in the phone app. It
 answer:
 
 - Making an order is two operations (a workflow and its start trigger), not the one operation an
-  answer binds, and neither is on the list of operations an answer may run (spec 10 §7.4).
+  answer binds, and neither is on the list of operations an answer may run.
 - The informed part of the click is the match preview and the bound, and a chat button has room
   for neither.
 
@@ -303,8 +303,7 @@ each order has its own Review.
 
 - **crew.js shows a thread "Fix 3-D Secure checkout" waiting**, while the Proposal to start that
   fix is still open.
-- **Label new issues** is a paused run in CONTENT.md, but a breaker pauses the trigger (spec 10
-  §5). It is drawn as a paused order with 34 held.
+- **Label new issues** is a paused run in CONTENT.md, but a breaker pauses the trigger (the triage and notifications design). It is drawn as a paused order with 34 held.
 - **The brief's describe example** (Draft reply on Gmail when the subject mentions an invoice)
   would cover Marta's open Offer. The Draft reply order is scoped to Intercom instead.
 - **The receipt has no bucket for what orders did.** Pieter's and Jonas's messages and the Fix bug

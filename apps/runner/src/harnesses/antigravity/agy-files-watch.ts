@@ -1,9 +1,8 @@
 /**
  * The one owner of everything that watches `agy`'s own session files for a
  * session: it decides when to read them, gives what they hold to whoever shows
- * it, and tells the user when they cannot be read (spec 06 sections 6.6 and
- * 13.6). The files show the subagents' work and tokens, which ACP does not
- * carry.
+ * it, and tells the user when they cannot be read. The files show the
+ * subagents' work and tokens, which ACP does not carry.
  *
  * It uses `agy-files.ts` to read the files, and `subagents.ts` to turn a
  * subagent's steps into events. Both keep their own tests. What is left here is

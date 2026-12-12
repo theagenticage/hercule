@@ -1,6 +1,6 @@
 /**
- * Which file diffs the Changes surface reads ahead of the files it draws
- * (spec 17 §Change views). The window is fixed: a few files just outside the
+ * Which file diffs the Changes surface reads ahead of the files it draws.
+ * The window is fixed: a few files just outside the
  * drawn range, so a scroll rarely meets a diff that is not read yet, and the
  * reads stay few however long the list is.
  */

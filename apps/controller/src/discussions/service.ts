@@ -1,9 +1,8 @@
 /**
- * The Discussion operations: `discussion.query`, `read`, `create` and `post`
- * (spec 19 section 3), and the methods an Edit Overlap writes through (spec 19
- * sections 4.3 and 5.5).
+ * The Discussion operations: `discussion.query`, `read`, `create` and `post`,
+ * and the methods an Edit Overlap writes through.
  *
- * The checks of an operation run in the order spec 11 section 1.5 fixes:
+ * The checks of an operation run in this order:
  * `forbidden`, then `validation`, then `not_found`, then `cap_exceeded`.
  *
  * Every change writes its audit entry in its transaction. An entry holds ids
@@ -12,7 +11,7 @@
  *
  * Writing a Post tells no one. Each participant row records what its session
  * has been told, and the controller daemon drafts a Discussion Input from
- * that record when it is time to tell the session (spec 19 section 5):
+ * that record when it is time to tell the session:
  * `draftDiscussionInput` builds it, and `markTold` records it once the
  * runner has taken it.
  */
@@ -100,8 +99,8 @@ export interface OverlapFile extends RepositoryRef {
 }
 
 /**
- * An overlap Discussion of a repository that is not full (spec 19 section
- * 2.1), with the sessions asked about that take part in it.
+ * An overlap Discussion of a repository that is not full, with the
+ * sessions asked about that take part in it.
  */
 interface OpenOverlapDiscussion {
   readonly id: string;
@@ -134,7 +133,7 @@ export interface ToldMark {
 
 /** What a Discussion Input tells a session, and what it marks as told once the runner takes it. */
 export interface DiscussionInputDraft {
-  /** The text, built as spec 19 section 5.4 says, at most 8,000 characters. */
+  /** The text, built by `buildText`, at most 8,000 characters. */
   readonly text: string;
   /** Whether the text tells at least one entry. */
   readonly holdsEntry: boolean;
@@ -240,7 +239,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Returns why the session cannot receive a Discussion Input now, or
-   * `undefined` when it can (spec 19 section 5.1). The checks run in this
+   * `undefined` when it can. The checks run in this
    * order, and the first that fails is returned:
    *
    * - `not_running`: its status is not `queued`, `starting`, `idle` or `busy`;
@@ -567,7 +566,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Drafts the Discussion Input that tells the session what it has not
-     * been told yet (spec 19 section 5.4), and returns it, or none when there
+     * been told yet, and returns it, or none when there
      * is nothing to tell. The draft holds:
      *
      * - the session's pending entries, in the order it joined their

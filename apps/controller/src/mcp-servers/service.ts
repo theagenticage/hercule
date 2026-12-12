@@ -1,7 +1,6 @@
 /**
  * The MCP Server operations: `mcpServer.query`, `read`, `create`, `update`,
- * `delete`, `check`, `setToken`, `startSignIn` and `finishSignIn` (spec 11
- * section 2, spec 21 section 2).
+ * `delete`, `check`, `setToken`, `startSignIn` and `finishSignIn`.
  *
  * Every write runs in one transaction with its audit entry, stamps the
  * caller as the actor, and announces the server on the `mcpServer` live topic

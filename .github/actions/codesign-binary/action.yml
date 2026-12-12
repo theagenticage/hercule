@@ -1,8 +1,7 @@
 name: Codesign the hercule binary
 description: >-
   Signs a compiled macOS hercule binary ad hoc with the JIT entitlements
-  beside this file, then verifies the signature. Must run on a macOS runner
-  (spec 15 section 11).
+  beside this file, then verifies the signature. Must run on a macOS runner.
 
 inputs:
   path:

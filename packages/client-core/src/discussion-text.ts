@@ -1,6 +1,6 @@
 /**
  * The words of the Discussions screen: the counts a Discussion shows and the
- * inline code in a subject or a system Post (spec 19 section 8).
+ * inline code in a subject or a system Post.
  *
  * It is a subpath export of its own, so the first screen does not carry it.
  */

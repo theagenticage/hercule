@@ -1,7 +1,7 @@
 /**
  * The records the Settings > Skills specimen (settings-skills.tsx) seeds its
  * query cache with, as the controller would return them, for the states of
- * proposed revisions (spec 17 §Settings, Skills, Proposed revisions):
+ * proposed revisions:
  *
  * - `list`: the library with a proposal waiting on `ship` and a new skill,
  *   `release-checklist`, that exists only as Ada's proposal;

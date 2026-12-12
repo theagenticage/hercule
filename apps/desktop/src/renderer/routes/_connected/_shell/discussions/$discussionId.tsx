@@ -11,7 +11,7 @@ import { readFullSearch } from "../../../../screens/list-pane/list-with-open-pan
 import { NotFound } from "../../../../screens/not-found";
 
 /**
- * The search params of an open Discussion (spec 19 section 8.2): `full`
+ * The search params of an open Discussion: `full`
  * makes the open Discussion fill the pane, and hides the list.
  */
 interface DiscussionSearch {
@@ -31,7 +31,7 @@ const validateDiscussionSearch = (search: Record<string, unknown>): DiscussionSe
 });
 
 /**
- * An open Discussion (spec 19 section 8.2). A row of the Discussion list
+ * An open Discussion. A row of the Discussion list
  * links here, and its row is selected while the Discussion is open.
  *
  * Its loader reads the Discussion with its Posts, then the sessions of the

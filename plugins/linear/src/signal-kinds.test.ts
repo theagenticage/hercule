@@ -407,7 +407,7 @@ describe("the declarations of the signal kinds", () => {
     ]);
   });
 
-  it("withdraws on the events the spec names, and on nothing else", () => {
+  it("withdraws on the events it declares, and on nothing else", () => {
     for (const kind of LINEAR_SIGNAL_KINDS) {
       expect(kind.ends.every((end) => end.resolution === "withdrawn")).toBe(true);
     }

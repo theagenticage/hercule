@@ -202,7 +202,7 @@ export interface WaitingBlock {
 
 /**
  * A warning the runner or the harness reported about the agent's work, such
- * as a retried request or an event too large to send whole (spec 06).
+ * as a retried request or an event too large to send whole.
  */
 export interface WarningBlock {
   readonly kind: "warning";
@@ -222,7 +222,7 @@ export interface WarningBlock {
 /**
  * An error the runner or the harness reported: a session that could not
  * start, such as one whose skill could not be loaded, or a turn that failed,
- * such as one whose context window is full (spec 06).
+ * such as one whose context window is full.
  */
 export interface ErrorBlock {
   readonly kind: "error";
@@ -234,7 +234,7 @@ export interface ErrorBlock {
 
 /**
  * A neutral note about the session, that is not a problem: a conversation that
- * was cleared, or memories that were recalled (spec 06). A harness adapter
+ * was cleared, or memories that were recalled. A harness adapter
  * reports it, or the controller writes it, for example when the access mode
  * falls back.
  */
@@ -554,7 +554,7 @@ export const buildThreadBlocks = (
         break;
       }
       case "turn.completed": {
-        // The controller's rule (spec 06 §6.2): a completion ends the turn it
+        // The controller's rule: a completion ends the turn it
         // names. When that turn started in this process and is not the running
         // one, the completion is late and changes nothing but that turn's own
         // ending. Any other completion ends the running turn, so a lost

@@ -1,8 +1,7 @@
 /**
  * Maps one Antigravity tool call, as ACP reports it, to the item Hercule shows
  * for it: the item kind and its `detail`. Pure: it reads the call and nothing
- * else. Spec 06 section 6.3 owns the mapping, and section 6.5 the approval
- * Request that follows from the item's kind.
+ * else.
  *
  * Only `normalize.ts` imports this module.
  *
@@ -135,7 +134,7 @@ const readCommandResult = (
 
 /**
  * Splits `mcp_tools_<server>__<tool>` into the MCP Server and the tool, as the
- * gateway rule of spec 06 section 6.3 asks. Returns `undefined` for any other
+ * gateway's naming rule asks. Returns `undefined` for any other
  * name, and for a gateway name with no server part or no tool part.
  */
 const splitMcpToolName = (

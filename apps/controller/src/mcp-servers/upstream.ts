@@ -1,6 +1,6 @@
 /**
  * Opens an MCP client to a server outside the controller, for a check or, in a
- * later step, for the gateway's calls (spec 21 sections 3.10, 5.1 and 5.6).
+ * later step, for the gateway's calls.
  *
  * The rules this file enforces for every request that leaves the controller:
  *

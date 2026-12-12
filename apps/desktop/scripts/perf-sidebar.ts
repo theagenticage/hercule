@@ -1,7 +1,6 @@
 /**
  * Measures the desktop perf script's sidebar scenario: what hiding, showing
- * and resizing the sidebar cost, as spec 17 §The sidebar's layout and rule 2 of
- * §Rules ask. It runs one plain launch that reopens a thread with a long
+ * and resizing the sidebar cost. It runs one plain launch that reopens a thread with a long
  * transcript beside a sidebar of 500 threads, and measures:
  *
  * - hiding the sidebar by its Hide button, and showing it by the Show

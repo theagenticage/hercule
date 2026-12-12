@@ -1,6 +1,6 @@
 /**
  * Tests that `hercule entity linked <task-id>` answers a session's token as it
- * answers the user's (spec 11, `externalEntity.listForTask`): the read needs
+ * answers the user's: the read needs
  * `task.read` only, so a thread reads the things its own Task links. The test
  * starts no window: it lives with the packaged app's suite only because a
  * session needs a scripted runner, which the suites in `e2e/` cannot import.

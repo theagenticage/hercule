@@ -1,6 +1,6 @@
 /**
  * How a check or a call reaches one MCP Server: where it sends a request and
- * with which credential (spec 21 sections 3.10 and 5.1).
+ * with which credential.
  *
  * A server can be reached in more than one way. A plugin server is reached
  * at the origin its plugin's contribution names, with the credential of a

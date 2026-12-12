@@ -403,8 +403,8 @@ const INITIATIVE_IS_CLOSED =
   "ask the user to reopen it, or name another initiative";
 
 /**
- * The stage of every Task a Thread makes or starts on (spec 09, "Which Task a
- * session gets"). A Task made from things for a Thread starts here too.
+ * The stage of every Task a Thread makes or starts on. A Task made from
+ * things for a Thread starts here too.
  */
 export const NEW_THREAD_TASK_STAGE: TaskStage = "exploring";
 
@@ -2186,7 +2186,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Reports the stage of the calling session's own Task, as its lead: the
-     * weakest way to move a card (spec 09, "Stage reports"). Returns the
+     * weakest way to move a card. Returns the
      * outcome and one line the caller can act on. A report that leaves the card
      * where it is is a normal result, not an error.
      *

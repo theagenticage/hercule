@@ -36,7 +36,7 @@ const USAGE = "usage: hercule serve [--home <dir>] [-c key=value] [--force-unsea
 export class ServeFlags extends Context.Service<
   ServeFlags,
   {
-    /** Clears the seal a promotion left, so this machine serves again (spec 03 section 8.3). */
+    /** Clears the seal a promotion left, so this machine serves again. */
     readonly forceUnseal: boolean;
   }
 >()("hercule/controller/config/ServeFlags") {}
@@ -69,12 +69,11 @@ const parseServeFlags = (
  * and returns a layer that provides both, with the serve flags. Fails with a
  * `ConfigError`.
  *
- * This is step 1 of first run (spec 15 section 7) and the first thing every
+ * This is step 1 of first run and the first thing every
  * controller boot does. `argv` and `env` are passed in rather than read from
  * the process, so a test can use a temporary home exactly the way the binary
  * uses the real one. Nothing here touches the database, because the home
- * functions are shared with the runner, which links no controller state (spec
- * 15 section 3).
+ * functions are shared with the runner, which links no controller state.
  */
 export const layer = (
   argv: ReadonlyArray<string>,

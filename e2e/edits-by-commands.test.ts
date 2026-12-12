@@ -1,8 +1,8 @@
 /**
  * Tests that two real Claude Code sessions, each changing the same file only
- * through shell commands, end up in one overlap Discussion (spec 19 section
- * 4.1). A shell command names no file, so the runner has to find the change
- * itself, by asking git after the command.
+ * through shell commands, end up in one overlap Discussion. A shell command
+ * names no file, so the runner has to find the change itself, by asking git
+ * after the command.
  *
  * The repository is a bare one in a temporary directory, and the resource
  * refers to it by an `https://` URL that git's `insteadOf` rewrites to the bare

@@ -25,7 +25,7 @@
  * any tier is due. Ordering due things by that time, longest overdue first,
  * keeps the rotation fair: a hot thing is read at every poll, yet a cold
  * thing that has waited longer than the hot ones is never pushed back for
- * good. The tiers are spec 20 section 5.3's.
+ * good.
  */
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";

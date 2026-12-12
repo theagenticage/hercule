@@ -1,7 +1,7 @@
 /**
  * The lightbox: one attached image drawn large, over a scrim. The shelf and
  * the user's bubble open it. It is a chunk of its own, loaded the first time
- * an image is previewed (spec 17 §Performance, rule 6).
+ * an image is previewed.
  */
 import { useEffect, useRef, type JSX } from "react";
 import { GlassDialog } from "../glass-dialog";

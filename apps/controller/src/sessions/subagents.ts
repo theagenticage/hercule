@@ -1,6 +1,6 @@
 /**
- * Works out what one reported event does to a session's subagent records
- * (spec 02 Subagent, spec 06 section 13.2). The code is pure: the service
+ * Works out what one reported event does to a session's subagent records.
+ * The code is pure: the service
  * reads the records `findSubagentsToRead` asks for, passes them through
  * `computeSubagentsAfter`, and writes back the ones that changed, in the
  * transaction that appends the event.
@@ -183,7 +183,7 @@ export const createBareSubagent = (
  *   only their `itemId`. A record is created for one that has none too,
  *   because a parent's item can come before the `subagent.started` that
  *   introduces the subagent, and an adapter lists only subagents it
- *   introduces (spec 06 section 13.2).
+ *   introduces.
  */
 const findSubagentsNamedBy = (
   event: HarnessEvent,
@@ -266,7 +266,7 @@ export interface SubagentEventFacts {
   /**
    * Whether a `user_message` item belongs to the subagent's first turn. Only
    * the first turn's input is the brief its parent gave it, which fills an
-   * empty `description` (spec 06 section 13.2).
+   * empty `description`.
    */
   readonly inFirstTurn?: boolean | undefined;
 }
@@ -429,7 +429,7 @@ export const toSubagentRecord = (stored: StoredSubagent): Subagent => ({
 /**
  * Returns the ids of a subagent and of every subagent below it, found
  * through each record's `parentSubagentId`. Stopping a subagent stops all of
- * them (spec 06 section 13.4).
+ * them.
  */
 export const collectSubagentTree = (
   records: ReadonlyArray<Pick<StoredSubagent, "id" | "parentSubagentId">>,
