@@ -160,8 +160,8 @@ export function decideFrameSlot(lastSlot: number, now: number, rate: number): nu
 
 /** How often `loseContextWhenIdle` checks whether the GPU has finished, in ms. */
 const GPU_IDLE_CHECK_MS = 50;
-/** How many times `loseContextWhenIdle` checks before it loses the context anyway: 2 s at most. */
-const GPU_IDLE_CHECKS = 40;
+/** How long after closing `loseContextWhenIdle` stops waiting for the GPU, in ms. */
+const GPU_IDLE_TIMEOUT_MS = 2_000;
 
 /**
  * Loses the WebGL context `gl` once the GPU process has finished the work the
@@ -176,9 +176,13 @@ const GPU_IDLE_CHECKS = 40;
  * takes a few ms.
  *
  * The context is lost at once, with no check, when the window is hidden
- * (nothing on screen can freeze) or when no fence can be made. It is lost
- * after `GPU_IDLE_CHECKS` checks even if the fence never signals, and never
- * when it is lost already. The checks hold only the context, not the stage.
+ * (nothing on screen can freeze) or when no fence can be made. If the fence
+ * has not signalled, it is lost at the first check that runs at or after
+ * `GPU_IDLE_TIMEOUT_MS`, measured on the monotonic `performance.now()`, so a
+ * check the browser delivers late never adds further waits. When that check
+ * runs still depends on when the browser delivers the timer. The context is
+ * never lost when it is lost already. The checks hold only the context, not
+ * the stage.
  */
 export function loseContextWhenIdle(gl: WebGL2RenderingContext): void {
   const extension = gl.getExtension("WEBGL_lose_context");
@@ -190,12 +194,11 @@ export function loseContextWhenIdle(gl: WebGL2RenderingContext): void {
   }
   // Sends the fence now: an unsent fence would never signal.
   gl.flush();
-  let checksLeft = GPU_IDLE_CHECKS;
+  const deadline = performance.now() + GPU_IDLE_TIMEOUT_MS;
   const check = (): void => {
     if (gl.isContextLost()) return;
-    checksLeft -= 1;
     const idle = gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED;
-    if (!idle && !document.hidden && checksLeft > 0) {
+    if (!idle && !document.hidden && performance.now() < deadline) {
       setTimeout(check, GPU_IDLE_CHECK_MS);
       return;
     }

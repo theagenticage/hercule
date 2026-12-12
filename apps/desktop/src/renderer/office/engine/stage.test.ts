@@ -119,7 +119,7 @@ function buildFakeContext(options: { readonly fence: boolean } = { fence: true }
 
 describe("loseContextWhenIdle", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -147,6 +147,19 @@ describe("loseContextWhenIdle", () => {
     expect(calls).not.toContain("loseContext");
 
     vi.advanceTimersByTime(50);
+    expect(calls).toEqual(["fenceSync", "flush", "deleteSync", "loseContext"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("loses the context at the first check at or after 2 s, even when that check comes late", () => {
+    const { gl, calls } = buildFakeContext();
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+
+    loseContextWhenIdle(gl);
+    // A busy main thread delivers the first check 2.1 s after closing.
+    now.mockReturnValue(3_100);
+    vi.advanceTimersByTime(50);
+
     expect(calls).toEqual(["fenceSync", "flush", "deleteSync", "loseContext"]);
     expect(vi.getTimerCount()).toBe(0);
   });
