@@ -1058,17 +1058,32 @@ describe("Thread: token tap", () => {
     runFrame();
     const answer = findAnswerArea(await screen.findByText("Hello wor", { selector: "p" }));
 
-    // The flush row alone: no `item.completed`, so a4 is still the open item.
-    pushRows(live, [buildAssistantTextRow(4, "Intro.\n\nHel")]);
-    await screen.findByText("Hello wor", { selector: "p" });
+    // The row changes nothing on screen when it lands, so no query can wait
+    // for it. The cache tells React about new rows in a zero-delay timeout:
+    // with that timeout faked, flushing it renders the rows at a known point.
+    // Until then the hook paints nothing, by design, so a tap's frame before
+    // the render would paint nothing either.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // The flush row alone: no `item.completed`, so a4 is still the open item.
+      pushRows(live, [buildAssistantTextRow(4, "Intro.\n\nHel")]);
+      await settle();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      // Stored "Hel" and the tail's "lo wor" are one word in one paragraph.
+      expect(screen.getByText("Hello wor", { selector: "p" })).toBe(answer.lastElementChild);
 
-    pushAssistantTap(live, "ld, again");
-    await settle();
-    runFrame();
+      pushAssistantTap(live, "ld, again");
+      await settle();
+      runFrame();
 
-    // The text the row took over from the tail is neither repeated nor split.
-    expect(screen.getByText("Hello world, again", { selector: "p" })).toBeDefined();
-    expect(answer.textContent).toBe("Intro.Hello world, again");
+      // The text the row took over from the tail is neither repeated nor split.
+      expect(screen.getByText("Hello world, again", { selector: "p" })).toBeDefined();
+      expect(answer.textContent).toBe("Intro.Hello world, again");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("draws each finished paragraph as markdown, and only the paragraph being written as plain text", async () => {
