@@ -85,6 +85,7 @@ const HIDDEN = [
   "task.undoTryAgain",
   "task.readAttention",
   "workspace.readFileDiffs",
+  "reviewComment.include",
   "externalEntity.countInbox",
   "externalEntity.readInboxOutline",
   "externalEntity.suggestInboxValues",

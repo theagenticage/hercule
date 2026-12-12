@@ -14,6 +14,7 @@ import {
   type ReviewCommentContextReference,
 } from "@hercule/contract";
 import type { HerculeClient } from "../client";
+import { isNotFound, readErrorMessage } from "../errors";
 
 /**
  * Returns the comments of `comments` that the Changes surface of the
@@ -246,17 +247,64 @@ export const planInclusionToggle = (
     : { update: { state: "open" } };
 };
 
+/** What including several comments did: the comments as the controller answered, and why some were not included. */
+export interface KeptCommentsInclusion {
+  readonly included: readonly ReviewComment[];
+  /** Says how many comments could not be added, and why; undefined when all were. */
+  readonly failure: string | undefined;
+}
+
+/** Returns what to say when `reasons` (one per comment that could not be added, maybe repeated) of `total` failed. */
+const describeInclusionFailure = (reasons: readonly string[], total: number): string | undefined =>
+  reasons.length === 0
+    ? undefined
+    : `${String(reasons.length)} of ${String(total)} comments could not be added: ${[...new Set(reasons)].join(" ")}`;
+
 /**
- * Includes `comments` in the user's next message, one write after another. A
- * write that fails leaves the others to go on. Returns the comments as the
- * controller answered, and how many writes failed.
+ * Includes `comments`, those of the session `sessionId`, in the user's next
+ * message with one `reviewComment.include`: one round trip, one transaction
+ * and one push, however many there are. A comment the controller refuses
+ * leaves the others included, and the answer says how many failed and why.
+ *
+ * A controller that answers `not_found` may be an older one, without
+ * `reviewComment.include`: the comments are then included one
+ * `reviewComment.update` after another, as before, a failure leaving the
+ * others to go on. A missing session fails each of those too, so the answer
+ * is the same either way. Any other failure of the call rejects, and nothing
+ * was included.
  */
 export const includeKeptComments = async (
   client: HerculeClient,
+  sessionId: string,
   comments: readonly ReviewComment[],
-): Promise<{ readonly included: readonly ReviewComment[]; readonly failed: number }> => {
+): Promise<KeptCommentsInclusion> => {
+  if (comments.length === 0) return { included: [], failure: undefined };
+  let results;
+  try {
+    ({ results } = await client.reviewComment.include({
+      params: { id: sessionId },
+      payload: { commentIds: comments.map((comment) => comment.id) },
+    }));
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+    return includeOneByOne(client, comments);
+  }
   const included: ReviewComment[] = [];
-  let failed = 0;
+  const reasons: string[] = [];
+  for (const result of results) {
+    if (result._tag === "included") included.push(result.comment);
+    else reasons.push(result.message);
+  }
+  return { included, failure: describeInclusionFailure(reasons, comments.length) };
+};
+
+/** Includes `comments` one `reviewComment.update` after another, for a controller without `reviewComment.include`. */
+const includeOneByOne = async (
+  client: HerculeClient,
+  comments: readonly ReviewComment[],
+): Promise<KeptCommentsInclusion> => {
+  const included: ReviewComment[] = [];
+  const reasons: string[] = [];
   for (const comment of comments) {
     try {
       included.push(
@@ -265,9 +313,9 @@ export const includeKeptComments = async (
           payload: { state: "included" },
         }),
       );
-    } catch {
-      failed += 1;
+    } catch (error) {
+      reasons.push(readErrorMessage(error));
     }
   }
-  return { included, failed };
+  return { included, failure: describeInclusionFailure(reasons, comments.length) };
 };

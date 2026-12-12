@@ -1267,7 +1267,8 @@ const CREATED_COMMENT_SLOTS = 5;
  * stores an `open` comment of its anchor, body and origin, as the controller
  * does for the user's too, with the id `buildCreatedCommentId` gives it, or
  * answers the active comment that already quotes the same outside thread; an
- * update changes the comment; and a delete removes it. `comments` is the live
+ * update changes the comment; an include includes the comments it names; and
+ * a delete removes it. `comments` is the live
  * array, so a test can read or change what the controller holds.
  */
 export const buildReviewCommentHandlers = (
@@ -1306,6 +1307,15 @@ export const buildReviewCommentHandlers = (
     [`GET /api/v1/sessions/${sessionId}/review-comments`]: () => ({
       body: { items: comments.filter((comment) => comment.state !== "dismissed") },
     }),
+    [`POST /api/v1/sessions/${sessionId}/review-comments/include`]: (call) => {
+      const { commentIds } = call.body as { readonly commentIds: readonly string[] };
+      const results = commentIds.map((id) => {
+        const index = comments.findIndex((each) => each.id === id);
+        comments[index] = { ...comments[index]!, state: "included", updatedAt: at };
+        return { _tag: "included", comment: comments[index] };
+      });
+      return { body: { results } };
+    },
     [`POST /api/v1/sessions/${sessionId}/review-comments`]: (call) => {
       const payload = call.body as Pick<ReviewComment, "anchor" | "body" | "origin">;
       // A comment that quotes an outside thread the session already has an active comment

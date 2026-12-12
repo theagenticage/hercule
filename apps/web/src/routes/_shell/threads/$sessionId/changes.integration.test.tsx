@@ -581,10 +581,10 @@ describe("Changes: the composer's chips", () => {
       expect(chips.textContent).toContain("Review · 2 comments");
     });
     expect(
-      api.calls.filter((call) => call.method === "PATCH").map((call) => [call.path, call.body]),
-    ).toEqual(
-      [first, second].map((each) => [`/api/v1/review-comments/${each.id}`, { state: "included" }]),
-    );
+      api.calls
+        .filter((call) => call.method !== "GET" && call.path.includes("review-comments"))
+        .map((call) => [call.method, call.path, call.body]),
+    ).toEqual([["POST", `${COMMENTS_PATH}/include`, { commentIds: [first.id, second.id] }]]);
     expect(within(chips).queryByRole("button", { name: /kept comments/ })).toBeNull();
   });
 
