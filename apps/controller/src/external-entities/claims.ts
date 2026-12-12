@@ -1,8 +1,8 @@
 /**
  * The claims between External Refs: the one module that writes them.
  *
- * A claim is one source's or one person's word about a relation (`part-of` or
- * `linked`) between two refs. Two Connections that report the same edge make
+ * A claim is one source's, one person's or one agent's word about a relation
+ * (`part-of` or `linked`) between two refs. Two Connections that report the same edge make
  * two claims, and the effective relationship of a pair is worked out on read
  * (see `entity-links.ts` and `claim-graph.ts`).
  *
@@ -11,7 +11,7 @@
  *
  * - `applyObservedClaims` writes the parents, peers, addresses and texts that
  *   a batch of observations reports (see `observed-claims.ts`);
- * - `changePersonLink` writes or removes a person's own links between one
+ * - `changeLink` writes or removes a person's or an agent's links between one
  *   thing and several others;
  * - `settlePendingTarget` gives a claim that waited for a read its ref, or
  *   postpones it.
@@ -43,43 +43,63 @@ export type ClaimResolutionOutcome =
   /** A web address was recognized as a scoped thing. The claim stays pending under the new target. */
   | { readonly kind: "recognized"; readonly target: string };
 
-/** A person's change to the links between one thing and several others. */
-export type PersonLinkChange =
-  /** The actor claims that `fromRef` is linked to each of `toRefs`. */
+/**
+ * Who makes a link: a person, or an agent in a session (`actor` is the
+ * session's stamp, `agentId` the Agent it runs as, null for a Thread).
+ */
+export type LinkMaker =
+  | { readonly type: "person"; readonly actor: string }
+  | { readonly type: "agent"; readonly actor: string; readonly agentId: string | null };
+
+/** A change to the links between one thing and several others. */
+export type LinkChange =
+  /** `maker` claims that `fromRef` is linked to each of `toRefs`. */
   | {
       readonly change: "link";
       readonly fromRef: string;
       readonly toRefs: ReadonlyArray<string>;
-      readonly actor: string;
+      readonly maker: LinkMaker;
       readonly now: string;
     }
-  /** Removes every person claim between `fromRef` and each of `toRefs`, in either direction. */
-  | { readonly change: "unlink"; readonly fromRef: string; readonly toRefs: ReadonlyArray<string> };
-
-/** What `changePersonLink` did for one target. */
-export interface PersonLinkPair {
-  readonly toRef: string;
-  /** True when a claim was written (`link`) or removed (`unlink`) for this target. */
-  readonly changed: boolean;
   /**
-   * The firmest claim that still joins the two refs after an `unlink` (a
-   * source's or a hint), when one does.
+   * Takes back claims between `fromRef` and each of `toRefs`, in either
+   * direction. A `person` takes back every person claim, and refuses every
+   * current agent claim, so no agent links the pair again. An `agent` takes
+   * back the current agent claims alone.
+   */
+  | {
+      readonly change: "unlink";
+      readonly fromRef: string;
+      readonly toRefs: ReadonlyArray<string>;
+      readonly by: LinkMaker["type"];
+    };
+
+/** What `changeLink` did for one target. */
+export interface LinkPair {
+  readonly toRef: string;
+  /** True when a claim was written (`link`) or taken back (`unlink`) for this target. */
+  readonly changed: boolean;
+  /** True when an agent's `link` found the pair refused by the user, so it wrote nothing. */
+  readonly refused: boolean;
+  /**
+   * The firmest claim that still joins the two refs after an `unlink`, when
+   * one does.
    */
   readonly remaining: ClaimType | undefined;
 }
 
 /**
- * What `changePersonLink` changed: one `ClaimChanges` for the whole call, so
- * the caller applies and announces it once, and one entry per target.
+ * What `changeLink` changed: one `ClaimChanges` for the whole call, so the
+ * caller applies and announces it once, and one entry per target.
  */
-export interface PersonLinkChanges extends ClaimChanges {
+export interface LinkChanges extends ClaimChanges {
   /**
    * False when a `link` found that Hercule holds no record of `fromRef`, so it
    * wrote nothing. Always true for an `unlink`.
    */
   readonly fromRefKnown: boolean;
   /** One entry per target, in the order of `toRefs`. Empty when `fromRefKnown` is false. */
-  readonly pairs: ReadonlyArray<PersonLinkPair>;
+  readonly pairs: ReadonlyArray<LinkPair>;
 }
 
 /** A pending claim that a lookup answered for, as stored. */
@@ -97,49 +117,86 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const graph = makeClaimGraph(sql);
 
-  /** Writes the person claim between two refs, unless the actor made it already, and says whether it wrote. */
-  const writePersonLink = (
+  /** The SQL test for a claim between two refs, in either direction. */
+  const betweenSql = (fromRef: string, toRef: string) =>
+    sql`((from_ref = ${fromRef} AND to_ref = ${toRef}) OR (from_ref = ${toRef} AND to_ref = ${fromRef}))`;
+
+  /**
+   * Writes the claim of `maker` between two refs, and says what happened.
+   * A person writes nothing when they made the claim already. An agent writes
+   * nothing when any agent claims the pair already, current or refused: a
+   * refused claim is the user's "Not related", which an agent never undoes.
+   */
+  const writeLink = (
     fromRef: string,
     toRef: string,
-    actor: string,
+    maker: LinkMaker,
     now: string,
-  ): Effect.Effect<boolean, SqlError> =>
+  ): Effect.Effect<Pick<LinkPair, "changed" | "refused">, SqlError> =>
     Effect.gen(function* () {
-      const existing = yield* sql<{ readonly id: number }>`
-        SELECT id FROM external_entity_relation_claims
-        WHERE claim_type = 'person' AND relation = 'linked' AND actor = ${actor}
-          AND ((from_ref = ${fromRef} AND to_ref = ${toRef})
-            OR (from_ref = ${toRef} AND to_ref = ${fromRef}))
-        LIMIT 1`;
-      if (existing.length > 0) return false;
+      const existing =
+        maker.type === "person"
+          ? yield* sql<{ readonly state: string }>`
+              SELECT state FROM external_entity_relation_claims
+              WHERE claim_type = 'person' AND relation = 'linked' AND actor = ${maker.actor}
+                AND ${betweenSql(fromRef, toRef)}
+              LIMIT 1`
+          : yield* sql<{ readonly state: string }>`
+              SELECT state FROM external_entity_relation_claims
+              WHERE claim_type = 'agent' AND relation = 'linked' AND ${betweenSql(fromRef, toRef)}
+              ORDER BY state = 'refused' DESC
+              LIMIT 1`;
+      if (existing[0] !== undefined) {
+        return { changed: false, refused: existing[0].state === "refused" };
+      }
+      const agentId =
+        maker.type === "agent" && maker.agentId !== null ? uuidFromString(maker.agentId) : null;
       yield* sql`
         INSERT INTO external_entity_relation_claims
           (from_ref, relation, to_ref, claim_type, connection_id, actor, evidence_key,
-           observed_revision, state, conflict_reason, observed_at)
-        VALUES (${fromRef}, 'linked', ${toRef}, 'person', NULL, ${actor}, '',
-                NULL, 'current', NULL, ${now})`;
-      return true;
+           observed_revision, state, conflict_reason, observed_at, agent_id)
+        VALUES (${fromRef}, 'linked', ${toRef}, ${maker.type}, NULL, ${maker.actor}, '',
+                NULL, 'current', NULL, ${now}, ${agentId})`;
+      return { changed: true, refused: false };
     });
 
-  /** Removes the person claims between two refs and returns whether it removed any, and the firmest claim left. */
-  const removePersonLinks = (
+  /**
+   * Takes back the claims between two refs that `by` may take back (see
+   * `LinkChange`), and returns whether it took back any, and the firmest
+   * claim left.
+   */
+  const takeBackLinks = (
     fromRef: string,
     toRef: string,
-  ): Effect.Effect<Pick<PersonLinkPair, "changed" | "remaining">, SqlError> =>
+    by: LinkMaker["type"],
+  ): Effect.Effect<Pick<LinkPair, "changed" | "remaining">, SqlError> =>
     Effect.gen(function* () {
-      const removed = yield* sql<{ readonly id: number }>`
-        DELETE FROM external_entity_relation_claims
-        WHERE claim_type = 'person' AND relation = 'linked'
-          AND ((from_ref = ${fromRef} AND to_ref = ${toRef})
-            OR (from_ref = ${toRef} AND to_ref = ${fromRef}))
-        RETURNING id`;
+      const removed =
+        by === "person"
+          ? yield* sql<{ readonly id: number }>`
+              DELETE FROM external_entity_relation_claims
+              WHERE claim_type = 'person' AND relation = 'linked' AND ${betweenSql(fromRef, toRef)}
+              RETURNING id`
+          : [];
+      const refused =
+        by === "person"
+          ? yield* sql<{ readonly id: number }>`
+              UPDATE external_entity_relation_claims SET state = 'refused'
+              WHERE claim_type = 'agent' AND relation = 'linked' AND state = 'current'
+                AND ${betweenSql(fromRef, toRef)}
+              RETURNING id`
+          : yield* sql<{ readonly id: number }>`
+              DELETE FROM external_entity_relation_claims
+              WHERE claim_type = 'agent' AND relation = 'linked' AND state = 'current'
+                AND ${betweenSql(fromRef, toRef)}
+              RETURNING id`;
       const left = yield* sql<{ readonly claim_type: ClaimType }>`
         SELECT DISTINCT c.claim_type FROM external_entity_relation_claims c
         WHERE ${sql.literal(CURRENT_LINKED_SQL)}
           AND ((c.from_ref = ${fromRef} AND c.to_ref = ${toRef})
             OR (c.from_ref = ${toRef} AND c.to_ref = ${fromRef}))`;
       return {
-        changed: removed.length > 0,
+        changed: removed.length + refused.length > 0,
         remaining: CLAIM_TYPES_FIRMEST_FIRST.find((type) =>
           left.some((row) => row.claim_type === type),
         ),
@@ -147,12 +204,12 @@ const make = Effect.gen(function* () {
     });
 
   /**
-   * Writes the person claims from one ref to each of several, or removes the
-   * person claims between them. The caller has checked the refs, so the
-   * writes cannot fail one by one. A `link` finds out first whether Hercule
-   * holds a record of `fromRef`, and writes nothing when it holds none.
+   * Writes the claims from one ref to each of several, or takes back claims
+   * between them. The caller has checked the refs, so the writes cannot fail
+   * one by one. A `link` finds out first whether Hercule holds a record of
+   * `fromRef`, and writes nothing when it holds none.
    */
-  const changePersonLink = (change: PersonLinkChange): Effect.Effect<PersonLinkChanges, SqlError> =>
+  const changeLink = (change: LinkChange): Effect.Effect<LinkChanges, SqlError> =>
     Effect.gen(function* () {
       const { fromRef, toRefs } = change;
       if (change.change === "link") {
@@ -162,19 +219,19 @@ const make = Effect.gen(function* () {
           return { ...NO_CLAIM_CHANGES, fromRefKnown: false, pairs: [] };
         }
       }
-      const pairs: PersonLinkPair[] = [];
+      const pairs: LinkPair[] = [];
       for (const toRef of toRefs) {
         pairs.push(
           change.change === "link"
             ? {
                 toRef,
-                changed: yield* writePersonLink(fromRef, toRef, change.actor, change.now),
+                ...(yield* writeLink(fromRef, toRef, change.maker, change.now)),
                 remaining: undefined,
               }
-            : { toRef, ...(yield* removePersonLinks(fromRef, toRef)) },
+            : { toRef, refused: false, ...(yield* takeBackLinks(fromRef, toRef, change.by)) },
         );
       }
-      // A person's own link is not news from outside, so it is no new link.
+      // A person's or an agent's link is not news from outside, so it is no new link.
       const changedRefs = [
         ...new Set(pairs.filter((pair) => pair.changed).flatMap((pair) => [fromRef, pair.toRef])),
       ].sort();
@@ -254,7 +311,7 @@ const make = Effect.gen(function* () {
 
   return {
     applyObservedClaims: makeObservedClaims({ sql, graph }),
-    changePersonLink,
+    changeLink,
     settlePendingTarget,
 
     // Reads. They write nothing and are not part of the operations above.

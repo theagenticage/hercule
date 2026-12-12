@@ -87,13 +87,23 @@ describe("hercule entity group", () => {
         value: {
           labelRef: "acme:ticket:a",
           label: "Ticket a",
-          members: [peer("acme:ticket:a", "Ticket a"), peer("acme:ticket:b", "Ticket b")],
+          members: [
+            peer("acme:ticket:a", "Ticket a"),
+            peer("acme:ticket:b", "Ticket b"),
+            peer("acme:ticket:c", "Ticket c"),
+          ],
           links: [
             {
               fromRef: "acme:ticket:a",
               toRef: "acme:ticket:b",
               claim: { type: "source", plugin: "acme" },
               hasPersonClaim: true,
+            },
+            {
+              fromRef: "acme:ticket:b",
+              toRef: "acme:ticket:c",
+              claim: { type: "agent", actor: "session:s", agentName: "Triage" },
+              hasPersonClaim: false,
             },
           ],
           complete: true,
@@ -104,11 +114,13 @@ describe("hercule entity group", () => {
     );
 
     expect(lines).toEqual([
-      "group  Ticket a (2 things)",
+      "group  Ticket a (3 things)",
       "  acme:ticket:a  Ticket a",
       "  acme:ticket:b  Ticket b",
+      "  acme:ticket:c  Ticket c",
       "links",
       "  acme:ticket:a - acme:ticket:b  source acme, you too",
+      "  acme:ticket:b - acme:ticket:c  agent Triage",
     ]);
 
     expect(

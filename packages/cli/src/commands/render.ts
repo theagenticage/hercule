@@ -1217,7 +1217,9 @@ const renderTaskEntityLinked = (
 /**
  * Returns the lines of `entity group`: the label, one line per member (the
  * ref, then its title or "restricted", then the words "Last known state - ..."
- * for a member that lost access), then one line per link with who claims it. A cut group says so on the last line.
+ * for a member that lost access), then one line per link with who claims it
+ * (`source <plugin>`, `you`, or `agent <name>` for an agent's link, such as
+ * triage's). A cut group says so on the last line.
  */
 const renderInboxGroup = (group: InboxGroupDetail): ReadonlyArray<string> => [
   `group  ${group.label} (${String(group.members.length)} ${group.members.length === 1 ? "thing" : "things"})`,
@@ -1233,8 +1235,13 @@ const renderInboxGroup = (group: InboxGroupDetail): ReadonlyArray<string> => [
   ),
   ...(group.links.length === 0 ? [] : ["links"]),
   ...group.links.map((link) => {
-    const by = link.claim.type === "source" ? `source ${link.claim.plugin ?? ""}`.trim() : "you";
-    const also = link.claim.type === "source" && link.hasPersonClaim ? ", you too" : "";
+    const by =
+      link.claim.type === "source"
+        ? `source ${link.claim.plugin ?? ""}`.trim()
+        : link.claim.type === "agent"
+          ? `agent ${link.claim.agentName ?? link.claim.actor ?? ""}`.trim()
+          : "you";
+    const also = link.claim.type !== "person" && link.hasPersonClaim ? ", you too" : "";
     return `  ${link.fromRef} - ${link.toRef}  ${by}${also}`;
   }),
   ...(group.complete ? [] : ["the group is larger than this reply: members or links were cut"]),

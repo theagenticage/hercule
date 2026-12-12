@@ -157,6 +157,7 @@ import transcriptPrefixIndex from "./0149-transcript-prefix-index";
 import artifacts from "./0150-artifacts";
 import artifactGrants from "./0151-artifact-grants";
 import artifactFiles from "./0152-artifact-files";
+import agentClaims from "./0153-agent-claims";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -308,6 +309,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [150, "artifacts", Effect.succeed(artifacts)],
   [151, "artifact-grants", Effect.succeed(artifactGrants)],
   [152, "artifact-files", Effect.succeed(artifactFiles)],
+  [153, "agent-claims", Effect.succeed(agentClaims)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */
