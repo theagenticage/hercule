@@ -369,7 +369,7 @@ a.table-row:is(:hover, .is-on) + .table-row::before {
   font: inherit;
 }
 .find > input::placeholder {
-  color: var(--faint);
+  color: var(--muted);
 }
 /* Not in the book, whose browser draws no clear button in a search field.
    Chromium draws one, which would crowd the ⌘F hint. */
