@@ -241,13 +241,13 @@ const buildTranscriptRow = (position: number, event: TranscriptRow["event"]): Tr
 
 /**
  * Returns the element that holds one turn's whole answer: the prose blocks
- * and, while the agent is typing, the live tail next to them. `inside` can be
- * a block or the tail, because they are siblings in that element. Fails the
- * test when `inside` is neither a paragraph nor the live tail.
+ * and, while the agent is typing, the paragraph being written after them.
+ * `inside` is a paragraph, finished or being written, because they are
+ * siblings in that element. Fails the test when `inside` is in no paragraph.
  */
 const findAnswerArea = (inside: HTMLElement): HTMLElement => {
-  const paragraph = inside.tagName === "SPAN" ? inside : inside.closest("p");
-  expect(paragraph, "the answer is neither a paragraph nor the live tail").not.toBeNull();
+  const paragraph = inside.closest("p");
+  expect(paragraph, "the answer is not in a paragraph").not.toBeNull();
   return paragraph!.parentElement as HTMLElement;
 };
 
@@ -1040,36 +1040,102 @@ describe("Thread: token tap", () => {
     expect(answer.textContent).toBe("Hello world");
   });
 
-  it("removes a coalesced :stream row's text from a still-open item's tail, and keeps showing the taps after it", async () => {
+  it("keeps a word the 4KB :stream row cut in two whole, in the paragraph being written", async () => {
     // The store also flushes a `content.delta` row once 4KB of deltas build
-    // up, while the item is still open. Taps arrive before the row that holds
-    // their text, so when the row lands the tail holds the row's text and
-    // some text after it. The row's text leaves the tail and shows as prose;
-    // the rest stays in the tail. Any answer longer than 4KB goes through
-    // this path. Spec 04 §Streaming deltas are coalesced owns the rule.
+    // up, while the item is still open, and the cut falls anywhere, even
+    // inside a word. Taps arrive before the row that holds their text, so when
+    // the row lands the tail holds the row's text and some text after it. The
+    // row's text leaves the tail, and the stored text and the rest of the tail
+    // show as one paragraph. Spec 04 §Streaming deltas are coalesced owns the
+    // rule. A regression test for #292.
     const { runFrame } = stubFrames();
     const busy = buildSession({ status: "busy" });
     const { live } = await openApp(busy, buildOpenTurnRows());
     await startAssistantMessage(live);
 
-    pushAssistantTap(live, "Hello world, ag");
+    pushAssistantTap(live, "Intro.\n\nHello wor");
     await settle();
     runFrame();
-    await screen.findByText("Hello world, ag");
+    const answer = findAnswerArea(await screen.findByText("Hello wor", { selector: "p" }));
 
     // The flush row alone: no `item.completed`, so a4 is still the open item.
-    pushRows(live, [buildAssistantTextRow(4, "Hello world")]);
+    pushRows(live, [buildAssistantTextRow(4, "Intro.\n\nHel")]);
+    await screen.findByText("Hello wor", { selector: "p" });
 
-    const answer = findAnswerArea(await screen.findByText("Hello world", { selector: "p" }));
-    expect(answer.querySelector("span")?.textContent).toBe(", ag");
-
-    pushAssistantTap(live, "ain");
+    pushAssistantTap(live, "ld, again");
     await settle();
     runFrame();
 
-    // The row's text, then the taps that came after it. The text that the
-    // row took over from the tail is not repeated.
-    expect(answer.textContent).toBe("Hello world, again");
+    // The text the row took over from the tail is neither repeated nor split.
+    expect(screen.getByText("Hello world, again", { selector: "p" })).toBeDefined();
+    expect(answer.textContent).toBe("Intro.Hello world, again");
+  });
+
+  it("draws each finished paragraph as markdown, and only the paragraph being written as plain text", async () => {
+    const { runFrame } = stubFrames();
+    const busy = buildSession({ status: "busy" });
+    const { live } = await openApp(busy, buildOpenTurnRows());
+    await startAssistantMessage(live);
+
+    pushAssistantTap(live, "A **bold** start.\n\n- one\n- tw");
+    await settle();
+    runFrame();
+
+    expect((await screen.findByText("bold")).tagName).toBe("STRONG");
+    expect(
+      screen.getByText("- one - tw", { selector: "p", collapseWhitespace: true }),
+    ).toBeDefined();
+    expect(screen.queryByRole("listitem")).toBeNull();
+
+    pushAssistantTap(live, "o\n\nNext **step**");
+    await settle();
+    runFrame();
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+        "one",
+        "two",
+      ]);
+    });
+    expect(screen.getByText("Next **step**", { selector: "p" })).toBeDefined();
+
+    // When the message completes, only its last paragraph turns into markdown.
+    pushRows(live, [
+      buildAssistantTextRow(4, "A **bold** start.\n\n- one\n- two\n\nNext **step**"),
+      buildAssistantCompletionRow(5),
+    ]);
+    expect((await screen.findByText("step")).tagName).toBe("STRONG");
+    expect(screen.queryByText(/\*\*/)).toBeNull();
+  });
+
+  it("draws a code block still being written as plain text, blank lines and all, until its fence closes", async () => {
+    // A blank line inside a fence does not finish a paragraph, so the block
+    // never shows half as code and half as prose, and is never coloured
+    // before it is finished.
+    const { runFrame } = stubFrames();
+    const busy = buildSession({ status: "busy" });
+    const { live } = await openApp(busy, buildOpenTurnRows());
+    await startAssistantMessage(live);
+    const column = findProseColumn(await screen.findByText("Say hi"));
+
+    pushAssistantTap(live, "Run:\n\n```sh\nmake\n\nmake te");
+    await settle();
+    runFrame();
+
+    await screen.findByText("Run:", { selector: "p" });
+    expect(column.querySelector("pre")).toBeNull();
+    expect(screen.getByText(/^```sh/, { selector: "p" }).textContent).toBe(
+      "```sh\nmake\n\nmake te",
+    );
+
+    pushAssistantTap(live, "st\n```\n\nDone");
+    await settle();
+    runFrame();
+
+    await waitFor(() => {
+      expect(column.querySelector("pre code")?.textContent).toBe("make\n\nmake test");
+    });
+    expect(screen.getByText("Done", { selector: "p" })).toBeDefined();
   });
 
   it("paints no tail for an item already open at mount, and shows its text when its rows land", async () => {

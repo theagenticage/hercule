@@ -76,3 +76,29 @@ export const splitStreamingText = (text: string, from = ""): StreamingText => {
   }
   return { settled: text.slice(0, settledEnd), open: text.slice(settledEnd) };
 };
+
+/**
+ * Splits the prose of a running turn, as a screen that draws a turn's prose
+ * as one block shows it: `stored`, the turn's text that its rows hold
+ * (`ThreadTurn.assistantText`), then `tail`, the text of the message being
+ * written that no row holds yet. `endsOpen` says whether `stored` ends in
+ * that message (`ThreadTurn.hasOpenMessage`).
+ *
+ * When `stored` does not end in it, a non-empty `tail` starts a message the
+ * rows hold nothing of yet, so it starts a new paragraph, as it will once its
+ * first row lands. Otherwise the tail continues the stored text directly, so
+ * a word the 4 KB cut split in two is whole again.
+ *
+ * With no message being written, every paragraph is finished, so the whole
+ * text is `settled`. `from` is as for `splitStreamingText`.
+ */
+export const splitTurnProse = (
+  stored: string,
+  endsOpen: boolean,
+  tail: string,
+  from = "",
+): StreamingText => {
+  if (!endsOpen && tail === "") return { settled: stored, open: "" };
+  const text = endsOpen || stored === "" ? stored + tail : `${stored}\n\n${tail}`;
+  return splitStreamingText(text, from);
+};

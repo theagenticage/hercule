@@ -110,7 +110,7 @@ export function AgentPage({
   // opens with the brief leaves that opening message out.
   const brief = subagent === undefined ? undefined : findSubagentBrief(turns);
   const { followIfAtBottom, scrollToBottom } = useStickToBottom();
-  const { tailRef, streamUnreadableAt } = useAgentLive(
+  const { attachLiveProse, streamUnreadableAt } = useAgentLive(
     live,
     queryClient,
     sessionId,
@@ -201,8 +201,8 @@ export function AgentPage({
                     }
                     live={isLive}
                     // The tap buffer holds one item's text at a time, so only the
-                    // live last turn gets the live tail element.
-                    tailRef={isLive ? tailRef : undefined}
+                    // live last turn paints the paragraph being written.
+                    attachLiveProse={isLive ? attachLiveProse : undefined}
                     stamp={stamps[index]}
                     hidesOpeningMessage={turn.turnId === brief?.turnId}
                   />

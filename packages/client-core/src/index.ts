@@ -848,7 +848,7 @@ export {
   type ThreadRowStatus,
 } from "./threads/pose";
 export { createTailBuffer } from "./threads/tail-buffer";
-export { splitStreamingText } from "./threads/streaming-text";
+export { splitStreamingText, splitTurnProse } from "./threads/streaming-text";
 export { buildStreamCursor, decideStreamDelivery, decideTapDelivery } from "./threads/thread-live";
 export {
   classifyTranscriptPage,
