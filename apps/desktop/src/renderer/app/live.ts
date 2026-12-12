@@ -42,6 +42,7 @@ import {
   onAwaitingFirstPushChange,
   queryKeys,
   subscribeAwaitingFirstPush,
+  writeSessionActivity,
   type Live,
   type LiveInvalidatePush,
   type LiveQueryKey,
@@ -166,7 +167,9 @@ export const listenForInboxPushes = (
  * Reads again every query a push on `topic` makes stale: the queries under
  * `keys`. The large reads that several pushes of one change name are read
  * once per window (see `queueSharedReads`), and derived `task` pushes tell
- * the Inbox which Tasks changed (see `InboxPushChange`).
+ * the Inbox which Tasks changed (see `InboxPushChange`). A counts-only
+ * `session` push's last activity is written into the cached sessions first
+ * (`writeSessionActivity`).
  */
 export const invalidateForPush = (
   queryClient: QueryClient,
@@ -174,6 +177,7 @@ export const invalidateForPush = (
   keys: ReadonlyArray<LiveQueryKey>,
   push: LiveInvalidatePush,
 ): void => {
+  if (push.lastActivityAt !== undefined) writeSessionActivity(queryClient, push.lastActivityAt);
   const sharedKeys = keys.filter((queryKey) => SHARED_READ_KEYS.has(queryKey[0] as string));
   const changedTaskIds = topic === "task" && push.derived ? push.ids : [];
   if (sharedKeys.length > 0 || changedTaskIds.length > 0) {

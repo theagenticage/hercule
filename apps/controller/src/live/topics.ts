@@ -281,18 +281,18 @@ const make = Effect.gen(function* () {
    * never pair an id with another session's conversation.
    *
    * With `slowPaced`, a `task` or `workflow` message carries `derived: true`
-   * and a `session` message carries `countsOnly: true`. Only the slow window
-   * sets it, because only those changes are collected there (see
+   * and a `session` message carries `countsOnly: true`, with each session's
+   * last activity from the latest change collected for it. Only the slow
+   * window sets them, because only those changes are collected there (see
    * `isSlowPaced`).
    */
   const startCoalescing = (windowMs: number, slowPaced: boolean) =>
     Effect.gen(function* () {
       /**
        * The records changed since the last send, by topic and by kind: each
-       * id, with its session's conversation. Only the `session` topic has
-       * one, so on every other topic the value is `null` and never sent.
+       * id, with the latest change collected for it.
        */
-      const pending = new Map<MutableLiveTopic, Map<InvalidateKind, Map<string, string | null>>>();
+      const pending = new Map<MutableLiveTopic, Map<InvalidateKind, Map<string, RecordChange>>>();
       /** Receives a signal when changes are pending. Holds at most one signal. */
       const wake = yield* Queue.dropping<void>(1);
 
@@ -304,14 +304,30 @@ const make = Effect.gen(function* () {
           if (subscribers === undefined) continue;
           for (const [kind, changed] of kinds) {
             const ids = [...changed.keys()];
+            const sessionChanges = [...changed.values()].filter(
+              (change) => change.topic === "session",
+            );
             const message: LiveMessage =
               topic === "session"
                 ? {
                     _tag: "invalidate",
                     ids,
                     kind,
-                    conversationIds: Object.fromEntries(changed),
-                    ...(slowPaced ? { countsOnly: true as const } : {}),
+                    conversationIds: Object.fromEntries(
+                      sessionChanges.map((change) => [change.id, change.conversationId]),
+                    ),
+                    ...(slowPaced
+                      ? {
+                          countsOnly: true as const,
+                          lastActivityAt: Object.fromEntries(
+                            sessionChanges.flatMap((change) =>
+                              change.countsOnly === true
+                                ? [[change.id, change.lastActivityAt]]
+                                : [],
+                            ),
+                          ),
+                        }
+                      : {}),
                   }
                 : (topic === "task" || topic === "workflow") && slowPaced
                   ? { _tag: "invalidate", ids, kind, derived: true }
@@ -343,11 +359,11 @@ const make = Effect.gen(function* () {
       return (change: RecordChange): Effect.Effect<void> =>
         Effect.suspend(() => {
           const kinds =
-            pending.get(change.topic) ?? new Map<InvalidateKind, Map<string, string | null>>();
+            pending.get(change.topic) ?? new Map<InvalidateKind, Map<string, RecordChange>>();
           pending.set(change.topic, kinds);
-          const changed = kinds.get(change.kind) ?? new Map<string, string | null>();
+          const changed = kinds.get(change.kind) ?? new Map<string, RecordChange>();
           kinds.set(change.kind, changed);
-          changed.set(change.id, change.topic === "session" ? change.conversationId : null);
+          changed.set(change.id, change);
           return Effect.asVoid(Queue.offer(wake, undefined));
         });
     });

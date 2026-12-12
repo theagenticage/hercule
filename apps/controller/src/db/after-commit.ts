@@ -42,9 +42,10 @@ import type { SubagentId } from "@hercule/protocol";
  * reported, with no transaction involved.
  *
  * - A `record` change on the `session` topic with `countsOnly` changed
- *   nothing about the session but its counts: its Token Usage and its tool
- *   calls. These counts can change with almost every event, so the change is
- *   sent at a slower pace than other changes.
+ *   nothing about the session but its counts, its Token Usage and its tool
+ *   calls, and its last activity, which it carries. These can change with
+ *   almost every event, so the change is sent at a slower pace than other
+ *   changes.
  * - A `record` change on the `workflow` topic with `derived` says that a
  *   trigger changed in a way no definition edit causes: how many runs it used
  *   of its spawn bound, how many events it holds, when it fires next, or its
@@ -88,7 +89,17 @@ export type Change =
       readonly id: string;
       readonly conversationId: string | null;
       readonly kind: InvalidateKind;
-      readonly countsOnly?: true;
+      readonly countsOnly?: undefined;
+    }
+  | {
+      readonly _tag: "record";
+      readonly topic: "session";
+      readonly id: string;
+      readonly conversationId: string | null;
+      readonly kind: InvalidateKind;
+      readonly countsOnly: true;
+      /** The session's last activity once the change was written. */
+      readonly lastActivityAt: string;
     }
   | { readonly _tag: "event" }
   /**

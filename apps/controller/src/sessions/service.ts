@@ -4842,7 +4842,9 @@ const make = Effect.gen(function* () {
           //   a seen one by `lastTurnEndedAt`;
           // - the session's own Token Usage or its tool call count changing
           //   is announced at the slow pace, because one of them changes
-          //   with almost every turn.
+          //   with almost every turn. The push carries the last activity
+          //   written here, so a client keeps it current in its lists
+          //   without reading them again.
           yield* sessions.touched(id, at);
           if (requestsChanged || ownTurnEnded) {
             yield* announceSessionChange(session);
@@ -4854,6 +4856,7 @@ const make = Effect.gen(function* () {
               conversationId: session.conversationId,
               kind: "updated",
               countsOnly: true,
+              lastActivityAt: at,
             });
           }
         }

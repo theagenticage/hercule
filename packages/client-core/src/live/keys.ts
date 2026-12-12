@@ -601,13 +601,14 @@ const WORKFLOW_ENTITY_KEYS: ReadonlyArray<LiveQueryKey> = [
  * `derived`, which a `task` or a `workflow` push can carry; and `kind`.
  *
  * On a `session` push, `countsOnly` means the named sessions changed only
- * their Token Usage and tool calls, about once a second while an agent works.
- * Only a session's own record draws those counts (the subagents pane's
- * total), so the push reads the named records alone. The lists the sidebar,
- * the Office and Fleet read show neither count, and a session's place in a
- * list does not depend on them, so reading every page of them again would
- * fetch the same rows; the queued inputs and a conversation's current session
- * do not change with them either.
+ * their Token Usage, tool calls and last activity, about once a second while
+ * an agent works. Only a session's own record draws those counts (the
+ * subagents pane's total), so the push reads the named records alone. The
+ * lists the sidebar, the Office and Fleet read, and a conversation's current
+ * session, show neither count; the last activity they show comes with the
+ * push, and the handler writes it into them (`writeSessionActivity`), so
+ * reading every page of them again would fetch the same rows. The queued
+ * inputs do not change with them either.
  *
  * On a `task` push it means a Task's card changed because of its sessions,
  * runs or summary, and no field of the Task record changed. Only the Work

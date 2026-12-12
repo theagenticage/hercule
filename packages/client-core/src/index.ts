@@ -401,6 +401,7 @@ export {
   onAwaitingFirstPushChange,
   subscribeAwaitingFirstPush,
 } from "./live/first-push";
+export { writeSessionActivity } from "./live/session-activity";
 export { readEveryPage } from "./read-every-page";
 export { isAnswerSendRunning, isMutationRunning } from "./mutation-running";
 export { queryKeys, buildQueryKeys, type LiveQueryKey } from "./live/keys";
