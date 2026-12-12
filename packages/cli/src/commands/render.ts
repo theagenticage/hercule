@@ -1773,12 +1773,19 @@ const VALUE_RENDERERS: Partial<
           ...(reply.more ? ["", "more arrived after these: --after the last position"] : []),
         ];
   },
+  // A target in neither list was linked already; the reply does not name it.
   "externalEntity.link": (value) => {
-    const { created } = value as EntityLinkResult;
+    const { created, refused = [] } = value as EntityLinkResult;
+    if (created.length === 0 && refused.length === 0) return ["Already linked. Nothing changed."];
     return [
       created.length === 0
-        ? "Already linked. Nothing changed."
+        ? "Nothing was linked."
         : `Linked ${String(created.length)}: ${created.join(", ")}.`,
+      ...(refused.length === 0
+        ? []
+        : [
+            `Refused ${String(refused.length)}, which the user called Not related: ${refused.join(", ")}. Never link them again.`,
+          ]),
     ];
   },
   "memory.list": (value) =>

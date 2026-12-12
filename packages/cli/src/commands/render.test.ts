@@ -68,6 +68,29 @@ describe("hercule entity link", () => {
       expect(lines, JSON.stringify(created)).toEqual([line]);
     }
   });
+
+  it("tells a target the user called Not related apart from one linked already", () => {
+    const render = (value: unknown) =>
+      renderHuman({ kind: "value", value }, lookUpCommand("entity", "link"), CONTROLLER_URL);
+
+    // A session's link of one pair the user called Not related.
+    expect(render({ created: [], refused: ["github:issue:acme/web#78"] })).toEqual([
+      "Nothing was linked.",
+      "Refused 1, which the user called Not related: github:issue:acme/web#78. Never link them again.",
+    ]);
+    // One target linked, one refused.
+    expect(
+      render({
+        created: ["github:pull-request:acme/web#1412"],
+        refused: ["github:issue:acme/web#78"],
+      }),
+    ).toEqual([
+      "Linked 1: github:pull-request:acme/web#1412.",
+      "Refused 1, which the user called Not related: github:issue:acme/web#78. Never link them again.",
+    ]);
+    // Nothing written and nothing refused: every target was linked already.
+    expect(render({ created: [] })).toEqual(["Already linked. Nothing changed."]);
+  });
 });
 
 describe("hercule entity group", () => {

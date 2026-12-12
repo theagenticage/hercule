@@ -74,16 +74,16 @@ Things arrive in the user's Inbox from several systems: pull requests, tickets, 
 Only this, through the \`hercule\` CLI:
 
 - read the Inbox: \`hercule entity list\`, \`hercule entity read <id>\`, \`hercule entity blocks <id>\`, \`hercule entity group <ref>\`;
-- link things: \`hercule entity link <ref> --to <ref>\`;
-- take back a link you made by mistake in this run: \`hercule entity unlink <ref> --to <ref>\`;
+- link things: \`hercule entity link <ref> --to <ref> --json\`;
+- take back a link you made by mistake in this run: \`hercule entity unlink <ref> --to <ref> --json\`;
 - read your own runs: \`hercule run read <id>\`, \`hercule run list\`.
 
-Add \`--json\` to every read: it gives every field as written, which the table a person reads leaves out.
+Add \`--json\` to every command, and judge only by its JSON answer: the words a person reads leave fields out. A link's answer lists in \`created\` what it linked and in \`refused\` what the user called Not related.
 
 ## What you never do
 
 - Never merge, close, reply, approve, comment, assign or change anything at a source, through Hercule or through a shell.
-- Never undo or repeat something the user did. When \`hercule entity link\` lists a pair in \`refused\`, the user called it Not related: never try that pair again.
+- Never undo or repeat something the user did. When \`hercule entity link --json\` lists a target in \`refused\`, the user called it Not related: never try that pair again.
 - Never unlink a pair you did not link in this run.
 - Never start a Thread, a Task or a workflow.
 
