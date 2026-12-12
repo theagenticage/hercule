@@ -9,10 +9,11 @@
  * agent never runs, and an address that is not safe to open is not in the
  * tree.
  *
- * The elements carry no classes, with three exceptions: `table-scroll` on the
- * box around a table and `markdown-failed` on the raw text shown when the
- * markdown cannot be drawn, both styled in `markdown.css`, and a fence, which
- * is a `CodeBlock` with its own classes in `code-block.css`. The rest of
+ * The elements carry no classes, with four exceptions: `table-scroll` on the
+ * box around a table, `task-item` on a task list's item and `markdown-failed`
+ * on the raw text shown when the markdown cannot be drawn, all styled in
+ * `markdown.css`, and a fence, which is a `CodeBlock` with its own classes in
+ * `code-block.css`. The rest of
  * `markdown.css` styles the elements through their container, `.msg-body` or
  * `.bubble`, as the Bureau book does.
  *
@@ -24,6 +25,7 @@
 import { Component, Fragment, lazy, memo, Suspense, useId, type JSX, type ReactNode } from "react";
 import "./markdown.css";
 import {
+  extractPlainText,
   parseMarkdown,
   type MarkdownBlock,
   type MarkdownInline,
@@ -56,6 +58,8 @@ interface DrawContext {
    * whose name is not here is still drawn, with no card.
    */
   readonly skillsByName: ReadonlyMap<string, SessionSkill> | undefined;
+  /** The text of the task item being drawn, which names its box. */
+  readonly taskName?: string;
 }
 
 /**
@@ -181,7 +185,12 @@ function drawInline(
     case "checkbox":
       return (
         <Fragment key={key}>
-          <input type="checkbox" checked={inline.checked} disabled />{" "}
+          <input
+            type="checkbox"
+            checked={inline.checked}
+            disabled
+            aria-label={context.taskName}
+          />{" "}
         </Fragment>
       );
     case "footnoteReference":
@@ -268,9 +277,21 @@ function drawBlock(
       return <Tag key={key}>{drawInlines(block.children, context)}</Tag>;
     }
     case "list": {
-      const items = block.items.map((item, index) => (
-        <li key={index}>{drawBlocks(item.children, context, !block.loose)}</li>
-      ));
+      const items = block.items.map((item, index) => {
+        // A task item's box is the first inline of its first paragraph, and
+        // that paragraph's text names it.
+        const first = item.children[0];
+        const box = first?.type === "paragraph" ? first.children[0] : undefined;
+        if (box?.type !== "checkbox" || first?.type !== "paragraph") {
+          return <li key={index}>{drawBlocks(item.children, context, !block.loose)}</li>;
+        }
+        const taskName = extractPlainText(first.children).trim();
+        return (
+          <li key={index} className="task-item">
+            {drawBlocks(item.children, { ...context, taskName }, !block.loose)}
+          </li>
+        );
+      });
       return block.start === undefined ? (
         <ul key={key}>{items}</ul>
       ) : (

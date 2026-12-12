@@ -47,12 +47,19 @@ const SENT: Answer = {
   body: { inputId: "01a06d02-7700-7000-8000-000000000099", result: "opened" },
 };
 
-/** Renders a reply that shows `artifact`, whose thread answers its input with `input`. */
-const renderBlock = (artifact: ArtifactWithRevision, input = SENT) =>
+/**
+ * Renders a reply that shows `artifact`, whose thread answers its input with
+ * `input`. `text` is the reply, which refers to the artifact.
+ */
+const renderBlock = (
+  artifact: ArtifactWithRevision,
+  input = SENT,
+  text = `Here it is:\n\n![Chart](artifact:${ARTIFACT_ID}@2)`,
+) =>
   renderThreadPart(
     ({ sessionId }) => (
       <ArtifactHostContext value={{ sessionId, openInPane: () => {} }}>
-        <Markdown text={`Here it is:\n\n![Chart](artifact:${ARTIFACT_ID}@2)`} />
+        <Markdown text={text} />
       </ArtifactHostContext>
     ),
     {
@@ -138,6 +145,22 @@ describe("ArtifactBlock", () => {
         error: "data.weeks is undefined",
       }),
     });
+  });
+
+  it("draws the page in a loose task item's first line, between its text, beside the item's named box", async () => {
+    stubIntersectionObserver();
+    stubResizeObserver();
+    await renderBlock(
+      ARTIFACT,
+      SENT,
+      `- [ ] Check the chart: ![Chart](artifact:${ARTIFACT_ID}@2) then reply\n\n- [x] Ship it`,
+    );
+
+    expect(await screen.findByTitle("Commits per week")).toBeTruthy();
+    expect(screen.getByText("Check the chart:")).toBeTruthy();
+    expect(screen.getByText("then reply")).toBeTruthy();
+    const box = screen.getByRole("checkbox", { name: "Check the chart: Chart then reply" });
+    expect([box.matches(":disabled"), box.matches(":checked")]).toEqual([true, false]);
   });
 
   it("stops the page while the reply is scrolled out of view, and draws it again when it is back", async () => {
