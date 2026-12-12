@@ -124,7 +124,13 @@ export const invalidateForSessionPush = (
   for (const queryKey of keys) {
     invalidateWithoutCancelling(queryClient, queryKey, inPlace ? list : undefined);
   }
-  if (!inPlace) return;
+  if (!inPlace) {
+    // The whole list is read after this push, which covers what a running
+    // session read was for: forget it, so a read that never answers cannot
+    // take a later push about its session.
+    if (list !== undefined && named) runningReads.delete(list);
+    return;
+  }
   if (running !== undefined) running.namedAgain = true;
   else if (listRead === undefined) readSession(queryClient, client, list, id);
   else readSessionAfter(queryClient, client, list, id, listRead);

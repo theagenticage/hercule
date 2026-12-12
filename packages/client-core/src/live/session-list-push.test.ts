@@ -296,6 +296,19 @@ describe("invalidateForSessionPush", () => {
     expect(world.listReads).toHaveLength(1);
   });
 
+  it("forgets a session read that never answered once a push reads the whole list, so a push about that session during that read reads it after", async () => {
+    const world = buildWorld();
+    world.push({ ids: ["a"] });
+    world.push({ ids: [] });
+    world.push({ ids: ["a"] });
+    await settle();
+    world.listReads[0]!([a, b]);
+    await settle();
+
+    expect(world.sessionReads.map((read) => read.id)).toEqual(["a", "a"]);
+    expect(world.listReads).toHaveLength(1);
+  });
+
   it("reads the whole list when a push names another session during a session read", async () => {
     const world = buildWorld();
     world.push({ ids: ["a"] });
