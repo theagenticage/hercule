@@ -835,6 +835,13 @@ export {
   type QueuedInputPlaces,
 } from "./threads/queued-inputs";
 export {
+  appendUnsentMessages,
+  describeWorkspaceFailure,
+  findWorkspaceFailure,
+  pickUnsentInputs,
+  type WorkspaceFailure,
+} from "./threads/unsent-inputs";
+export {
   decideThreadPose,
   decideThreadRowEnd,
   decideThreadRowStatus,

@@ -116,6 +116,11 @@ export interface UserBlock extends ThreadUserMessage {
    * input (`appendSendingMessages`). Absent on a message the transcript holds.
    */
   readonly sending?: true;
+  /**
+   * True for a message that was never sent, because the thread's workspace
+   * could not be made (`appendUnsentMessages`). Absent on any other message.
+   */
+  readonly unsent?: true;
 }
 
 /** The items of one turn between two messages. */

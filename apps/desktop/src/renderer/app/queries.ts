@@ -2302,6 +2302,30 @@ export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
   });
 
 /**
+ * Reads the inputs of a thread whose workspace could not be made, oldest
+ * first, so its page can show what was never sent (`pickUnsentInputs`).
+ * Only that page reads it: such a thread reached no runner, so it had few
+ * inputs, and its first is on the first page. Its inputs never change after
+ * the failure, so it is never stale and no push reads it again.
+ */
+export const unsentInputsQuery = (client: HerculeClient, sessionId: string) =>
+  queryOptions({
+    queryKey: ["unsent-inputs", sessionId],
+    queryFn: async ({ signal }): Promise<readonly Input[]> =>
+      (
+        await client.input.query(
+          {
+            params: { id: sessionId },
+            query: { limit: MAX_PAGE_LIMIT, sort: [{ field: "createdAt", direction: "asc" }] },
+          },
+          { signal },
+        )
+      ).items,
+    retry: isWorthRetrying,
+    staleTime: Infinity,
+  });
+
+/**
  * Reads everything the shell shows into `queryClient`: the sidebar's records,
  * the live sessions an Agent spawned, for "From runs" in Waiting on you, the
  * assistants and the current session of each one's main conversation, the

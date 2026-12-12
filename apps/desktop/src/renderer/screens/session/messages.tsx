@@ -291,7 +291,8 @@ export const hasSameMessageProps = <
  * above the bubble (`artifact`), the title it had when it sent.
  * A message sent with images and no text draws no bubble. A message steered
  * into the running turn reads "Steered" before its time. A message still on
- * its way into the session reads "Sending…" in place of its time.
+ * its way into the session reads "Sending…" in place of its time, and one
+ * that was never sent reads "Not sent".
  *
  * `sender` is left out for a message the user sent. For a message another
  * session's agent sent, it is how to show that agent: a chip with its face
@@ -313,6 +314,7 @@ export const UserMessage = memo(function UserMessage({
   today,
   steered: steeredProp,
   sending: sendingProp,
+  unsent,
   sender,
   skills: skillsProp,
   sessionId,
@@ -327,6 +329,7 @@ export const UserMessage = memo(function UserMessage({
   readonly today: number;
   readonly steered?: boolean;
   readonly sending?: boolean;
+  readonly unsent?: boolean | undefined;
   readonly sender?: SenderReading | "loading";
   readonly skills?: readonly string[];
   readonly sessionId?: string;
@@ -379,13 +382,15 @@ export const UserMessage = memo(function UserMessage({
         {review === undefined ? null : <ReviewFold review={review} />}
         <div className="bubble-meta">
           {text === "" ? null : <MessageCopyButton text={text} />}
-          {sending
-            ? "Sending…"
-            : steered
-              ? time === undefined
-                ? "Steered"
-                : `Steered · ${time}`
-              : time}
+          {unsent === true
+            ? "Not sent"
+            : sending
+              ? "Sending…"
+              : steered
+                ? time === undefined
+                  ? "Steered"
+                  : `Steered · ${time}`
+                : time}
         </div>
       </div>
     </div>
