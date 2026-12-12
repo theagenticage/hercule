@@ -338,15 +338,22 @@ describe("useMessageList", () => {
 
     const EARLIER = Array.from({ length: 100 }, (_, index) => `older:${String(index)}`);
 
+    // The view's offset when the reply's top is 692px above it, and when the
+    // reader follows the bottom: the column is 108 + 100 + 100 + 4000px.
+    const INSIDE = 1000;
+    const BOTTOM_OF_LATEST = CLEARANCE + 4200 - VIEW_HEIGHT;
+
     it.each([
-      ["", [...EARLIER, ...LATEST.slice(1)]],
+      ["inside it", INSIDE, [...EARLIER, ...LATEST.slice(1)]],
       [
-        ", also when a new message goes in below in the same commit",
+        "inside it, with a new message added below in the same commit",
+        INSIDE,
         [...EARLIER, ...LATEST.slice(1), "user:next"],
       ],
+      ["following at its bottom", BOTTOM_OF_LATEST, [...EARLIER, ...LATEST.slice(1)]],
     ])(
-      "keeps a reader inside a tall last reply inside it when the earlier blocks go in and the line above goes away%s",
-      (_, after) => {
+      "keeps a tall last reply in place when the earlier blocks go in above and the line above it goes away, for a reader %s",
+      (_, from, after) => {
         stubElementSize(VIEW_HEIGHT, VIEW_HEIGHT);
         stubBlockSize((block) => heightOf(block.textContent));
         let keys = LATEST;
@@ -367,10 +374,10 @@ describe("useMessageList", () => {
             },
           },
         });
-        // At the bottom, then up into the reply: 692px of it are above the view.
+        // The list opens at the bottom, following; a scroll up lets go.
         top = list.scrollHeight - VIEW_HEIGHT;
         fireEvent.scroll(list);
-        top = 1000;
+        top = from;
         fireEvent.scroll(list);
         const reply = screen.getByText("agent:latest");
 
@@ -378,7 +385,7 @@ describe("useMessageList", () => {
         rerender(<PrependList keys={keys} />);
 
         // 100 blocks of 100px went in above and the 100px line went away.
-        expect(list.scrollTop).toBe(1000 + 100 * 100 - 100);
+        expect(list.scrollTop).toBe(from + 100 * 100 - 100);
         expect(screen.getByText("agent:latest")).toBe(reply);
       },
     );
