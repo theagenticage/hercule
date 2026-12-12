@@ -2516,7 +2516,7 @@ describe("an agent's link", () => {
     expect(result.left).toEqual(["person"]);
   });
 
-  it("stays taken back once the user calls it Not related, until the user links the pair", async () => {
+  it("stays taken back once the user calls it Not related, until the user's undo restores the agent's link", async () => {
     const result = await run(({ service, sql, report, connectionId }) =>
       Effect.gen(function* () {
         yield* report(connectionId, [buildObservation("1"), buildObservation("2")]);
@@ -2541,7 +2541,18 @@ describe("an agent's link", () => {
           toRefs: [ticketRef("2")],
         });
         const groupAtLast = yield* service.readInboxGroup(ticketRef("1"));
-        return { notRelated, groupAfter, relinked, sessionUnlink, states, userLinked, groupAtLast };
+        const statesAtLast = yield* sql<{ readonly claim_type: string; readonly state: string }>`
+          SELECT claim_type, state FROM external_entity_relation_claims ORDER BY id`;
+        return {
+          notRelated,
+          groupAfter,
+          relinked,
+          sessionUnlink,
+          states,
+          userLinked,
+          groupAtLast,
+          statesAtLast,
+        };
       }),
     );
     expect(result.notRelated.results).toEqual([{ toRef: ticketRef("1"), removed: true }]);
@@ -2551,7 +2562,8 @@ describe("an agent's link", () => {
     expect(result.states).toEqual([{ claim_type: "agent", state: "refused" }]);
     expect(result.userLinked.created).toEqual([ticketRef("2")]);
     expect(result.groupAtLast.links).toHaveLength(1);
-    expect(result.groupAtLast.links[0]?.claim.type).toBe("person");
+    expect(result.groupAtLast.links[0]?.claim.type).toBe("agent");
+    expect(result.statesAtLast).toEqual([{ claim_type: "agent", state: "current" }]);
   });
 
   it("refuses a session without entity.link and a workflow step, and writes nothing", async () => {

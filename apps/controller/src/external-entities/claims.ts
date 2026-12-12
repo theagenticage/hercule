@@ -126,6 +126,11 @@ const make = Effect.gen(function* () {
    * A person writes nothing when they made the claim already. An agent writes
    * nothing when any agent claims the pair already, current or refused: a
    * refused claim is the user's "Not related", which an agent never undoes.
+   *
+   * A person who links a pair whose agent claim they refused takes their
+   * "Not related" back: the agent's claim is current again, and no person
+   * claim is written, so the pair reads as the agent's link it was. That is
+   * what Undo after "Not related" does.
    */
   const writeLink = (
     fromRef: string,
@@ -134,6 +139,14 @@ const make = Effect.gen(function* () {
     now: string,
   ): Effect.Effect<Pick<LinkPair, "changed" | "refused">, SqlError> =>
     Effect.gen(function* () {
+      if (maker.type === "person") {
+        const restored = yield* sql<{ readonly id: number }>`
+          UPDATE external_entity_relation_claims SET state = 'current'
+          WHERE claim_type = 'agent' AND relation = 'linked' AND state = 'refused'
+            AND ${betweenSql(fromRef, toRef)}
+          RETURNING id`;
+        if (restored.length > 0) return { changed: true, refused: false };
+      }
       const existing =
         maker.type === "person"
           ? yield* sql<{ readonly state: string }>`
