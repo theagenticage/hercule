@@ -11,6 +11,7 @@
 import { useEffect, useRef, type JSX } from "react";
 import { Link, useRouteContext } from "@tanstack/react-router";
 import { WORKFLOW_LIST_FILTERS, type WorkflowListFilter } from "@hercule/client-core/workflow-rows";
+import { formatAccelerator } from "../../../ipc/menu-accelerators";
 import { isOtherModifierHeld, isPrimaryModifierHeld } from "../../app/primary-modifier";
 import { SearchIcon } from "../../icons/search";
 import { SidebarIcon } from "../../icons/sidebar";
@@ -146,7 +147,7 @@ export function WorkflowSearchField({
   }, [platform]);
 
   return (
-    <label className={isBoxed ? "find find--box" : "pill find"}>
+    <label className={isBoxed ? "find find--box" : "pill find"} data-platform={platform}>
       <SearchIcon size={14} />
       <input
         ref={searchRef}
@@ -156,7 +157,7 @@ export function WorkflowSearchField({
         value={search}
         onChange={(event) => onSearchChange(event.target.value)}
       />
-      <kbd>⌘F</kbd>
+      <kbd>{formatAccelerator("CmdOrCtrl+F", platform)}</kbd>
     </label>
   );
 }

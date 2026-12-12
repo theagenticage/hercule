@@ -8,6 +8,8 @@ describe("formatAccelerator", () => {
     ["CmdOrCtrl+,", "⌘,", "Ctrl+,"],
     ["CmdOrCtrl+Enter", "⌘↵", "Ctrl+Enter"],
     ["CmdOrCtrl+K", "⌘K", "Ctrl+K"],
+    ["CmdOrCtrl+Plus", "⌘+", "Ctrl++"],
+    ["CmdOrCtrl+-", "⌘−", "Ctrl+-"],
   ])("writes %s as %s on a Mac and %s on Linux", (accelerator, mac, linux) => {
     expect(formatAccelerator(accelerator, "mac")).toBe(mac);
     expect(formatAccelerator(accelerator, "linux")).toBe(linux);

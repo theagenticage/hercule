@@ -222,10 +222,12 @@ describe("the graph's zoom", () => {
     expect(document.activeElement).toBe(zoomIn);
   });
 
-  it("handles platform zoom shortcuts inside the graph and ignores keys outside it", () => {
+  it("names and handles platform zoom shortcuts inside the graph and ignores keys outside it", () => {
     stubPaneWidth(Math.round(SIZE.width * 0.5) + 24);
     const mac = renderGraph("mac");
     const pane = screen.getByRole("group", { name: "The steps of Review" });
+    expect(screen.getByRole("button", { name: "Zoom out" }).title).toBe("Zoom out (⌘−)");
+    expect(screen.getByRole("button", { name: "Zoom in" }).title).toBe("Zoom in (⌘+)");
 
     expect(fireEvent.keyDown(pane, { key: "=", metaKey: true })).toBe(false);
     expect(readZoom()).toBe("100%");
@@ -243,6 +245,8 @@ describe("the graph's zoom", () => {
     mac.unmount();
 
     renderGraph("linux");
+    expect(screen.getByRole("button", { name: "Zoom out" }).title).toBe("Zoom out (Ctrl+-)");
+    expect(screen.getByRole("button", { name: "Zoom in" }).title).toBe("Zoom in (Ctrl++)");
     const linuxPane = screen.getByRole("group", { name: "The steps of Review" });
     expect(fireEvent.keyDown(linuxPane, { key: "=", metaKey: true })).toBe(true);
     expect(readZoom()).toBe("80%");

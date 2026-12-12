@@ -717,6 +717,7 @@ export function WorkScreen({
       />
     ) : hasAnyTask === false ? (
       <FirstRun
+        platform={bridge.platform}
         onStartThread={() => {
           void navigate({ to: "/", search: {} }).then(() => {
             document.getElementById(DRAFT_MESSAGE_ID)?.focus();

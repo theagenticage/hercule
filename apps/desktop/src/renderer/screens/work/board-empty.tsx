@@ -1,4 +1,6 @@
 import type { JSX } from "react";
+import { formatAccelerator, MENU_ACCELERATORS } from "../../../ipc/menu-accelerators";
+import type { DesktopPlatform } from "../../../ipc/platform/desktop-platform";
 import { HERCULE_LOOK } from "../../faces";
 import { ComposeIcon } from "../../icons/compose";
 import { Card } from "../desk";
@@ -8,7 +10,14 @@ import { Card } from "../desk";
  * a dashed card in Exploring where the first Task will land, with Hercule
  * looking over its edge, and the one filled button, Start a thread.
  */
-export function FirstRun({ onStartThread }: { readonly onStartThread: () => void }): JSX.Element {
+export function FirstRun({
+  platform,
+  onStartThread,
+}: {
+  /** The platform the app runs on, which decides how the button's New Thread key reads. */
+  readonly platform: DesktopPlatform;
+  readonly onStartThread: () => void;
+}): JSX.Element {
   return (
     <div className="board-first-run">
       <div className="board-first-words">
@@ -30,7 +39,7 @@ export function FirstRun({ onStartThread }: { readonly onStartThread: () => void
       <button type="button" className="board-start-button" onClick={onStartThread}>
         <ComposeIcon size={14} />
         Start a thread
-        <kbd>⌘N</kbd>
+        <kbd>{formatAccelerator(MENU_ACCELERATORS.newThread, platform)}</kbd>
       </button>
     </div>
   );

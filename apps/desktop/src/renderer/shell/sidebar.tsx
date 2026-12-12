@@ -364,7 +364,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className="icon-btn"
-          title="Hide the sidebar ⌘B"
+          title={`Hide the sidebar ${formatAccelerator(MENU_ACCELERATORS.toggleSidebar, bridge.platform)}`}
           onClick={toggleSidebar}
         >
           <SidebarIcon />
@@ -376,10 +376,11 @@ export const Sidebar = memo(function Sidebar({
           draws no space between its items, so the layout is the book's. The
           two icon buttons name their shortcut in their tooltip, as the
           other icon buttons of the sidebar name themselves. */}
-      <div className="side-actions">
+      <div className="side-actions" data-platform={bridge.platform}>
         <button type="button" className="nav-row" onClick={onNewThread}>
           <ComposeIcon />
-          <span>New thread</span> <kbd>⌘N</kbd>
+          <span>New thread</span>{" "}
+          <kbd>{formatAccelerator(MENU_ACCELERATORS.newThread, bridge.platform)}</kbd>
         </button>
         <button
           type="button"
@@ -389,10 +390,12 @@ export const Sidebar = memo(function Sidebar({
         >
           <SearchIcon />
         </button>
+        {/* On a Mac the tooltip keeps the order it was drawn with, ⌘⇧O,
+            though the menu writes ⇧⌘O. */}
         <Link
           to="/office"
           className="icon-btn"
-          title="Office ⌘⇧O"
+          title={`Office ${bridge.platform === "mac" ? "⌘⇧O" : formatAccelerator(MENU_ACCELERATORS.openOffice, bridge.platform)}`}
           activeProps={SELECTED_LINK_PROPS}
         >
           <OfficeIcon />

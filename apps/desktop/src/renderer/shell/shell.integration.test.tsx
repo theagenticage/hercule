@@ -27,10 +27,10 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** Starts the app signed in, and returns the fake bridge and the shell's element. */
-const startShell = async () => {
+/** Starts the app signed in on `platform`, and returns the fake bridge and the shell's element. */
+const startShell = async (platform: "mac" | "linux" = "mac") => {
   stubApi(buildSidebarHandlers(SIDEBAR_FIXTURE));
-  const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
+  const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer", platform });
   await renderApp(fake, { path: "/" });
   // The main pane, because a sidebar stored as hidden is out of the
   // accessibility tree.
@@ -75,6 +75,16 @@ describe("the sidebar's layout", () => {
       key: "Enter",
     });
     expect(shell.dataset["sidebar"]).toBe("closed");
+  });
+
+  it("names the sidebar's shortcuts with Ctrl on Linux", async () => {
+    await startShell("linux");
+
+    expect(screen.getByRole("button", { name: "New thread Ctrl+N" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Office Ctrl+Shift+O" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Hide the sidebar Ctrl+B" }));
+    expect(screen.getByRole("button", { name: "Show the sidebar Ctrl+B" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("⌘");
   });
 
   it("resizes the sidebar with its handle's keys and a double-click, and keeps the width", async () => {
