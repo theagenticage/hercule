@@ -2236,6 +2236,38 @@ describe("the queue at the transition to idle", () => {
     );
   });
 
+  // The input's own commit announces first, then dispatch's claim of the
+  // start. A caller that stopped between that claim and the send left the
+  // session `starting` with its input claimed, and no start sent.
+  it("starts a resumed session once when its caller hangs up as dispatch claims the start", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startAndEndSession(arranged, "zero");
+
+        const exit = await runInterruptedAtCommit(
+          arranged,
+          2,
+          Effect.flatMap(Live, (live) => live.input({ id: session.id, text: "one" })),
+        );
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        const starts = await waitForStartFrames(arranged, session.id, 2);
+        expect(starts[1]!.spec.continue).toEqual({ nativeSessionId: "native-1", mode: "resume" });
+        const row = await waitUntil("recorded the answer", async () => {
+          const one = (await listInputs(arranged, session.id))[1];
+          return one?.status === "delivered" ? one : undefined;
+        });
+        expect(row).toMatchObject({ text: "one", delivery: "opened", sentAt: null });
+        expect(
+          listFrames<SessionStart>(arranged.wire, "sessionStart").filter(
+            (frame) => frame.sessionId === session.id,
+          ),
+        ).toHaveLength(2);
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+
   it("settles an input the runner refuses after the caller stopped waiting, as the refusal's tag says", async () => {
     await withFleet(
       async (arranged) => {
