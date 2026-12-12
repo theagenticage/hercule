@@ -1399,6 +1399,41 @@ describe("the repos feed", () => {
       repository.etag = '"v2"';
     };
 
+    /** Labels every item `stale` within the one second `CHANGE_TIME`, as a bot does, and changes the ETag. */
+    const labelEveryItemAtOnce = (repository: StubRepository) => {
+      for (const issue of repository.issues) {
+        issue.labels = [{ name: "stale" }];
+        issue.updated_at = CHANGE_TIME;
+      }
+      repository.etag = '"v2"';
+    };
+
+    /**
+     * Answers as `answerFrom(repository)` does, with `date` as the `Date`
+     * header of every response, or with no `Date` header when it is undefined.
+     */
+    const answerSentAt =
+      (repository: StubRepository, date: string | undefined) =>
+      (request: HttpClientRequest.HttpClientRequest): StubResponse => {
+        const answer = answerFrom(repository)(request);
+        return date === undefined ? answer : { ...answer, headers: { ...answer.headers, date } };
+      };
+
+    /** Returns `seconds` after `CHANGE_TIME` as an HTTP date, the way GitHub writes its `Date` header. */
+    const formatDateAfterChange = (seconds: number): string =>
+      new Date(Date.parse(addSeconds(CHANGE_TIME, seconds))).toUTCString();
+
+    /** Returns the numbers of the pull requests a poll read whole, in the order it read them. */
+    const listPullsRead = (requests: ReadonlyArray<{ path: string }>): Array<number> =>
+      requests.flatMap(({ path }) => {
+        const match = /\/pulls\/(\d+)$/.exec(path);
+        return match === null ? [] : [Number(match[1])];
+      });
+
+    /** Returns the numbers from `first` to `last`, both included. */
+    const listNumbers = (first: number, last: number): Array<number> =>
+      Array.from({ length: last - first + 1 }, (_, index) => first + index);
+
     it("diffs its budget in one poll, stopping at a whole second, and the rest in the next", async () => {
       const repository = buildPullRepository(MAX_ITEMS_PER_REPO + MAX_ITEMS_PER_REPO / 2);
       const harness = await baseline(repository);
@@ -1482,6 +1517,76 @@ describe("the repos feed", () => {
       expect(state).toMatchObject({ cursor: addSeconds(CHANGE_TIME, 1) });
       expect(state).not.toHaveProperty("diffedAtCursor");
     });
+
+    it("emits a review request made in the second a poll stopped in, after that poll's listing, once", async () => {
+      const count = MAX_ITEMS_PER_REPO + 10;
+      const repository = buildPullRepository(count);
+      const harness = await baseline(repository);
+      labelEveryItemAtOnce(repository);
+      // GitHub sends the listing within the second of the labels. The poll
+      // diffs #1 to #50 and stops.
+      await poll(harness, answerSentAt(repository, formatDateAfterChange(0)));
+      // Still within that second, after the poll read #1, mona asks the user
+      // to review it. The update time of #1 stays the same.
+      repository.requestedReviewers[1] = [TEST_ACCOUNT];
+      repository.history[1] = [buildReviewRequest(900, CHANGE_TIME)];
+      repository.etag = '"v3"';
+
+      await poll(harness, answerSentAt(repository, formatDateAfterChange(60)));
+      await poll(harness, answerSentAt(repository, formatDateAfterChange(120)));
+
+      expect(
+        listEvents(harness).filter((event) => event.startsWith("github.pr.review-requested")),
+      ).toEqual([`github.pr.review-requested pr.review-requested:900`]);
+      // Each label is emitted once, though the second poll diffed #1 to #50 again.
+      const labels = listEvents(harness).filter((event) => event.startsWith("github.pr.labeled"));
+      expect(labels).toHaveLength(count);
+      expect(new Set(labels).size).toBe(count);
+
+      // The crowded second is finished: a change a second later moves the
+      // cursor past it.
+      const first = repository.issues[0]!;
+      first.labels = [...first.labels, { name: "later" }];
+      first.updated_at = addSeconds(CHANGE_TIME, 1);
+      repository.etag = '"v4"';
+
+      const { requests } = await poll(
+        harness,
+        answerSentAt(repository, formatDateAfterChange(180)),
+      );
+
+      // Only #1 is diffed; it is read twice because it still asks the user,
+      // whose request its history holds.
+      expect(new Set(listPullsRead(requests))).toEqual(new Set([1]));
+      expect(listEvents(harness).at(-1)).toBe(
+        `github.pr.labeled pr.labeled:${REPO}#1:${CHANGE_TIME}:${computeDigest(["+later"])}`,
+      );
+      const state = harness.state.get(`repos/${REPO}`);
+      expect(state).toMatchObject({ cursor: addSeconds(CHANGE_TIME, 1) });
+      expect(state).not.toHaveProperty("diffedAtCursor");
+    });
+
+    it.each([
+      { sent: "5 seconds after the second began", date: formatDateAfterChange(5), next: [1, 50] },
+      { sent: "6 seconds after the second began", date: formatDateAfterChange(6), next: [51, 60] },
+      { sent: "with a `Date` that is not a date", date: "not a date", next: [51, 60] },
+      { sent: "with no `Date`", date: undefined, next: [51, 60] },
+    ])(
+      "after a stop in a crowded second, whose listing GitHub sent $sent, the next poll reads pull requests $next.0 to $next.1",
+      async ({ date, next }) => {
+        const repository = buildPullRepository(MAX_ITEMS_PER_REPO + 10);
+        const harness = await baseline(repository);
+        labelEveryItemAtOnce(repository);
+        await poll(harness, answerSentAt(repository, date));
+
+        const { requests } = await poll(
+          harness,
+          answerSentAt(repository, formatDateAfterChange(60)),
+        );
+
+        expect(listPullsRead(requests)).toEqual(listNumbers(next[0]!, next[1]!));
+      },
+    );
 
     it("starts each poll after the repository it polled last, so a busy one cannot hold up the others", async () => {
       const other = "octocat/spoon-knife";

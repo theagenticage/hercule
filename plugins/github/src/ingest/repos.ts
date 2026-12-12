@@ -70,9 +70,25 @@
  * poll can diff, such as 300 pull requests a bot labeled at once, would be
  * diffed from its start by every poll and never finished. The kept numbers
  * grow while the cursor stays in that second and are dropped once it moves
- * on. The price: an item in that list that changes again within the same
- * second is not diffed again. And a second holding more items than the
- * listing's page limit reads still cannot be finished.
+ * on.
+ *
+ * A skipped item must not change again within the cursor's second after the
+ * poll read it, because its `updated_at` would not move and the change would
+ * be lost. So a poll keeps the numbers only when GitHub sent the listing
+ * after that second had ended (`isSecondOverWhenServed`): every change of
+ * the second was then made before the poll read the item. When GitHub sent
+ * the listing within the second, or a few seconds after it, the poll diffs
+ * those items but keeps nothing for them, so the next poll diffs them again.
+ * That costs one more pass over them, which emits nothing twice, and only
+ * when a poll stops early that close to the change it stopped at. A listing
+ * without a usable `Date` header keeps the numbers as before, so a crowded
+ * second still finishes.
+ *
+ * The limits: a second holding more items than the listing's page limit
+ * reads still cannot be finished. And a poll that did not stop early, whose
+ * listing GitHub sent within the cursor's second, keeps its ETag; whether a
+ * change in that second that leaves the listing as it was, such as a review
+ * request, is then hidden behind a 304 is not known.
  *
  * The events of one repository are emitted oldest first once its poll is
  * done (`emitInTimeOrder`), so a review and a later request for another
@@ -184,8 +200,10 @@ const RepoState = Schema.Struct({
   pendingComments: Schema.optionalKey(PendingComments),
   /**
    * The numbers of the items updated in the cursor's second that a poll
-   * which stopped early already diffed, so the next poll skips them. Absent
-   * when no poll stopped in the cursor's second.
+   * which stopped early already diffed, so the next poll skips them. Only a
+   * poll whose listing GitHub sent after that second had ended adds to it
+   * (`isSecondOverWhenServed`). Absent when no poll stopped in the cursor's
+   * second.
    */
   diffedAtCursor: Schema.optionalKey(Schema.Array(Schema.Number)),
 });
@@ -238,6 +256,13 @@ const MAX_BASELINE_PAGES = 50;
  */
 const MAX_COMMENT_PAGES = 10;
 
+/**
+ * How far apart the clock that stamps a response's `Date` and the one that
+ * stamps an item's `updated_at` may be. Both are GitHub's, so a few seconds
+ * is plenty; a larger value costs only a few more items diffed twice.
+ */
+const CLOCK_SKEW_MS = 5000;
+
 /** How long a closed item stays in the snapshot, so a label added just after closing is still seen. */
 const CLOSED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -260,6 +285,16 @@ const listMissingFrom = (
 /** Checks whether two ISO 8601 timestamps are the same second. An absent one matches nothing. */
 const isSameSecond = (left: string | undefined, right: string | undefined): boolean =>
   left !== undefined && right !== undefined && Date.parse(left) === Date.parse(right);
+
+/**
+ * Checks whether GitHub sent a listing after the second `second` had ended,
+ * allowing for `CLOCK_SKEW_MS`, so that no item updated in that second can
+ * change again within it after the listing. `servedAt` is the listing's
+ * `Date`, in milliseconds. Returns true when `servedAt` is undefined: with
+ * nothing to go by, the feed keeps its progress through a crowded second.
+ */
+const isSecondOverWhenServed = (second: string, servedAt: number | undefined): boolean =>
+  servedAt === undefined || servedAt >= Date.parse(second) + 1000 + CLOCK_SKEW_MS;
 
 /** Returns the label names of an issue. */
 const readLabels = (issue: ListedIssue): Array<string> => issue.labels.map((label) => label.name);
@@ -669,9 +704,10 @@ const emitNewComments = (
  * diffs up to `MAX_ITEMS_PER_REPO` items of it, emits an event for each
  * change, and returns the new state. Once `budget` is spent, the diff stops
  * before the next item. Items the last poll diffed in the cursor's second
- * before it stopped are skipped (see the header comment). When GitHub
- * answers 304, only a comment listing left unfinished by the last poll is
- * read, and with none, `stored` itself is returned.
+ * before it stopped are skipped, when that poll's listing came after the
+ * second had ended (see the header comment). When GitHub answers 304, only
+ * a comment listing left unfinished by the last poll is read, and with none,
+ * `stored` itself is returned.
  */
 const pollRepo = (
   poll: ActivityPoll,
@@ -804,9 +840,11 @@ const pollRepo = (
     const stoppedEarly = stopped || listing.truncated;
     const diffedAtCursor = new Set([
       ...(isSameSecond(cursor, stored.cursor) ? diffedBefore : []),
-      ...diffed
-        .filter(({ issue }) => isSameSecond(issue.updated_at, cursor))
-        .map(({ issue }) => issue.number),
+      ...(cursor === undefined || isSecondOverWhenServed(cursor, listing.firstPage.servedAt)
+        ? diffed
+            .filter(({ issue }) => isSameSecond(issue.updated_at, cursor))
+            .map(({ issue }) => issue.number)
+        : []),
     ]);
     // Kept while a poll stops early, and carried while the cursor stays in
     // that second, so a later poll does not diff the whole second again.
