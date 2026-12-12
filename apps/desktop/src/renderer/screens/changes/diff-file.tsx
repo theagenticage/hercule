@@ -6,7 +6,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
-import { getFileDiffBatcher, isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
+import {
+  getFileDiffBatcher,
+  isFileDiffBehind,
+  shouldReadFileDiffAgain,
+  startsFolded,
+} from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useWindowVisible } from "../../app/window-visibility";
 import { isAnimationPlaying, isMotionReduced } from "../workflows/change-motion";
@@ -37,10 +42,14 @@ type Arrival = "waiting" | "playing" | "settled";
  * Viewed cannot be changed. It is unfolded when `foldOverride` says so, and
  * otherwise unless it is viewed or starts folded (`startsFolded`).
  *
- * A diff read before the list that says the file changed is read again,
- * once per list (`isFileDiffBehind`). A comment written on it points at the
- * checkout's diff (`workspaceDiff`). `threads` are the outside review
- * threads overlaid on it, and `openThreads` how many of them are open.
+ * A diff read before the list that says the file changed, and a read that
+ * failed before the list, are read again once per list
+ * (`shouldReadFileDiffAgain`), so a read that keeps failing is tried again by
+ * the next list, such as the one Refresh reads, never by drawing the file
+ * again. While a failed read is read again, the file shows it is reading.
+ * A comment written on it points at the checkout's diff (`workspaceDiff`).
+ * `threads` are the outside review threads overlaid on it, and
+ * `openThreads` how many of them are open.
  */
 export function DiffFile({
   workspaceId,
@@ -118,14 +127,15 @@ export function DiffFile({
   const reads = open && (!file.binary || held !== undefined);
   const diff = useQuery({ ...query, enabled: reads, subscribed: visible });
 
-  // Reads the diff again once per list that says the file changed, so a read that keeps
-  // failing is not sent again and again; the next list tries again.
-  const readAgainFor = useRef<number | null>(null);
+  // Whether this list already read the file again is taken from the query's state, not from
+  // this component, so a file drawn again, which is a new component, reads nothing more.
+  const readsAgain =
+    reads &&
+    !diff.isFetching &&
+    shouldReadFileDiffAgain(held, diff.isError ? diff.errorUpdatedAt : undefined, file, listReadAt);
   useEffect(() => {
-    if (!reads || !behind || readAgainFor.current === listReadAt) return;
-    readAgainFor.current = listReadAt;
-    void diff.refetch();
-  }, [reads, behind, listReadAt, diff]);
+    if (readsAgain) void diff.refetch();
+  }, [readsAgain, diff]);
 
   // The first diff to arrive while the file is on screen settles in (changes.css). A diff held
   // at mount, one that arrives off screen, and one that arrives while Reduce motion is on never
@@ -155,7 +165,7 @@ export function DiffFile({
       }}
       file={file}
       diff={diff.data}
-      failure={diff.isError ? readErrorMessage(diff.error) : undefined}
+      failure={diff.isError && !diff.isFetching ? readErrorMessage(diff.error) : undefined}
       notCurrent={
         diff.isRefetchError
           ? `The diff shown is from an earlier read: ${readErrorMessage(diff.error)}`

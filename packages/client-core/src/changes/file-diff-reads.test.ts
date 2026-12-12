@@ -1,7 +1,8 @@
 /**
  * Tests how File Diffs are read many to a request, `getFileDiffBatcher`,
- * and the check that a held File Diff may be older than the list,
- * `isFileDiffBehind`.
+ * the check that a held File Diff may be older than the list,
+ * `isFileDiffBehind`, and the rule that reads a drawn file's diff again once per
+ * list, `shouldReadFileDiffAgain`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClient, type FetchLike } from "../client";
@@ -9,6 +10,7 @@ import { ApiError } from "../errors";
 import {
   getFileDiffBatcher,
   isFileDiffBehind,
+  shouldReadFileDiffAgain,
   type FileDiffClient,
   type FileDiffReadKind,
   type FileDiffTarget,
@@ -742,5 +744,26 @@ describe("isFileDiffBehind", () => {
     expect(isFileDiffBehind(diff, { revision: "r1" }, 200)).toBe(false);
     expect(isFileDiffBehind(diff, { revision: "r2" }, 100)).toBe(false);
     expect(isFileDiffBehind(diff, { revision: "r2" }, 50)).toBe(false);
+  });
+});
+
+describe("shouldReadFileDiffAgain", () => {
+  const diff = { revision: "r1", requestedAt: 100 } as ReadFileDiff;
+
+  it("reads a file whose last read failed again once a newer list arrives, and not before", () => {
+    expect(shouldReadFileDiffAgain(undefined, 150, { revision: "r1" }, 200)).toBe(true);
+    expect(shouldReadFileDiffAgain(undefined, 150, { revision: "r1" }, 150)).toBe(false);
+    expect(shouldReadFileDiffAgain(undefined, 250, { revision: "r1" }, 200)).toBe(false);
+  });
+
+  it("reads a diff older than the list again, unless a read of it already failed under that list", () => {
+    expect(shouldReadFileDiffAgain(diff, undefined, { revision: "r2" }, 200)).toBe(true);
+    expect(shouldReadFileDiffAgain(diff, 150, { revision: "r2" }, 200)).toBe(true);
+    expect(shouldReadFileDiffAgain(diff, 250, { revision: "r2" }, 200)).toBe(false);
+  });
+
+  it("leaves a current diff and a file never read alone", () => {
+    expect(shouldReadFileDiffAgain(diff, undefined, { revision: "r1" }, 200)).toBe(false);
+    expect(shouldReadFileDiffAgain(undefined, undefined, { revision: "r1" }, 200)).toBe(false);
   });
 });
