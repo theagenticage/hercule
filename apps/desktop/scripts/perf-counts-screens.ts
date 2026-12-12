@@ -355,8 +355,11 @@ const WORK: ScreenPlan = {
 /** An expression for the part Settings > MCP servers draws last: a row of the list. */
 const MCP_ROW = `document.querySelector(".mcp-row")`;
 
-/** An expression that is true once the composer's `+` has been replaced by its menu, whose code loads lazily. */
-const MCP_PLUS_LOADED = `document.querySelector(".composer-row button.plus-button[popovertarget]") !== null`;
+/** The composer's `+` once it opens its menu, whose code loads lazily. */
+const MCP_PLUS = ".composer-row button.plus-button[popovertarget]";
+
+/** An expression that is true once the composer's `+` has been replaced by its menu. */
+const MCP_PLUS_LOADED = `document.querySelector(${JSON.stringify(MCP_PLUS)}) !== null`;
 
 const MCP: ScreenPlan = {
   drawn: `${MCP_ROW} !== null && ${PAGE}.isLive()`,
@@ -379,15 +382,26 @@ const MCP: ScreenPlan = {
       `${MCP_PLUS_LOADED} && document.querySelector(".plus-dot") !== null`,
     );
     await measureIdle("open a thread with three servers");
+    // By keyboard, not by pointer: a pointer moving from the `+` into the menu, which sits in
+    // the top layer, takes :hover off every element from <html> down, and Chromium then
+    // restyles the sidebar and the Thread Card on some page loads and not on others, about
+    // 230 elements (#1265). The keys restyle the same elements on every run. The `+` takes
+    // the focus as a click would; reaching it with Tab would cross every row of the sidebar.
     await measure(
-      "open the + menu's MCP servers",
+      "open the + menu's MCP servers by keyboard",
       async () => {
-        await page.click(".composer-row button.plus-button[popovertarget]");
-        await page.click('[data-item="servers"]');
+        await page.focus(MCP_PLUS);
+        await page.keyboard.press("Enter");
+        await page.waitForSelector('.plus-main [data-item="attach"]');
+        await page.keyboard.press("Tab");
+        await page.waitForFunction(`document.activeElement?.dataset.item === "attach"`);
+        await page.keyboard.press("ArrowDown");
+        await page.waitForFunction(`document.activeElement?.dataset.item === "servers"`);
+        await page.keyboard.press("ArrowRight");
       },
       `document.querySelector(".plus-sub .plus-row") !== null`,
     );
-    await measureIdle("open the + menu's MCP servers");
+    await measureIdle("open the + menu's MCP servers by keyboard");
   },
 };
 
