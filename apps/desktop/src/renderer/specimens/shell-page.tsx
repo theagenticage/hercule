@@ -990,7 +990,8 @@ const seedQueryCache = (
     // Failed reads are answered by the page's fetch, so a failing screen holds no notification.
     if (notifications.failure === undefined) {
       queryClient.setQueryData(openNotificationsQuery(client).queryKey, {
-        items: [...notifications.open],
+        pages: [{ items: [...notifications.open] }],
+        pageParams: [undefined],
       });
       queryClient.setQueryData(notificationsQuery(client).queryKey, {
         pages: [{ items: [...notifications.listed] }],
@@ -1531,8 +1532,13 @@ const OPEN_DISCUSSION_PART = ".open-pane .posts";
 /** The part the open wiki page draws last: its body. */
 const OPEN_WIKI_PAGE_PART = ".open-pane .page-body";
 
-/** What the Notifications screen draws once it has read: a section, the empty line or the failure. */
-const NOTIFICATIONS_DRAWN_SELECTOR = ".notif-col > .notif-sec, .notif-col > .notif-empty";
+/**
+ * What the Notifications screen draws once it has read and its visit has read
+ * the marker: the "Earlier" section, which the specimen's records always
+ * fill, the empty line or the failure.
+ */
+const NOTIFICATIONS_DRAWN_SELECTOR =
+  '.notif-col > .notif-sec[aria-label="Earlier"], .notif-col > .notif-empty';
 
 /**
  * Returns the selector of what a run's page at `path` draws last: the
@@ -1904,7 +1910,8 @@ async function mountShellSpecimen(
       ? fetchWithEntities
       : (url, init) => {
           const address = new URL(url);
-          if (init?.method === "PATCH" && address.pathname === "/api/v1/settings") {
+          // The visit reads the marker, then writes its own; both answer the seeded settings.
+          if (address.pathname === "/api/v1/settings") {
             return answerJson(queryClient.getQueryData(settingsQuery(client).queryKey));
           }
           if (notifications.failure !== undefined && address.pathname === "/api/v1/notifications") {
@@ -1972,7 +1979,17 @@ async function mountShellSpecimen(
   if (screens.wiki !== undefined) {
     await waitForElement(findListDrawnSelector(path, OPEN_WIKI_PAGE_PART));
   }
-  if (screens.notifications !== undefined) await waitForElement(NOTIFICATIONS_DRAWN_SELECTOR);
+  if (screens.notifications !== undefined) {
+    await waitForElement(NOTIFICATIONS_DRAWN_SELECTOR);
+    // The empty screen draws before the visit's read of the marker ends.
+    const deadline = performance.now() + 5000;
+    while (
+      queryClient.isFetching({ queryKey: settingsQuery(client).queryKey }) > 0 &&
+      performance.now() < deadline
+    ) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  }
   if (screens.run !== undefined) await waitForElement(findRunDrawnSelector(path));
   assertShellDrawn(queryClient, screens, path);
   if (pathOpenedAfterDrawn !== undefined) router.history.push(pathOpenedAfterDrawn);

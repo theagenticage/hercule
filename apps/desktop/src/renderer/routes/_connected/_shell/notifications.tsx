@@ -1,10 +1,5 @@
 import type { JSX } from "react";
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   formatTimeContext,
@@ -16,13 +11,8 @@ import {
 import type { Notification } from "@hercule/contract";
 import { ageClock } from "../../../app/age-clock";
 import { NOTIFICATION_TOPICS, useScreenTopicsLive } from "../../../app/live";
-import {
-  notificationsQuery,
-  openNotificationsQuery,
-  readOnOpen,
-  settingsQuery,
-} from "../../../app/queries";
-import { NextPageFailure } from "../../../screens/next-page-read";
+import { notificationsQuery, openNotificationsQuery, settingsQuery } from "../../../app/queries";
+import { NextPageFailure, type NextPageRead } from "../../../screens/next-page-read";
 import {
   NotificationAnswers,
   NotificationThreadAnswer,
@@ -40,11 +30,12 @@ import { useNotificationsVisit } from "./-notifications-visit";
  * "New", the older ones under "Earlier". Signals are not here: they are the
  * Inbox's.
  *
- * The screen reads nothing while it is closed. Its loader reads the open
- * decisions and the first page of every notification, and the `notification`
- * topic keeps both current while it is open. The settings, for the marker
- * and the time zone, are shell data, read again on opening for the marker
- * another app may have moved.
+ * The screen reads nothing while it is closed. Its loader reads the first
+ * page of the open decisions and the first page of every notification, and
+ * the `notification` topic keeps both current while it is open. Each list
+ * reads its next page when the user asks. The visit reads the marker fresh
+ * (see `useNotificationsVisit`); "New" and "Earlier" wait for it, so they
+ * never split at a marker another app has already moved.
  */
 export const Route = createFileRoute("/_connected/_shell/notifications")({
   staticData: { title: "Notifications" },
@@ -52,9 +43,8 @@ export const Route = createFileRoute("/_connected/_shell/notifications")({
     const { client } = controller;
     // A failed read is shown by the screen, with Retry, so it is not thrown here.
     await Promise.all([
-      queryClient.prefetchQuery(openNotificationsQuery(client)),
+      queryClient.prefetchInfiniteQuery(openNotificationsQuery(client)),
       queryClient.prefetchInfiniteQuery(notificationsQuery(client)),
-      readOnOpen(queryClient, settingsQuery(client)).catch(() => undefined),
     ]);
   },
   component: NotificationsScreen,
@@ -62,29 +52,33 @@ export const Route = createFileRoute("/_connected/_shell/notifications")({
 
 /**
  * Draws the screen: the floating header, then "Needs you", "New" and
- * "Earlier", each only when it holds a notification, and the button that
- * reads the next page while there is one.
+ * "Earlier", each only when it holds a notification, each list ending in the
+ * button that reads its next page while there is one.
  */
 function NotificationsScreen(): JSX.Element {
   const { controller } = Route.useRouteContext();
   const { client } = controller;
   const queryClient = useQueryClient();
   useScreenTopicsLive(controller.live, queryClient, NOTIFICATION_TOPICS);
-  const { since, advanceError } = useNotificationsVisit(client);
+  const visit = useNotificationsVisit(client);
   const { data: settings } = useSuspenseQuery(settingsQuery(client));
-  const open = useQuery(openNotificationsQuery(client));
+  const open = useInfiniteQuery(openNotificationsQuery(client));
   const listing = useInfiniteQuery(notificationsQuery(client));
   // Only a failed-build count reads it, to tell today from another day.
   const now = ageClock.readNow();
   const timezone = resolveDisplayTimezone(settings.user.timezone);
 
-  const failure = open.error ?? (listing.data === undefined ? listing.error : null);
-  const decisions = open.data ?? [];
+  const failure =
+    (open.data === undefined ? open.error : null) ??
+    (listing.data === undefined ? listing.error : null);
+  const decisions = (open.data?.pages ?? []).flatMap((page) => page.items);
   // An open decision shows under "Needs you" alone, never twice.
   const others = (listing.data?.pages ?? [])
     .flatMap((page) => page.items)
     .filter((notification) => notification.status !== "open");
-  const { fresh, seen } = splitBySince(others, since);
+  const since = visit.status === "open" ? visit.since : undefined;
+  const { fresh, seen } =
+    visit.status === "open" ? splitBySince(others, since) : { fresh: [], seen: [] };
   const lastChecked =
     since === undefined ? undefined : formatTimeContext(new Date(since), timezone);
   const isEmpty =
@@ -116,9 +110,9 @@ function NotificationsScreen(): JSX.Element {
       </div>
       <div className="notif-scroll">
         <div className="notif-col">
-          {advanceError === null ? null : (
+          {visit.status !== "open" || visit.error === null ? null : (
             <p className="notif-error" role="alert">
-              {`This visit could not be recorded, so the same notifications will show as new next time: ${readErrorMessage(advanceError)}`}
+              {`This visit could not be recorded, so the same notifications will show as new next time: ${readErrorMessage(visit.error)}`}
             </p>
           )}
           {failure === null ? null : (
@@ -147,12 +141,18 @@ function NotificationsScreen(): JSX.Element {
             </div>
           ) : null}
           {decisions.length === 0 ? null : (
-            <NotificationSection title="Needs you" count={decisions.length} tone="you">
+            <NotificationSection
+              title="Needs you"
+              count={open.hasNextPage ? `${String(decisions.length)}+` : String(decisions.length)}
+              tone="you"
+            >
               {renderRows(decisions)}
             </NotificationSection>
           )}
+          <NextPageButton read={open}>Show more decisions</NextPageButton>
+          <NextPageFailure read={open} />
           {fresh.length === 0 ? null : (
-            <NotificationSection title="New" count={fresh.length}>
+            <NotificationSection title="New" count={String(fresh.length)}>
               {renderRows(fresh)}
             </NotificationSection>
           )}
@@ -168,20 +168,39 @@ function NotificationsScreen(): JSX.Element {
               {renderRows(seen)}
             </NotificationSection>
           )}
-          {listing.hasNextPage && !listing.isFetchNextPageError ? (
-            <button
-              type="button"
-              className="btn notif-next"
-              disabled={listing.isFetchingNextPage}
-              onClick={() => void listing.fetchNextPage()}
-            >
-              Show earlier
-            </button>
+          {visit.status === "open" ? (
+            <>
+              <NextPageButton read={listing}>Show earlier</NextPageButton>
+              <NextPageFailure read={listing} />
+            </>
           ) : null}
-          <NextPageFailure read={listing} />
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Renders the button that reads a list's next page, while there is one and
+ * its last read did not fail (`NextPageFailure` then offers Retry).
+ */
+function NextPageButton({
+  read,
+  children,
+}: {
+  readonly read: NextPageRead;
+  readonly children: string;
+}): JSX.Element | null {
+  if (!read.hasNextPage || read.isFetchNextPageError) return null;
+  return (
+    <button
+      type="button"
+      className="btn notif-next"
+      disabled={read.isFetchingNextPage}
+      onClick={() => void read.fetchNextPage()}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -194,7 +213,7 @@ function NotificationSection({
   children,
 }: {
   readonly title: string;
-  readonly count?: number;
+  readonly count?: string;
   readonly note?: string | undefined;
   readonly tone?: "you";
   readonly children: JSX.Element[];

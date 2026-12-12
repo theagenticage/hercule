@@ -1997,17 +1997,22 @@ export const machineActivityQuery = (client: HerculeClient, runnerId: string) =>
   });
 
 /**
- * Reads the decisions that wait on the user, newest first, for the top of the
- * Notifications screen. One page of the most a page holds: more open
- * decisions than that is a backlog the screen cannot help with anyway. A push
- * on the `notification` topic, which the screen holds while it is open, reads
- * it again.
+ * Reads the decisions that wait on the user, newest first, a page at a time,
+ * for the top of the Notifications screen. The screen reads the next page
+ * only when the user asks for more, so a large backlog stays reachable
+ * without being read whole. A push on the `notification` topic reads the
+ * pages read so far again.
  */
 export const openNotificationsQuery = (client: HerculeClient) =>
-  queryOptions({
+  infiniteQueryOptions({
     queryKey: queryKeys.notifications({ status: "open" }),
-    queryFn: () => client.notification.query({ query: { status: "open", limit: MAX_PAGE_LIMIT } }),
-    select: (page) => page.items,
+    queryFn: ({ pageParam }) =>
+      client.notification.query({
+        query: pageParam === undefined ? { status: "open" } : { status: "open", cursor: pageParam },
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    retry: isWorthRetrying,
     ...LIVE_KEPT_READ_OPTIONS,
   });
 

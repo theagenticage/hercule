@@ -1,11 +1,12 @@
 /**
- * Tests the Notifications screen: what needs the user first, the rest split
- * at the "last checked" marker, which the visit moves, answering a decision
- * once, an approval sent to its thread, where a row leads, the empty and the
+ * Tests the Notifications screen: what needs the user first, page by page,
+ * the rest split at the "last checked" marker, which each visit reads fresh
+ * and then moves, answering a decision once, an approval sent to its thread,
+ * where a row leads, a long body's "Show all" at any width, the empty and the
  * failed screen, and that nothing is read while the screen is closed.
  */
-import { afterEach, describe, expect, it } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Notification } from "@hercule/contract";
 import {
@@ -16,9 +17,14 @@ import {
   renderApp,
   SIDEBAR_FIXTURE,
   stubApi,
+  stubResizeObserver,
   type Handler,
 } from "../../../app/testing";
 
+let resize: (target?: Element) => void = () => {};
+beforeEach(() => {
+  resize = stubResizeObserver();
+});
 afterEach(() => {
   localStorage.clear();
 });
@@ -93,23 +99,33 @@ const OLD_REPORT = buildNotification({
 
 /**
  * Opens the app at `path` with `open` as the open decisions and `listed` as
- * every notification, newest first. Returns the calls the app made.
+ * every notification, newest first, each list one page unless `openPages`
+ * gives the open decisions' pages by cursor. Returns the calls the app made,
+ * and a way to play another app: `moveMarker` moves the stored marker
+ * without this window knowing, and `holdSettings` holds the next reads of the
+ * settings until the function it returns is called.
  */
 const openApp = async ({
   path,
   open,
   listed,
+  openPages,
   failing = false,
 }: {
   readonly path: string;
   readonly open: readonly Notification[];
   readonly listed: readonly Notification[];
+  readonly openPages?: Readonly<Record<string, { items: Notification[]; nextCursor?: string }>>;
   readonly failing?: boolean;
 }) => {
   let settings = { controller: {}, user: { "lastChecked.notifications": LAST_CHECKED } };
+  let held: Promise<void> | null = null;
   const handlers: Readonly<Record<string, Handler>> = {
     ...buildSidebarHandlers(SIDEBAR_FIXTURE),
-    "GET /api/v1/settings": () => ({ body: settings }),
+    "GET /api/v1/settings": async () => {
+      if (held !== null) await held;
+      return { body: settings };
+    },
     "PATCH /api/v1/settings": (call) => {
       const user = (call.body as { user: Record<string, string> }).user;
       settings = { ...settings, user: { ...settings.user, ...user } };
@@ -119,8 +135,10 @@ const openApp = async ({
       if (failing) {
         return { status: 500, body: buildErrorBody("internal", "The database is locked.") };
       }
-      const status = new URLSearchParams(call.search).get("status");
-      return { body: { items: status === "open" ? open : listed } };
+      const search = new URLSearchParams(call.search);
+      if (search.get("status") !== "open") return { body: { items: listed } };
+      const page = openPages?.[search.get("cursor") ?? "first"];
+      return { body: page ?? { items: open } };
     },
     [`POST /api/v1/notifications/${BREAKER.id}/act`]: {
       body: { ...BREAKER, status: "resolved", actions: [] },
@@ -131,12 +149,27 @@ const openApp = async ({
     path,
     retryFailedReads: !failing,
   });
-  return calls;
+  return {
+    calls,
+    moveMarker: (marker: string) => {
+      settings = { ...settings, user: { ...settings.user, "lastChecked.notifications": marker } };
+    },
+    holdSettings: () => {
+      let release = () => {};
+      held = new Promise((resolve) => {
+        release = () => {
+          held = null;
+          resolve();
+        };
+      });
+      return release;
+    },
+  };
 };
 
 describe("the Notifications screen", () => {
   it("shows what needs the user first, then new and earlier, and moves the marker", async () => {
-    const calls = await openApp({
+    const { calls } = await openApp({
       path: "/notifications",
       open: [BREAKER, APPROVAL],
       listed: [BREAKER, APPROVAL, RUN_FAILED, OLD_REPORT],
@@ -169,7 +202,7 @@ describe("the Notifications screen", () => {
   });
 
   it("takes one answer of a decision, and sends an approval to its thread", async () => {
-    const calls = await openApp({
+    const { calls } = await openApp({
       path: "/notifications",
       open: [BREAKER, APPROVAL],
       listed: [BREAKER, APPROVAL],
@@ -217,11 +250,97 @@ describe("the Notifications screen", () => {
   });
 
   it("reads no notification while the screen is closed, and opens from the sidebar", async () => {
-    const calls = await openApp({ path: "/inbox", open: [], listed: [OLD_REPORT] });
+    const { calls } = await openApp({ path: "/inbox", open: [], listed: [OLD_REPORT] });
     const row = await screen.findByRole("link", { name: "Notifications" });
     expect(calls.some((call) => call.path.startsWith("/api/v1/notifications"))).toBe(false);
 
     await userEvent.click(row);
     expect(await screen.findByText("Three new issues triaged")).toBeTruthy();
+  });
+
+  it("counts from the marker another app moved, read fresh before the visit writes its own", async () => {
+    const digest = buildNotification({
+      id: "01a06d02-9100-7000-8000-000000000005",
+      title: "Weekly digest sent",
+      createdAt: "2026-10-11T09:40:00.000Z",
+    });
+    const app = await openApp({ path: "/inbox", open: [], listed: [digest, RUN_FAILED] });
+    const row = await screen.findByRole("link", { name: "Notifications" });
+    const readsOfSettings = () =>
+      app.calls.filter((call) => call.method === "GET" && call.path === "/api/v1/settings");
+    const readsBefore = readsOfSettings().length;
+
+    // The web app's center was opened at 09:10; this window still holds 08:00.
+    app.moveMarker("2026-10-11T09:10:00.000Z");
+    const release = app.holdSettings();
+    await userEvent.click(row);
+
+    // While the marker is read, nothing is split at the stale one, and nothing is written.
+    await waitFor(() => expect(readsOfSettings()).toHaveLength(readsBefore + 1));
+    expect(screen.queryByRole("region", { name: "New" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Earlier" })).toBeNull();
+    expect(app.calls.some((call) => call.method === "PATCH")).toBe(false);
+
+    release();
+    const fresh = await screen.findByRole("region", { name: "New" });
+    expect(within(fresh).getByText("Weekly digest sent")).toBeTruthy();
+    expect(within(fresh).queryByText("Run of Nightly failed")).toBeNull();
+    expect(
+      within(screen.getByRole("region", { name: "Earlier" })).getByText("Run of Nightly failed"),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(app.calls.filter((call) => call.method === "PATCH")).toHaveLength(1),
+    );
+  });
+
+  it("pages the decisions, so one past the first page stays in reach", async () => {
+    const proposal = buildNotification({
+      id: "01a06d02-9100-7000-8000-000000000006",
+      kind: "triage.proposal",
+      title: "Start Bugfix for #412?",
+      actions: [{ id: "start", label: "Start Bugfix", operation: null, describeLine: [] }],
+      status: "open",
+      createdAt: "2026-10-01T09:00:00.000Z",
+    });
+    await openApp({
+      path: "/notifications",
+      open: [],
+      listed: [BREAKER, OLD_REPORT, proposal],
+      openPages: {
+        first: { items: [BREAKER], nextCursor: "page-2" },
+        "page-2": { items: [proposal] },
+      },
+    });
+    const needsYou = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(needsYou).getByRole("heading", { level: 2 }).textContent).toBe("Needs you1+");
+    // It is open, so the list below leaves it out: only Needs you can show it.
+    expect(screen.queryByText("Start Bugfix for #412?")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show more decisions" }));
+    expect(await within(needsYou).findByText("Start Bugfix for #412?")).toBeTruthy();
+    expect(within(needsYou).getByRole("heading", { level: 2 }).textContent).toBe("Needs you2");
+    expect(screen.queryByRole("button", { name: "Show more decisions" })).toBeNull();
+  });
+
+  it("offers Show all once a resize pushes a body past three lines, and keeps Show less", async () => {
+    const text = "Step e2e exited with code 1 after 14 minutes.";
+    await openApp({
+      path: "/notifications",
+      open: [],
+      listed: [{ ...RUN_FAILED, body: text }],
+    });
+    const body = (await screen.findByText(text)).closest(".notif-body")!;
+    expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+
+    // A narrower window, or the sidebar opened: the body needs five lines of its three.
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 90 });
+    Object.defineProperty(body, "clientHeight", { configurable: true, value: 54 });
+    act(() => resize(body));
+    await userEvent.click(await screen.findByRole("button", { name: "Show all" }));
+
+    // Opened, it is no longer cut, and a resize keeps the way to cut it again.
+    Object.defineProperty(body, "clientHeight", { configurable: true, value: 90 });
+    act(() => resize(body));
+    expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
   });
 });

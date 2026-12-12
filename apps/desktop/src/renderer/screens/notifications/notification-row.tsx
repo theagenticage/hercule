@@ -97,6 +97,11 @@ export function NotificationRow({
  * Renders a notification's body as markdown: whole when `whole`, and
  * otherwise its first three lines, with a "Show all" button only when the
  * body is longer than that.
+ *
+ * Whether it is longer depends on the width, so it is measured again on
+ * every resize while the body is cut: a narrower window, or the sidebar
+ * opened, can push a body that fit past three lines. An opened body is not
+ * measured, so its "Show less" stays.
  */
 function NotificationBody({
   text,
@@ -109,9 +114,16 @@ function NotificationBody({
   const [isLong, setIsLong] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   useLayoutEffect(() => {
-    if (whole || body.current === null) return;
-    setIsLong(body.current.scrollHeight > body.current.clientHeight + 1);
-  }, [text, whole]);
+    const element = body.current;
+    if (whole || isOpen || element === null) return;
+    const measure = (): void => {
+      setIsLong(element.scrollHeight > element.clientHeight + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [text, whole, isOpen]);
   const clamped = !whole && !isOpen;
   return (
     <>
