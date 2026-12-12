@@ -24,6 +24,7 @@
 import { splitPromptContext, type Input, type TranscriptRow } from "@hercule/contract";
 import { readJsonObject } from "../json-shape";
 import type { AgentState } from "./agent-state";
+import type { TranscriptExtent } from "./transcript";
 import type { ThreadUserMessage } from "./turns";
 
 type ItemStarted = Extract<TranscriptRow["event"], { _tag: "item.started" }>;
@@ -78,7 +79,10 @@ export const findFirstMessageItemId = (
 /**
  * Splits the text of each input in `sending`, the messages still on their way
  * into the session (oldest first), and returns the results in the same order.
- * Only the oldest one can be the session's first message. It is, when:
+ * Only the oldest one can be the session's first message, and only when the
+ * transcript `rows` are whole (`extent`): the latest turns alone come long
+ * after the session's first input, and what they hold says nothing of it. It
+ * is, when:
  *
  * - the transcript `rows` hold no message yet: the first input of a session
  *   is carried by its start, so it is still sending until its message reaches
@@ -92,13 +96,14 @@ export const findFirstMessageItemId = (
 export const splitSendingTexts = (
   rows: readonly TranscriptRow[],
   sending: readonly Input[],
+  extent: TranscriptExtent = "whole",
 ): readonly SentText[] => {
   const first = findFirstUserMessage(rows);
   const firstText = first === undefined ? undefined : readJsonObject(first.detail)?.text;
   return sending.map((input, index) => {
     const split = splitSentText(
       input.text,
-      index === 0 && (first === undefined || input.text === firstText),
+      index === 0 && extent === "whole" && (first === undefined || input.text === firstText),
     );
     const sentFrom = input.context?.find((reference) => reference.kind === "artifact");
     // The controller writes the title into the stored reference, so a stored input has one.

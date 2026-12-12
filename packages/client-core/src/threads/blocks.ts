@@ -24,6 +24,7 @@ import type { AgentState } from "./agent-state";
 import { readFetchedUrl, readToolCallName, summarizeTodoList } from "./item-detail";
 import { findFirstMessageItemId, splitSendingTexts } from "./first-message";
 import { findOpenItem } from "./open-item";
+import type { TranscriptExtent } from "./transcript";
 import { readInputSender } from "./sender";
 import {
   buildCompletedItem,
@@ -440,11 +441,19 @@ const readWorkItemDetail = (
  *
  * Each block's key is built from an item id, a turn id, a request id or, for
  * a runtime notice, a warning or an error, its row's position, so it stays the same as rows
- * are appended.
+ * are appended, and when older rows are added in front of the latest turns.
+ *
+ * `extent` says whether `rows` are the whole transcript or only its latest
+ * turns (`TranscriptExtent`). The session's first message is read apart from
+ * the others (`findFirstMessageItemId`), so it is looked for only in the
+ * whole transcript: the first message among the latest turns is not the
+ * session's first, and reading its entity block apart would let an agent
+ * hide text behind the fold.
  */
 export const buildThreadBlocks = (
   rows: readonly TranscriptRow[],
   agent: AgentState,
+  extent: TranscriptExtent = "whole",
 ): readonly ThreadBlock[] => {
   // The Requests the agent is parked on. An async question is not one: the
   // agent keeps working, so it must not freeze a stretch, hide the working
@@ -453,7 +462,7 @@ export const buildThreadBlocks = (
   const openRequestIds = new Set(parkedRequests.map((request) => request.requestId));
   const awaitingItemIds = new Set(parkedRequests.map((request) => request.itemId));
   const slots: Slot[] = [];
-  const firstMessageItemId = findFirstMessageItemId(rows, agent);
+  const firstMessageItemId = extent === "whole" ? findFirstMessageItemId(rows, agent) : undefined;
   const turns = new Map<string, BuildingTurn>();
   const agents = new Map<string, BuildingAgent>();
   const workItems = new Map<
@@ -898,7 +907,9 @@ const findFaceAgent = (
  * last line. Each block is keyed by its input, is marked `sending`, and
  * names the session whose agent sent it, when another session's agent did
  * (`readInputSender`). `rows` are the transcript rows `blocks` were built
- * from: they decide whether the oldest input is the session's first message.
+ * from, and `extent` how much of the transcript they are: they decide
+ * whether the oldest input is the session's first message
+ * (`splitSendingTexts`).
  *
  * Returns `blocks` itself when nothing is sending, so a memoized list keeps
  * its identity.
@@ -907,9 +918,10 @@ export const appendSendingMessages = (
   blocks: readonly ThreadBlock[],
   sending: readonly Input[],
   rows: readonly TranscriptRow[],
+  extent: TranscriptExtent = "whole",
 ): readonly ThreadBlock[] => {
   if (sending.length === 0) return blocks;
-  const sentTexts = splitSendingTexts(rows, sending);
+  const sentTexts = splitSendingTexts(rows, sending, extent);
   const messages = sending.map((input, index): UserBlock => {
     const senderSessionId = readInputSender(input);
     return {

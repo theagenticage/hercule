@@ -6,6 +6,7 @@ import { ApiError, queryKeys, type HerculeClient, type ThreadCopy } from "@hercu
 import { buildId, buildThreadCopyFixture } from "./testing-thread-copies";
 import { createThreadCopies, type ThreadCopies } from "./thread-copies";
 import { useKeepThreadCopy } from "./keep-thread-copy";
+import { readTranscriptExtent, transcriptQuery } from "./queries";
 
 const SESSION_ID = buildId(1);
 
@@ -73,6 +74,39 @@ describe("useKeepThreadCopy", () => {
     unmount();
     await flushSaves(save);
 
+    expect(await threadCopies.read(SESSION_ID)).toEqual(copy);
+  });
+
+  it("saves the copy of a page that closes during a first open only once the earlier turns have arrived", async () => {
+    const { queryClient, copy, threadCopies, save, unmount } = renderSaving();
+    queryClient.removeQueries({ queryKey: queryKeys.transcript(SESSION_ID) });
+    let answerOlderRows: (page: { readonly items: readonly [] }) => void = () => undefined;
+    const read = vi
+      .fn()
+      // The newest page holds the thread's only turn, and says older rows remain.
+      .mockResolvedValueOnce({ items: [...copy.transcript].reverse(), nextCursor: "older" })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerOlderRows = resolve;
+        }),
+      );
+    const reading = queryClient.fetchQuery(
+      transcriptQuery({ transcript: { read } } as unknown as HerculeClient, SESSION_ID),
+    );
+    await waitFor(() => {
+      expect(readTranscriptExtent(queryClient, SESSION_ID)).toBe("latestTurns");
+    });
+
+    unmount();
+    await flushSaves(save);
+    expect(save).not.toHaveBeenCalled();
+
+    answerOlderRows({ items: [] });
+    await reading;
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledOnce();
+    });
+    await flushSaves(save);
     expect(await threadCopies.read(SESSION_ID)).toEqual(copy);
   });
 

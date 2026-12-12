@@ -69,6 +69,7 @@ import {
   buildSidebarHandlers,
   FIXTURE_THREAD_IDS,
   NO_SIDEBAR_RECORDS,
+  pageTranscriptRows,
 } from "./fake-controller";
 import { buildRouterContext, type RouterContext } from "./context";
 import { BODY_SILENCE_MS, HEADER_WAIT_MS } from "./controller-client";
@@ -350,6 +351,7 @@ export {
   BY_PROJECT_SETTINGS,
   FIXTURE_THREAD_IDS,
   NO_SIDEBAR_RECORDS,
+  pageTranscriptRows,
   SIDEBAR_FIXTURE,
   storeMemory,
   type AssistantRecords,
@@ -584,18 +586,22 @@ export const stubElementSize = (width: number, height: number): void => {
 
 /**
  * Makes every element that carries a `data-index`, a block of a virtualized
- * list, measure `height` CSS pixels, until the test ends: when it mounts, and
+ * list, measure `height` CSS pixels, or what `height` returns for it, until
+ * the test ends: when it mounts, and
  * when the browser's resize observer reports it, which it does once for each
  * element it starts to watch. jsdom lays nothing out, so a block would
  * measure 0 and the virtualizer would draw every one of them. Other elements
  * are not watched, and measure as before.
  */
-export const stubBlockSize = (height: number): void => {
+export const stubBlockSize = (height: number | ((block: Element) => number)): void => {
+  const measure = (block: Element): number => (typeof height === "number" ? height : height(block));
   // Read before `vi.spyOn` replaces it, or the stub would call itself.
   const measured = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")
     ?.value as (this: Element) => DOMRect;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    return this.hasAttribute("data-index") ? new DOMRect(0, 0, 760, height) : measured.call(this);
+    return this.hasAttribute("data-index")
+      ? new DOMRect(0, 0, 760, measure(this))
+      : measured.call(this);
   });
   vi.stubGlobal(
     "ResizeObserver",
@@ -608,7 +614,12 @@ export const stubBlockSize = (height: number): void => {
         if (!target.hasAttribute("data-index")) return;
         queueMicrotask(() => {
           this.callback(
-            [{ target, borderBoxSize: [{ blockSize: height }] } as unknown as ResizeObserverEntry],
+            [
+              {
+                target,
+                borderBoxSize: [{ blockSize: measure(target) }],
+              } as unknown as ResizeObserverEntry,
+            ],
             this,
           );
         });
@@ -1258,8 +1269,9 @@ export const THREAD_FIXTURES = {
 
 /**
  * Returns the handlers that answer a thread's reads from `thread`: its
- * session, its subagents, each agent's transcript as one page, and its
- * inputs, newest first, as the app asks for them. A transcript read for a
+ * session, its subagents, each agent's transcript paged as the controller
+ * pages it (`pageTranscriptRows`), and its inputs, newest first, as the app
+ * asks for them. A transcript read for a
  * subagent the thread has no transcript for answers `not_found`.
  */
 export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<string, Handler>> => {
@@ -1269,11 +1281,11 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
     [`GET ${path}/subagents`]: { body: { items: thread.subagents ?? [] } },
     [`GET ${path}/transcript`]: (call) => {
       const subagentId = new URLSearchParams(call.search).get("subagentId");
-      if (subagentId === null) return { body: { items: thread.transcript } };
+      if (subagentId === null) return { body: pageTranscriptRows(thread.transcript, call.search) };
       const rows = thread.subagentTranscripts?.[subagentId];
       return rows === undefined
         ? { status: 404, body: buildErrorBody("not_found", `no subagent ${subagentId}`) }
-        : { body: { items: rows } };
+        : { body: pageTranscriptRows(rows, call.search) };
     },
     [`GET ${path}/inputs`]: { body: { items: [...thread.inputs].reverse() } },
     [`GET ${path}/skills`]: { body: { items: thread.skills ?? [], skipped: [] } },

@@ -3,7 +3,7 @@
  * (`HOLDS_PLACE_PROPS`), and message jump measurement, cancellation, and
  * bottom-following behavior.
  */
-import { StrictMode, type JSX } from "react";
+import { StrictMode, useCallback, type JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { stubBlockSize, stubElementSize } from "../../app/testing";
@@ -302,6 +302,93 @@ describe("useMessageList", () => {
     await waitForSettle();
     expect(other.onBottomChange).not.toHaveBeenCalled();
     other.unmount();
+  });
+
+  describe("blocks that go in above", () => {
+    const VIEW_HEIGHT = 500;
+    /** A completed thread: the line that says earlier turns are on their way, then the latest turn, whose reply is far taller than the view. */
+    const LATEST = ["lead", "user:latest", "agent:latest"];
+    const HEIGHTS: Readonly<Record<string, number>> = { "agent:latest": 4000 };
+    const heightOf = (key: string): number => HEIGHTS[key] ?? 100;
+
+    function PrependList({ keys }: { readonly keys: readonly string[] }): JSX.Element {
+      "use no memo";
+      const estimateBlock = useCallback((index: number) => heightOf(keys[index]!), [keys]);
+      const keyBlock = useCallback((index: number) => keys[index]!, [keys]);
+      const { virtualizer, scrollRef, columnRef, noteScroll } = useMessageList({
+        count: keys.length,
+        estimateSize: estimateBlock,
+        getItemKey: keyBlock,
+        scrollMargin: CLEARANCE,
+        composerStack: null,
+        onBottomChange: () => {},
+      });
+      return (
+        <section ref={scrollRef} aria-label="List" onScroll={noteScroll}>
+          <div ref={columnRef}>
+            {virtualizer.getVirtualItems().map(({ index, key }) => (
+              <div key={key} ref={virtualizer.measureElement} data-index={index}>
+                {key}
+              </div>
+            ))}
+          </div>
+        </section>
+      );
+    }
+
+    const EARLIER = Array.from({ length: 100 }, (_, index) => `older:${String(index)}`);
+
+    // The view's offset when the reply's top is 692px above it, and when the
+    // reader follows the bottom: the column is 108 + 100 + 100 + 4000px.
+    const INSIDE = 1000;
+    const BOTTOM_OF_LATEST = CLEARANCE + 4200 - VIEW_HEIGHT;
+
+    it.each([
+      ["inside it", INSIDE, [...EARLIER, ...LATEST.slice(1)]],
+      [
+        "inside it, with a new message added below in the same commit",
+        INSIDE,
+        [...EARLIER, ...LATEST.slice(1), "user:next"],
+      ],
+      ["following at its bottom", BOTTOM_OF_LATEST, [...EARLIER, ...LATEST.slice(1)]],
+    ])(
+      "keeps a tall last reply in place when the earlier blocks go in above and the line above it goes away, for a reader %s",
+      (_, from, after) => {
+        stubElementSize(VIEW_HEIGHT, VIEW_HEIGHT);
+        stubBlockSize((block) => heightOf(block.textContent));
+        let keys = LATEST;
+        const { rerender } = render(<PrependList keys={keys} />);
+        const list = screen.getByLabelText("List");
+        let top = 0;
+        Object.defineProperties(list, {
+          scrollHeight: {
+            configurable: true,
+            get: () => CLEARANCE + keys.reduce((sum, key) => sum + heightOf(key), 0),
+          },
+          clientHeight: { configurable: true, get: () => VIEW_HEIGHT },
+          scrollTop: {
+            configurable: true,
+            get: () => top,
+            set: (value: number) => {
+              top = value;
+            },
+          },
+        });
+        // The list opens at the bottom, following; a scroll up lets go.
+        top = list.scrollHeight - VIEW_HEIGHT;
+        fireEvent.scroll(list);
+        top = from;
+        fireEvent.scroll(list);
+        const reply = screen.getByText("agent:latest");
+
+        keys = after;
+        rerender(<PrependList keys={keys} />);
+
+        // 100 blocks of 100px went in above and the 100px line went away.
+        expect(list.scrollTop).toBe(from + 100 * 100 - 100);
+        expect(screen.getByText("agent:latest")).toBe(reply);
+      },
+    );
   });
 
   describe("jump", () => {

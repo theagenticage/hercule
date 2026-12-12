@@ -77,3 +77,45 @@ export const classifyTranscriptPage = (
     ? "continuesHeldRows"
     : "replacedLog";
 };
+
+/**
+ * How much of an agent's transcript a list of rows holds:
+ *
+ * - `whole`: every row, from the first one the agent wrote;
+ * - `latestTurns`: the newest turns only, each whole, from a `turn.started`
+ *   row on. A thread that opens for the first time shows these while its
+ *   older rows are read (see `collectLatestTurns`).
+ */
+export type TranscriptExtent = "whole" | "latestTurns";
+
+/**
+ * Returns the latest whole turns among rows read from the end of a
+ * transcript, newest first, oldest first: the rows from the oldest
+ * `turn.started` among them on. `buildThreadBlocks` draws them exactly as it
+ * draws them in the whole transcript, given they stand alone. A turn's rows
+ * never come before its `turn.started`, so a cut anywhere else could leave
+ * the first turn without its start, its user message or the first items of a
+ * work stretch.
+ *
+ * Returns no rows, so the caller reads further back, when none of
+ * `rowsNewestFirst` is a `turn.started`, or when a row from there on names a
+ * turn whose `turn.started` is not among them. Such a row is an earlier
+ * turn's late row, such as its end reported after the next turn started, or
+ * belongs to a turn whose start was lost. The whole transcript tells the two
+ * apart, and the latest turns alone cannot, so they would draw a turn as cut
+ * short, running or ended where the whole transcript does not.
+ */
+export const collectLatestTurns = (
+  rowsNewestFirst: readonly TranscriptRow[],
+): readonly TranscriptRow[] => {
+  const oldestStart = rowsNewestFirst.findLastIndex((row) => row.event._tag === "turn.started");
+  const rows = rowsNewestFirst.slice(0, oldestStart + 1).reverse();
+  const started = new Set<string>();
+  for (const { event } of rows) {
+    if (event._tag === "turn.started") started.add(event.turnId);
+    else if ("turnId" in event && event.turnId !== undefined && !started.has(event.turnId)) {
+      return [];
+    }
+  }
+  return rows;
+};

@@ -129,6 +129,13 @@ describe("splitSendingTexts", () => {
     ]);
   });
 
+  it("keeps every sending input as text while the rows are only the latest turns, which say nothing of the session's first message", () => {
+    expect(splitSendingTexts([], [first], "latestTurns")).toEqual([{ text: SENT }]);
+    expect(splitSendingTexts([buildMessageRow("u1", "t1", SENT)], [first], "latestTurns")).toEqual([
+      { text: SENT },
+    ]);
+  });
+
   it("keeps every sending input as text once the transcript holds a different message", () => {
     expect(splitSendingTexts([buildMessageRow("u1", "t1", "Hi")], [first, second])).toEqual([
       { text: SENT },

@@ -11,6 +11,7 @@ import type { Session, Subagent } from "@hercule/contract";
 import { isOpenedAtLaunch } from "../../app/last-screen";
 import { useIsMainPaneCovered } from "../side-pane/use-side-pane";
 import { ArchivedNotice } from "./archived-notice";
+import { EarlierTurns } from "./earlier-turns";
 import { ThreadComposer } from "./composer";
 import { SeenTracker } from "./seen-tracker";
 import { ThreadServersProvider } from "./thread-servers";
@@ -73,6 +74,9 @@ export type DrawSubagentParts = (records: {
  * for the drawer) the session and its subagents, and each page's loader the
  * agent's transcript. While it is mounted, the agent's stream and tap keep
  * the transcript and the tail current.
+ *
+ * A thread that opened before its earlier turns were read shows its latest
+ * turns under a line that says so (`EarlierTurns`), until they arrive.
  *
  * A thread that opened from its saved copy holds the copy's rows until the
  * transcript's query has merged the rows written since (`useSessionLive`
@@ -139,6 +143,8 @@ export function AgentPage({
     attachOpenParagraph,
     isGone,
     positionIndex,
+    earlierTurns,
+    readEarlierTurns,
   } = useLiveThreadBlocks(sessionId, subagentId, position);
   // A subagent's page reads no servers, so it looks for no line about them.
   const hasMcpLine = useHasMcpLine(subagentId === undefined ? sessionId : null, blocks);
@@ -196,7 +202,13 @@ export function AgentPage({
         sessionId={sessionId}
         faceSeed={faceSeed}
         blocks={blocks}
-        lead={subagentParts?.lead}
+        lead={
+          earlierTurns === undefined ? (
+            subagentParts?.lead
+          ) : (
+            <EarlierTurns state={earlierTurns} onRetry={readEarlierTurns} />
+          )
+        }
         pose={pose}
         describeAgent={describeAgent}
         attachOpenParagraph={attachOpenParagraph}

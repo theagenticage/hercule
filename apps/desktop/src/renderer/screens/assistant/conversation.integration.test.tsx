@@ -38,6 +38,7 @@ import {
   readFieldText,
   renderApp,
   stubApi,
+  stubBlockSize,
   stubElementSize,
   THREAD_FIXTURES,
   type Call,
@@ -824,8 +825,17 @@ describe("the Conversation's pages", () => {
       scrollTop: {
         configurable: true,
         get: () => scrollTop,
+        // Clamped to the bottom, as the browser does.
         set: (value: number) => {
-          scrollTop = value;
+          scrollTop = Math.min(Math.max(0, value), height - 800);
+        },
+      },
+      // jsdom has none. The virtualizer moves the view with it when blocks
+      // above the view are measured.
+      scrollTo: {
+        configurable: true,
+        value: ({ top }: ScrollToOptions) => {
+          if (top !== undefined) conversation.scrollTop = top;
         },
       },
     });
@@ -972,6 +982,127 @@ describe("the Conversation's pages", () => {
     expect(findPageReads(calls)).toHaveLength(5);
   });
 
+  describe("a reader at the top when the earlier messages that go in above end partway through a day", () => {
+    // Each block measures 100px, so the virtualizer draws a screen of blocks.
+    beforeEach(() => {
+      stubBlockSize(100);
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    /**
+     * Sixty messages over three days: 1-5 on 7 Sep, 6-20 on 8 Sep and the
+     * rest on 10 Sep. The first page holds 11-60, so it opens partway
+     * through 8 Sep, under that day's stamp; the earlier page, 1-10, ends
+     * partway through it.
+     */
+    const buildMessagesOverDays = (): ConversationMessage[] =>
+      buildSixtyMessages().map((message) =>
+        message.position > 20
+          ? message
+          : {
+              ...message,
+              createdAt: new Date(
+                Date.parse(
+                  message.position <= 5 ? "2026-09-07T10:00:00Z" : "2026-09-08T10:00:00Z",
+                ) +
+                  message.position * 60_000,
+              ).toISOString(),
+            },
+      );
+
+    /**
+     * Returns where the block that shows `text` starts, from the top of the
+     * view, as a browser lays the column out: the space that stands in for
+     * the blocks above the drawn ones, then every drawn block at 100px. The
+     * column's top padding is left out: it is the same everywhere.
+     */
+    const readTopInView = (text: string): number => {
+      const conversation = findConversation();
+      // The column: what holds the drawn blocks, each marked with its index.
+      const column = conversation.querySelector("[data-index]")!.parentElement!;
+      let top = 0;
+      for (const child of column.children) {
+        if (!child.hasAttribute("data-index")) {
+          top += Number.parseFloat((child as HTMLElement).style.height);
+          continue;
+        }
+        if (child.textContent.startsWith(text)) return top - conversation.scrollTop;
+        top += 100;
+      }
+      throw new Error(`no drawn block shows ${text}`);
+    };
+
+    /** Opens the Conversation at the bottom with the read of the earlier page held, and returns that read. */
+    const openOverDays = async () => {
+      const messages = buildMessagesOverDays();
+      let earlierPage = holdAnswer();
+      const opened = await openConversation({
+        messages,
+        handlers: {
+          [`GET ${MESSAGES_PATH}`]: (call) =>
+            call.search.includes("cursor")
+              ? earlierPage.handler()
+              : { body: { items: messages.slice(10).reverse(), nextCursor: "11" } },
+        },
+      });
+      const scrollTo = sizeConversation(8000, 7200);
+      scrollTo(7200);
+      return {
+        ...opened,
+        scrollTo,
+        holdEarlierPage: () => {
+          earlierPage = holdAnswer();
+          return earlierPage;
+        },
+        readEarlierPage: () => earlierPage,
+        earlierMessages: messages.slice(0, 10).reverse(),
+      };
+    };
+
+    it("keeps the first message they were reading where it was, not that day's stamp", async () => {
+      const { context, scrollTo, readEarlierPage, earlierMessages } = await openOverDays();
+      // At the top: 8 Sep's stamp, then Message 11.
+      scrollTo(0);
+      expect(readBlocks()[0]).toBe("8 Sep");
+      const before = readTopInView("Message 11");
+
+      readEarlierPage().answer({ body: { items: earlierMessages } });
+      await waitFor(() => {
+        expect(readHeldPositions(context.queryClient)).toEqual(range(1, 60));
+      });
+
+      // The stamp moved up the day, above Message 6; Message 11 stayed put.
+      expect(readTopInView("Message 11")).toBeCloseTo(before);
+    });
+
+    it("keeps that message where it was when the earlier messages come from Retry after a failed read", async () => {
+      const user = userEvent.setup();
+      const { context, scrollTo, readEarlierPage, holdEarlierPage, earlierMessages } =
+        await openOverDays();
+      scrollTo(0);
+      readEarlierPage().answer({
+        status: 500,
+        body: buildErrorBody("internal", "The database is locked."),
+      });
+      const retry = await within(findConversation()).findByRole("button", { name: "Retry" });
+      // At the top: the line, 8 Sep's stamp, then Message 11.
+      scrollTo(0);
+      const before = readTopInView("Message 11");
+
+      holdEarlierPage().answer({ body: { items: earlierMessages } });
+      await user.click(retry);
+      await waitFor(() => {
+        expect(readHeldPositions(context.queryClient)).toEqual(range(1, 60));
+      });
+
+      // The line went away and the earlier messages went in above.
+      expect(within(findConversation()).queryByRole("alert")).toBeNull();
+      expect(readTopInView("Message 11")).toBeCloseTo(before);
+    });
+  });
+
   it("reads only the newest page on a push, however many pages are held, also on a push that names no conversation", async () => {
     const messages = buildSixtyMessages();
     const { calls, live, context } = await openConversation({ messages });
@@ -990,13 +1121,14 @@ describe("the Conversation's pages", () => {
     act(() => {
       live.pushInvalidation("conversation", [ADA.mainConversationId]);
     });
+    // The reader is kept where they were reading, so the new message is
+    // held, not drawn: it is below the view.
     await waitFor(() => {
-      expect(readBlocks().at(-1)).toBe("Ada 12:01Message 61");
+      expect(readHeldPositions(context.queryClient)).toEqual(range(1, 61));
     });
     // The page with no cursor is the newest page; the earlier pages are kept.
     const afterPush = findPageReads(calls).slice(before);
     expect(afterPush.map((call) => new URLSearchParams(call.search).get("cursor"))).toEqual([null]);
-    expect(readHeldPositions(context.queryClient)).toEqual(range(1, 61));
 
     // The controller's first push on a subscription names no conversation,
     // so it reaches every one, this one too.
@@ -1005,10 +1137,9 @@ describe("the Conversation's pages", () => {
       live.pushInvalidation("conversation");
     });
     await waitFor(() => {
-      expect(readBlocks().at(-1)).toBe("Ada 12:02Message 62");
+      expect(readHeldPositions(context.queryClient)).toEqual(range(1, 62));
     });
     expect(findPageReads(calls).slice(before)).toHaveLength(2);
-    expect(readHeldPositions(context.queryClient)).toEqual(range(1, 62));
   });
 
   it("ignores a push about another conversation", async () => {

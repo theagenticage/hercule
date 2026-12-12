@@ -14,6 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import {
+  queryKeys,
   SUBAGENTS_TAB,
   resolveWorkKey,
   toggleSidePaneMaximized,
@@ -189,6 +190,28 @@ describe("a thread opened at a position", () => {
     });
   });
 
+  it("lands on the block of a row among the latest turns while the earlier turns are still read", async () => {
+    // The thread is longer than the first page from the end, so it opens with
+    // its latest turns, under the line about the earlier ones, which counts
+    // as a block of the list. The older rows are never answered.
+    const olderRows = holdAnswer();
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}?position=${String(findAnswerPosition(30))}`,
+      (call) =>
+        new URLSearchParams(call.search).has("cursor")
+          ? olderRows.handler()
+          : answerTranscriptRead(LONG_THREAD)(call),
+    );
+
+    const block = await findBlock("Answer 30");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+  });
+
   it.each([-3, 0])(
     "opens at the bottom when the param is %i, which is not a position",
     async (value) => {
@@ -290,6 +313,78 @@ describe("a thread opened at a position", () => {
       expect(router.state.location.search).toEqual({});
     });
     expect(document.querySelector("[data-landed]")).toBeNull();
+  });
+});
+
+describe("a thread whose earlier turns arrive while it is open", () => {
+  it("keeps the blocks on screen mounted, the same elements, when the earlier turns go in above", async () => {
+    // The thread opens with its latest turns, at the bottom; the older rows
+    // are held until the test answers them.
+    const olderRows = holdAnswer();
+    let olderCall: Call | undefined;
+    const { context } = await openApp(`/threads/${SESSION_ID}`, (call) => {
+      if (!new URLSearchParams(call.search).has("cursor")) {
+        return answerTranscriptRead(LONG_THREAD)(call);
+      }
+      olderCall = call;
+      return olderRows.handler();
+    });
+    const lastBlock = await findBlock(`Answer ${String(TURNS)}`);
+    await waitFor(() => {
+      expect(olderCall).toBeDefined();
+    });
+
+    olderRows.answer(answerTranscriptRead(LONG_THREAD)(olderCall!));
+    await waitFor(() => {
+      expect(context.queryClient.getQueryData(queryKeys.transcript(SESSION_ID))).toHaveLength(
+        LONG_THREAD.transcript.length,
+      );
+    });
+
+    // Remounting it would close a fold the reader opened in it, and drop
+    // the focus inside it.
+    expect(lastBlock.isConnected).toBe(true);
+    expect(await findBlock(`Answer ${String(TURNS)}`)).toBe(lastBlock);
+  });
+
+  it("keeps a reader at the top with the turns they were reading, not the earliest turns", async () => {
+    const olderRows = holdAnswer();
+    let olderCall: Call | undefined;
+    const { context } = await openApp(`/threads/${SESSION_ID}`, (call) => {
+      if (!new URLSearchParams(call.search).has("cursor")) {
+        return answerTranscriptRead(LONG_THREAD)(call);
+      }
+      olderCall = call;
+      return olderRows.handler();
+    });
+    await findBlock(`Answer ${String(TURNS)}`);
+    const view = screen.getByRole("region", { name: "Transcript" });
+    scrollOnWrite(view);
+    view.scrollTop = 0;
+    // The reader is at the top, where the first of the latest turns shows
+    // under the lead.
+    await waitFor(() => {
+      expect(screen.queryByText(`Answer ${String(TURNS)}`)).toBeNull();
+    });
+    const [firstQuestion] = within(view).getAllByText(/^Question \d+$/);
+    const firstLatest = firstQuestion!.closest(".tx-item")!;
+    const question = firstQuestion!.textContent;
+    await waitFor(() => {
+      expect(olderCall).toBeDefined();
+    });
+
+    olderRows.answer(answerTranscriptRead(LONG_THREAD)(olderCall!));
+    await waitFor(() => {
+      expect(context.queryClient.getQueryData(queryKeys.transcript(SESSION_ID))).toHaveLength(
+        LONG_THREAD.transcript.length,
+      );
+    });
+
+    // The earliest turns went in above it, out of view, and the block the
+    // reader was on is still drawn, the same element.
+    expect(firstLatest.isConnected).toBe(true);
+    expect(screen.queryByText("Question 1")).toBeNull();
+    expect((await screen.findByText(question)).closest(".tx-item")).toBe(firstLatest);
   });
 });
 

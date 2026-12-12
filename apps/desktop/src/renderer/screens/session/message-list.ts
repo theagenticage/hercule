@@ -52,7 +52,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { useVirtualizer, type ReactVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, type ReactVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useShowsClassicScrollbar } from "./classic-scrollbar";
 
 /**
@@ -211,13 +211,6 @@ export interface MessageList {
   readonly noteScroll: () => void;
   /** Scrolls to the bottom at once, and follows new content from there. */
   readonly scrollToBottom: () => void;
-  /**
-   * Moves the view by `shift` pixels while the reader is above the bottom,
-   * so the content they look at stays in place when content is inserted
-   * above it. Does nothing while the list follows the bottom, because the
-   * observer keeps the bottom instead.
-   */
-  readonly keepReadingPlace: (shift: number) => void;
   /** The key of the block a jump has landed on, for `LANDED_MS`. `undefined` when no block is marked. */
   readonly landed: string | undefined;
 }
@@ -239,6 +232,9 @@ export interface MessageList {
  *   shrinking changes nothing the reader can scroll to.
  * - `onBottomChange` is called when the reader reaches the bottom, or
  *   leaves it. The list opens at the bottom, unless it opens with a jump.
+ * - `canKeepInPlace` says whether the block at `index` can be the one kept
+ *   in place when blocks go in above (see the block that keeps the place).
+ *   Every block can when it is left out.
  * - `jump` and `onJumped`: see below.
  *
  * A jump takes the view to a block, near the top of the view, and not by
@@ -286,6 +282,7 @@ export const useMessageList = ({
   scrollMargin,
   composerStack,
   onBottomChange,
+  canKeepInPlace,
   jump,
   onJumped,
 }: {
@@ -295,6 +292,7 @@ export const useMessageList = ({
   readonly scrollMargin: number;
   readonly composerStack: HTMLElement | null;
   readonly onBottomChange: (atBottom: boolean) => void;
+  readonly canKeepInPlace?: ((index: number) => boolean) | undefined;
   readonly jump?: MessageJump | undefined;
   readonly onJumped?: (() => void) | undefined;
 }): MessageList => {
@@ -306,6 +304,21 @@ export const useMessageList = ({
   // Where the view was at the last scroll event, to tell a scroll up from a
   // scroll down.
   const lastScrollTopRef = useRef(0);
+  // The blocks drawn at the last commit, with where each started, and how
+  // many blocks the list had then and the key of its first.
+  const drawnRef = useRef<{
+    readonly count: number;
+    readonly firstKey: string | undefined;
+    readonly items: readonly VirtualItem[];
+  }>(undefined);
+  // Where the view was when this commit's render moved it for blocks added
+  // above, so a render React runs twice works out the same place.
+  const movedFromRef = useRef<number>(undefined);
+  // The index of the block a move kept in place below the top of the view,
+  // while it is in view. The blocks drawn above it in the view are new, at
+  // their estimated heights; when they are measured, the view moves by the
+  // difference, as it does for blocks above the view, so the block stays put.
+  const keptIndexRef = useRef<number>(undefined);
   const jumpPosition = jump?.position;
   const jumpIndex = jump?.index;
 
@@ -340,6 +353,87 @@ export const useMessageList = ({
     },
   });
 
+  // Blocks added above the view, such as a thread's earlier turns or a
+  // conversation's earlier messages, leave the blocks on screen where they
+  // were. The view's new place is worked out here, in the render that adds
+  // them, so the virtualizer draws the blocks the reader sees rather than the
+  // ones at the old place. The blocks on screen then stay mounted: a fold the
+  // reader opened stays open, and the focus stays put. The layout effect
+  // below moves the view there before the browser paints.
+  //
+  // The block kept in place is the first block drawn at the last commit,
+  // from the top of the view down, that is still in the list and that
+  // `canKeepInPlace` allows: a block keyed by what it draws, whose place
+  // among the others never changes. So a reader at the top stays with what
+  // they were reading, and a reader inside a tall last reply stays inside
+  // it. A conversation's day stamp is keyed by its day, so it goes up above
+  // the earlier messages of that day when they arrive; keeping it would move
+  // the reader to them, so the conversation does not allow it. A block that
+  // goes away, such as the "Reading earlier turns…" line, is no longer in
+  // the list. The virtualizer's own `anchorTo: "end"` keeps the block at the
+  // top of the view whatever it is, which is why it is not used.
+  /** Moves the view for a block that changes height above the block a move kept in place. */
+  const adjustAboveKeptBlock = (item: VirtualItem): boolean => item.index < keptIndexRef.current!;
+
+  /** Ends keeping that block in place: blocks that change height move the view as they do without it. */
+  const releaseKeptBlock = (): void => {
+    if (keptIndexRef.current === undefined) return;
+    keptIndexRef.current = undefined;
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = followingRef.current
+      ? skipSizeCompensation
+      : undefined;
+  };
+
+  const drawn = drawnRef.current;
+  const offset = movedFromRef.current ?? virtualizer.scrollOffset;
+  if (
+    offset !== null &&
+    drawn !== undefined &&
+    (drawn.count !== count || drawn.firstKey !== (count === 0 ? undefined : getItemKey(0)))
+  ) {
+    // The kept block's index is out of date once the blocks change.
+    releaseKeptBlock();
+    const indexes = new Map<VirtualItem["key"], number>();
+    for (let index = 0; index < count; index += 1) indexes.set(getItemKey(index), index);
+    const kept = drawn.items.find((item) => {
+      const index = indexes.get(item.key);
+      return item.end > offset && index !== undefined && (canKeepInPlace?.(index) ?? true);
+    });
+    if (kept !== undefined) {
+      // Brings the cached starts up to date with the new blocks.
+      virtualizer.getTotalSize();
+      const start = virtualizer.measurementsCache[indexes.get(kept.key)!]!.start;
+      const to = Math.max(0, start + offset - kept.start);
+      if (to !== offset) {
+        virtualizer.scrollOffset = to;
+        movedFromRef.current = offset;
+        // Set before React attaches the new blocks, which measures them.
+        if (kept.start > offset && !followingRef.current) {
+          keptIndexRef.current = indexes.get(kept.key)!;
+          virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjustAboveKeptBlock;
+        }
+      }
+    }
+  }
+
+  // After every commit: moves the view where the render above put it, and
+  // notes the blocks drawn. There is deliberately no dependency array.
+  useLayoutEffect(() => {
+    if (movedFromRef.current !== undefined) {
+      const scroller = scrollRef.current!;
+      // The virtualizer's place, which also holds the moves it made for the
+      // blocks it measured as React attached them.
+      scroller.scrollTop = virtualizer.scrollOffset!;
+      lastScrollTopRef.current = scroller.scrollTop;
+      movedFromRef.current = undefined;
+    }
+    drawnRef.current = {
+      count,
+      firstKey: count === 0 ? undefined : getItemKey(0),
+      items: virtualizer.getVirtualItems(),
+    };
+  });
+
   // After every commit, makes the virtualizer stop observing the blocks that
   // React removed. Its own cleanup runs while the last removed block is still
   // attached, so that block stays observed. Its size then drops to zero in the
@@ -370,6 +464,7 @@ export const useMessageList = ({
   const setFollowing = (following: boolean): void => {
     if (following === followingRef.current) return;
     followingRef.current = following;
+    keptIndexRef.current = undefined;
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = following
       ? skipSizeCompensation
       : undefined;
@@ -506,6 +601,17 @@ export const useMessageList = ({
       atBottom || (followingRef.current && scroller.scrollTop >= lastScrollTopRef.current);
     lastScrollTopRef.current = scroller.scrollTop;
     setFollowing(following);
+    const keptIndex = keptIndexRef.current;
+    if (keptIndex !== undefined) {
+      const kept = virtualizer.measurementsCache[keptIndex];
+      if (
+        kept === undefined ||
+        kept.end <= scroller.scrollTop ||
+        kept.start >= scroller.scrollTop + scroller.clientHeight
+      ) {
+        releaseKeptBlock();
+      }
+    }
   };
 
   const scrollToBottom = (): void => {
@@ -514,11 +620,6 @@ export const useMessageList = ({
     // Noted at once rather than on the scroll event, so the composer
     // expands in the same frame.
     noteScroll();
-  };
-
-  const keepReadingPlace = (shift: number): void => {
-    if (followingRef.current) return;
-    scrollRef.current!.scrollTop += shift;
   };
 
   const [landed, setLanded] = useState<string>();
@@ -703,7 +804,6 @@ export const useMessageList = ({
     showsScrollbar,
     noteScroll,
     scrollToBottom,
-    keepReadingPlace,
     landed,
   };
 };

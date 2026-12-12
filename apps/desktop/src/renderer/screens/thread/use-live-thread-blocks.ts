@@ -4,8 +4,8 @@
  * current. The agent's page and the first moments of a new Thread both draw
  * from it.
  */
-import { useEffect, useState } from "react";
-import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { noop, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { notFound, useRouteContext } from "@tanstack/react-router";
 import {
   appendSendingMessages,
@@ -30,6 +30,7 @@ import {
   providerAccountsQuery,
   providersQuery,
   queuedInputsQuery,
+  readTranscriptExtent,
   runnersQuery,
   sessionQuery,
   subagentsQuery,
@@ -82,6 +83,15 @@ export interface LiveThreadBlocks {
    * when no position was asked for.
    */
   readonly positionIndex: MessageJump["index"] | undefined;
+  /**
+   * Whether the blocks lack the agent's earlier turns, because the thread
+   * opened with its latest turns only (see `transcriptQuery`): `reading`
+   * while they are read, `failed` once that read has failed, undefined when
+   * the blocks hold the whole transcript.
+   */
+  readonly earlierTurns: "reading" | "failed" | undefined;
+  /** Reads the earlier turns again, after `earlierTurns` became `failed`. */
+  readonly readEarlierTurns: () => void;
 }
 
 /**
@@ -142,6 +152,13 @@ export const useLiveThreadBlocks = (
         ? buildSessionAgentState(current)
         : buildSubagentAgentState(subagent, current),
   }).data;
+  // How much of the transcript the cache holds, followed as a store of its
+  // own: it changes together with the cached rows, but is not part of them,
+  // so a memoized read of it would keep the first answer.
+  const extent = useSyncExternalStore(
+    (onChange) => queryClient.getQueryCache().subscribe(onChange),
+    () => readTranscriptExtent(queryClient, sessionId, subagentId),
+  );
   // The blocks are built in this read's `select`, not from `rows` above.
   // Query compares the new blocks with the previous ones and returns each
   // block that is equal as the same object, so the memoized blocks skip it.
@@ -152,7 +169,7 @@ export const useLiveThreadBlocks = (
   // Request closes), the blocks after it draw once more.
   const threadBlocks = useSuspenseQuery({
     ...transcriptQuery(client, sessionId, subagentId),
-    select: (transcriptRows) => buildThreadBlocks(transcriptRows, agent),
+    select: (transcriptRows) => buildThreadBlocks(transcriptRows, agent, extent),
   }).data;
   // The messages on their way into the session, drawn from their queued
   // inputs, close the session's own transcript. A subagent takes no
@@ -192,6 +209,7 @@ export const useLiveThreadBlocks = (
             threadBlocks,
             splitQueuedInputs(session, queued ?? []).sending,
             rows,
+            extent,
           ),
         }
       : splitSubagentBrief(threadBlocks);
@@ -216,12 +234,20 @@ export const useLiveThreadBlocks = (
     describeAgent: (model) => describeAgentModel(providers, account, session.harnessId, model),
     attachOpenParagraph,
     isGone: isNotFound(transcript.error),
+    earlierTurns: extent === "whole" ? undefined : transcript.isFetching ? "reading" : "failed",
+    readEarlierTurns: () => {
+      void queryClient
+        .fetchQuery({ ...transcriptQuery(client, sessionId, subagentId), staleTime: 0 })
+        .catch(noop);
+    },
     positionIndex: readPositionIndex(
       found,
       isRowAbsent,
       threadBlocks,
       shownBlocks,
-      subagent === undefined ? 0 : 1,
+      // The lead above the blocks: the subagent's, or the line about the
+      // earlier turns (see `AgentPage`).
+      subagent === undefined && extent === "whole" ? 0 : 1,
     ),
   };
 };
