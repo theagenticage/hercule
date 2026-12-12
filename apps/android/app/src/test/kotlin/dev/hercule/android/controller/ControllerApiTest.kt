@@ -86,6 +86,19 @@ class ControllerApiTest {
     }
 
     @Test
+    fun `listLiveSessions reads every page of the sessions that have not exited, of every kind`() = runTest {
+        enqueueJson("""{"items":[${buildSessionJson("s1")}],"nextCursor":"c1"}""")
+        enqueueJson("""{"items":[${buildSessionJson("s2")}]}""")
+
+        val sessions = buildApi().listLiveSessions()
+
+        assertEquals(listOf("s1", "s2"), sessions.map { it.id })
+        val filters = "status=queued&status=starting&status=idle&status=busy&limit=500"
+        assertEquals("/api/v1/sessions?$filters", takeRequest().target)
+        assertEquals("/api/v1/sessions?$filters&cursor=c1", takeRequest().target)
+    }
+
+    @Test
     fun `listThreadAndAgentSessions sends doneSince with exactly three fractional digits`() = runTest {
         // A phone clock reads finer than a millisecond, and the controller refuses any timestamp
         // that does not have exactly three fractional digits.

@@ -22,6 +22,7 @@ import dev.hercule.android.wire.WireJson
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
@@ -82,7 +83,8 @@ data class ThreadTranscript(
  * - `session`: [sessions], when the push names a session in no conversation (or names
  *   nothing, which means everything); an assistant's current session, when the push names a
  *   session of the assistant's main conversation. A push that names a session without saying
- *   its conversation re-reads both, for every assistant.
+ *   its conversation re-reads both, for every assistant. Every push re-reads [liveSessions]
+ *   while a screen collects it.
  * - `assistant`: the assistants.
  * - `runner`: the runners.
  * - Projects have no topic, so they are read each time the connection comes up: changes made
@@ -91,8 +93,8 @@ data class ThreadTranscript(
  * Pushes that arrive while a read is running are merged into one read after it.
  *
  * A read that fails keeps what the list held, is reported in [readFailures] when it is one of
- * the four lists above, and is written to [log] with the controller's error code and message,
- * never with the body of its answer.
+ * the lists [StoreList] names, and is written to [log] with the controller's error code and
+ * message, never with the body of its answer.
  */
 class ControllerStore(
     private val api: ControllerApi,
@@ -107,6 +109,13 @@ class ControllerStore(
     private val mutableProjects = MutableStateFlow<List<Project>?>(null)
     private val mutableSenderSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
     private val mutableReadFailures = MutableStateFlow<Map<StoreList, String>>(emptyMap())
+    private val mutableLiveSessions = MutableStateFlow<List<Session>?>(null)
+
+    // Set by each `session` push, and taken by the read of [liveSessions] that follows it.
+    private val liveSessionsStale = AtomicBoolean(false)
+
+    // Keeps the reads of [liveSessions] one at a time, so an older read never lands last.
+    private val liveSessionsLock = Mutex()
 
     /**
      * The Threads and the Agent sessions, as the desktop sidebar reads them: not the archived
@@ -133,6 +142,16 @@ class ControllerStore(
 
     /** Every project. */
     val projects: StateFlow<List<Project>?> = mutableProjects.asStateFlow()
+
+    /**
+     * Every session that has not exited, of every kind and on every runner
+     * ([ControllerApi.listLiveSessions]), for the runners' capacity lines. Unlike the other
+     * lists, it is read only while collected: once per burst of `session` pushes while a screen
+     * collects it, and once when a screen starts collecting it after a push it missed. So the
+     * app makes no read for it while the Office is not on screen, and a screen that comes back
+     * draws the last read at once, then the new one.
+     */
+    val liveSessions: StateFlow<List<Session>?> = mutableLiveSessions.asStateFlow()
 
     /**
      * The lists whose latest read failed, each with the sentence that tells the user why
@@ -232,6 +251,7 @@ class ControllerStore(
             followInvalidates("runner", StoreList.Runners) { readList(StoreList.Runners) { api.listRunners() }?.let { mutableRunners.value = it } }
         }
         scope.launch { followProjects() }
+        scope.launch { followLiveSessions() }
         live.start()
     }
 
@@ -631,7 +651,10 @@ class ControllerStore(
      * - both, for every assistant, when it names nothing or a session whose conversation it
      *   does not say, because that session could be any assistant's.
      */
-    private suspend fun rereadSessions(invalidate: Invalidate) {
+    private suspend fun rereadSessions(invalidate: Invalidate): Unit = coroutineScope {
+        // Any session that changed may have taken or freed a runner's slot.
+        liveSessionsStale.set(true)
+        if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
         val conversationIds = invalidate.conversationIds.orEmpty()
         val everything = invalidate.ids.isEmpty() || invalidate.ids.any { it !in conversationIds }
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
@@ -726,6 +749,32 @@ class ControllerStore(
         listRereads[StoreList.Projects] = { pending.trySend(Unit) }
         launch { live.state.collect { if (it is LiveConnectionState.Connected) pending.send(Unit) } }
         pending.receiveAsFlow().collect { readList(StoreList.Projects) { api.listProjects() }?.let { mutableProjects.value = it } }
+    }
+
+    /**
+     * Reads [liveSessions] when a screen starts collecting it after a `session` push it missed,
+     * and when [retryFailedReads] asks. The pushes made while it is collected read it themselves
+     * ([rereadSessions]).
+     */
+    private suspend fun followLiveSessions() {
+        listRereads[StoreList.LiveSessions] = {
+            liveSessionsStale.set(true)
+            scope.launch { readLiveSessions() }
+        }
+        mutableLiveSessions.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { collected ->
+            if (collected) readLiveSessions()
+        }
+    }
+
+    /**
+     * Reads [liveSessions] if a push has made it out of date since its last read. A read that
+     * fails leaves it out of date, so the next push, collector or [retryFailedReads] reads it
+     * again.
+     */
+    private suspend fun readLiveSessions() = liveSessionsLock.withLock {
+        if (!liveSessionsStale.getAndSet(false)) return@withLock
+        val sessions = readList(StoreList.LiveSessions) { api.listLiveSessions() }
+        if (sessions != null) mutableLiveSessions.value = sessions else liveSessionsStale.set(true)
     }
 
     /**
@@ -922,12 +971,13 @@ internal fun describeCallFailure(e: Exception): String = when (e) {
     else -> "The controller's answer could not be read."
 }
 
-/** The four lists [ControllerStore] reads whole and reports in [ControllerStore.readFailures]; [words] names one in the log. */
+/** The lists [ControllerStore] reads whole and reports in [ControllerStore.readFailures]; [words] names one in the log. */
 enum class StoreList(val words: String) {
     Sessions("the sessions"),
     Assistants("the assistants"),
     Runners("the runners"),
     Projects("the projects"),
+    LiveSessions("the sessions that have not exited"),
 }
 
 /** What the user is told when the controller could not be reached at all. */

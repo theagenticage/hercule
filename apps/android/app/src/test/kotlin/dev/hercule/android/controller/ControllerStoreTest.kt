@@ -63,12 +63,17 @@ class ControllerStoreTest {
     @Volatile
     private var failingReplies: Map<String, MockResponse> = emptyMap()
 
+    // When set, the controller answers the read of the live sessions with it.
+    @Volatile
+    private var liveSessionsRefusal: MockResponse? = null
+
     @After
     fun stopController() = controller.close()
 
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val url = request.url
         failingReplies[url.encodedPath]?.let { return it }
+        if (url.queryParameter("status") != null) liveSessionsRefusal?.let { return it }
         when (url.encodedPath) {
             "/api/v1/sessions/s-gone" ->
                 return MockResponse.Builder().code(404).body("""{"error":{"code":"not_found","message":"No such session."}}""").build()
@@ -89,6 +94,9 @@ class ControllerStoreTest {
             url.encodedPath == "/api/v1/assistants" -> """{"items":[$assistantsJson]}"""
             url.encodedPath == "/api/v1/sessions" && url.queryParameter("conversationId") == "c1" ->
                 c1SessionReplies.poll()?.invoke() ?: buildSessionPage("s9")
+            // The live sessions: a workflow step's session, numbered by how many times they were read.
+            url.encodedPath == "/api/v1/sessions" && url.queryParameter("status") != null ->
+                """{"items":[${buildSessionJson("s-step-${controller.httpTargets.count { "status=" in it }}")}]}"""
             url.encodedPath == "/api/v1/sessions" -> """{"items":[$sessionsJson]}"""
             url.encodedPath == "/api/v1/sessions/s1/transcript" -> {
                 s1TranscriptReads.incrementAndGet()
@@ -281,6 +289,54 @@ class ControllerStoreTest {
         assertEquals(listOf("s1"), awaitValue { store.sessions.value }.map { it.id })
         awaitValue { store.projects.value }
         assertEquals(emptyMap(), store.readFailures.value)
+    }
+
+    @Test
+    fun `reads the live sessions only while a screen collects them, once per session push and once on its return`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        fun liveReads() = controller.httpTargets.count { "status=" in it }
+        // A push decides at once whether it reads the live sessions, before it reads the list,
+        // so once the list is read the push has made every read it is going to make.
+        fun pushSession(listReads: Int) {
+            socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+            awaitValue { controller.httpTargets.count { "kind=thread" in it }.takeIf { it == listReads } }
+        }
+        pushSession(listReads = 1)
+        assertEquals(0, liveReads())
+
+        // The Office comes on screen and reads them for the push it missed.
+        val office = backgroundScope.launch { store.liveSessions.collect {} }
+        assertEquals(listOf("s-step-1"), awaitValue { store.liveSessions.value }.map { it.id })
+        pushSession(listReads = 2)
+        awaitValue { store.liveSessions.value?.takeIf { it.single().id == "s-step-2" } }
+
+        // The Office leaves: a push reads only the list.
+        office.cancel()
+        testScheduler.runCurrent()
+        pushSession(listReads = 3)
+        assertEquals(2, liveReads())
+
+        // The Office comes back and reads them for the push it missed.
+        backgroundScope.launch { store.liveSessions.collect {} }
+        awaitValue { store.liveSessions.value?.takeIf { it.single().id == "s-step-3" } }
+        assertEquals(3, liveReads())
+    }
+
+    @Test
+    fun `a failed read of the live sessions says why, and Retry reads them again`() = runTest {
+        liveSessionsRefusal = MockResponse.Builder().code(503).body("""{"error":{"code":"internal","message":"The controller is busy."}}""").build()
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        backgroundScope.launch { store.liveSessions.collect {} }
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+
+        assertEquals("The controller is busy.", awaitValue { store.readFailures.value[StoreList.LiveSessions] })
+
+        liveSessionsRefusal = null
+        store.retryFailedReads()
+        assertEquals(1, awaitValue { store.liveSessions.value }.size)
+        assertEquals(null, store.readFailures.value[StoreList.LiveSessions])
     }
 
     @Test
