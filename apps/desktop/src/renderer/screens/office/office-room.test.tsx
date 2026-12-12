@@ -14,7 +14,7 @@ const BARE: RoomContents = {
   wing: null,
   yourDesk: false,
   assistant: null,
-  triage: null,
+  triageDesk: false,
   gitHubAccount: null,
 };
 
@@ -29,7 +29,7 @@ const FURNISHED: RoomContents = {
   },
   yourDesk: true,
   assistant: HERCULE,
-  triage: { note: "reads GitHub" },
+  triageDesk: true,
   gitHubAccount: "rogier",
 };
 
@@ -109,22 +109,20 @@ describe("OfficeRoom", () => {
     expect(readLabels(wingRoom)).not.toContain("Your desk");
     expect(wingRoom.querySelector("animate, animateMotion, animateTransform")).toBeNull();
 
-    // Triage with and without GitHub plaque/tube.
+    // Triage's desk stays empty, with and without the GitHub plaque and tube:
+    // no label names a Triage at it.
     cleanup();
-    const triageBare = renderRoom(
-      { ...BARE, triage: { note: "no Connections yet" } },
-      "triage",
-    ).room;
+    const triageBare = renderRoom({ ...BARE, triageDesk: true }, "triage").room;
     expect(triageBare.querySelector(".tube--main")).toBeNull();
-    expect(readLabels(triageBare)).toEqual(["Triageno Connections yet"]);
+    expect(readLabels(triageBare)).toEqual([]);
     cleanup();
     const triageLinked = renderRoom(
-      { ...BARE, triage: { note: "reads GitHub" }, gitHubAccount: "rogier" },
+      { ...BARE, triageDesk: true, gitHubAccount: "rogier" },
       "triage",
     ).room;
     expect(triageLinked.querySelector(".plaque-mark")).not.toBeNull();
     expect(triageLinked.querySelector(".tube--main")).not.toBeNull();
-    expect(readLabels(triageLinked)).toEqual(["GitHubrogier", "Triagereads GitHub"]);
+    expect(readLabels(triageLinked)).toEqual(["GitHubrogier"]);
   });
 
   it("settles arriving furniture/characters on arrival layers, delays during camera moves, and skips motion under Reduce motion", () => {
