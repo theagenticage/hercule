@@ -14,7 +14,7 @@
  * nothing on the socket shows when the controller has handled a close.
  */
 import { describe, expect, it } from "vitest";
-import { Deferred, Duration, Effect, Fiber, Layer, Option, Stream } from "effect";
+import { Deferred, Duration, Effect, Fiber, Layer, Option, Scheduler, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import type {
   RunnerConnectivity,
@@ -247,6 +247,51 @@ const readHarnessPaths = (id: string) =>
     return Option.getOrThrow(yield* runners.read(id)).facts?.harnesses.map(
       (harness) => harness.path,
     );
+  });
+
+/**
+ * Starts `effect` on a fiber of its own and runs that fiber until it can make
+ * no more progress by itself, without waiting on the clock. Returns the fiber,
+ * which has then either finished or is suspended on something outside it,
+ * such as a semaphore the caller holds.
+ *
+ * The fiber runs on a scheduler that counts the work it has queued: a yield
+ * once the fiber has used its operation budget, or a fork. That work is run
+ * here, synchronously, until none is left. A suspended fiber is resumed by
+ * whatever wakes it, not through the scheduler, so once nothing is queued the
+ * fiber cannot move on its own.
+ */
+const startAndRunUntilQuiet = <A, E>(
+  effect: Effect.Effect<A, E>,
+): Effect.Effect<Fiber.Fiber<A, E>> =>
+  Effect.gen(function* () {
+    const base = new Scheduler.MixedScheduler();
+    const dispatchers: Array<Scheduler.SchedulerDispatcher> = [];
+    let queued = 0;
+    const counting: Scheduler.Scheduler = {
+      executionMode: base.executionMode,
+      shouldYield: (fiber) => base.shouldYield(fiber),
+      makeDispatcher: () => {
+        const inner = base.makeDispatcher();
+        const dispatcher: Scheduler.SchedulerDispatcher = {
+          scheduleTask: (task, priority) => {
+            queued += 1;
+            inner.scheduleTask(() => {
+              queued -= 1;
+              task();
+            }, priority);
+          },
+          flush: () => inner.flush(),
+        };
+        dispatchers.push(dispatcher);
+        return dispatcher;
+      },
+    };
+    const fiber = yield* Effect.forkDetach(effect, { startImmediately: true }).pipe(
+      Effect.provideService(Scheduler.Scheduler, counting),
+    );
+    while (queued > 0) for (const dispatcher of dispatchers) dispatcher.flush();
+    return fiber;
   });
 
 const HELD = { close: () => undefined, askForFacts: Effect.void, ask: () => Effect.void };
@@ -598,12 +643,11 @@ describe("a facts report", () => {
   it("from a replaced connection cannot overwrite the facts a hello recorded, even when it is written between the hello's commit and the new connection", async () => {
     // The replaced connection's report starts while the second hello's
     // changes are published, after its commit and before the new connection
-    // is registered. It runs at once and is then given a fixed number of
-    // turns of the scheduler, not a wall-clock wait. With nothing ordering it
-    // with the hello, it finishes within them: its database work is
-    // synchronous.
+    // is registered, and runs until it can go no further by itself. With
+    // nothing ordering it with the hello, it finishes there.
     let betweenCommitAndRegistration: Effect.Effect<void> = Effect.void;
     let report: Fiber.Fiber<void, unknown> | undefined;
+    let finishedBeforeRegistration: boolean | undefined;
     const harnesses = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
@@ -613,10 +657,10 @@ describe("a facts report", () => {
 
         betweenCommitAndRegistration = Effect.gen(function* () {
           betweenCommitAndRegistration = Effect.void;
-          report = yield* Effect.forkDetach(connections.reportedFacts(runner!.id, older, WITH_PI), {
-            startImmediately: true,
-          });
-          yield* Effect.repeat(Effect.yieldNow, { times: 100 });
+          report = yield* startAndRunUntilQuiet(
+            connections.reportedFacts(runner!.id, older, WITH_PI),
+          );
+          finishedBeforeRegistration = report.pollUnsafe() !== undefined;
         });
         yield* connections.greeted(runner!.id, mintConnection(), HELD, HELLO);
         yield* Fiber.join(report!);
@@ -634,6 +678,7 @@ describe("a facts report", () => {
       ),
     );
 
+    expect(finishedBeforeRegistration, "the report waits for the hello").toBe(false);
     expect(harnesses, "the new hello's facts still stand").toEqual([]);
   });
 });
@@ -805,12 +850,11 @@ describe("a folder problems report", () => {
   it("from a replaced connection cannot overwrite the list a hello cleared, even when it is written between the hello's commit and the new connection", async () => {
     // While the second hello's changes are published, which happens after its
     // commit and before the new connection is registered, the replaced
-    // connection's report is started. It runs at once and is then given a
-    // fixed number of turns of the scheduler, not a wall-clock wait. With
-    // nothing ordering it with the hello, it finishes within them: its
-    // database work is synchronous.
+    // connection's report is started and runs until it can go no further by
+    // itself. With nothing ordering it with the hello, it finishes there.
     let betweenCommitAndRegistration: Effect.Effect<void> = Effect.void;
     let report: Fiber.Fiber<void, unknown> | undefined;
+    let finishedBeforeRegistration: boolean | undefined;
     const problems = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
@@ -820,11 +864,10 @@ describe("a folder problems report", () => {
 
         betweenCommitAndRegistration = Effect.gen(function* () {
           betweenCommitAndRegistration = Effect.void;
-          report = yield* Effect.forkDetach(
+          report = yield* startAndRunUntilQuiet(
             connections.reportedFolderProblems(runner!.id, older, [STUCK]),
-            { startImmediately: true },
           );
-          yield* Effect.repeat(Effect.yieldNow, { times: 100 });
+          finishedBeforeRegistration = report.pollUnsafe() !== undefined;
         });
         yield* connections.greeted(runner!.id, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
         yield* Fiber.join(report!);
@@ -842,6 +885,7 @@ describe("a folder problems report", () => {
       ),
     );
 
+    expect(finishedBeforeRegistration, "the report waits for the hello").toBe(false);
     expect(problems).toEqual([]);
   });
 });
