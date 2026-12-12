@@ -103,7 +103,8 @@ const OLD_REPORT = buildNotification({
  * gives the open decisions' pages by cursor. Returns the calls the app made,
  * and a way to play another app: `moveMarker` moves the stored marker
  * without this window knowing, and `holdSettings` holds the next reads of the
- * settings until the function it returns is called.
+ * settings until the function it returns is called. `holdWrite` does the same
+ * for the next writes of the settings, which then fail when `fails`.
  */
 const openApp = async ({
   path,
@@ -120,13 +121,19 @@ const openApp = async ({
 }) => {
   let settings = { controller: {}, user: { "lastChecked.notifications": LAST_CHECKED } };
   let held: Promise<void> | null = null;
+  let heldWrite: { readonly until: Promise<void>; readonly fails: boolean } | null = null;
   const handlers: Readonly<Record<string, Handler>> = {
     ...buildSidebarHandlers(SIDEBAR_FIXTURE),
     "GET /api/v1/settings": async () => {
       if (held !== null) await held;
       return { body: settings };
     },
-    "PATCH /api/v1/settings": (call) => {
+    "PATCH /api/v1/settings": async (call) => {
+      if (heldWrite !== null) {
+        const { until, fails } = heldWrite;
+        await until;
+        if (fails) return { status: 500, body: buildErrorBody("internal", "The disk is full.") };
+      }
       const user = (call.body as { user: Record<string, string> }).user;
       settings = { ...settings, user: { ...settings.user, ...user } };
       return { body: settings };
@@ -153,6 +160,17 @@ const openApp = async ({
     calls,
     moveMarker: (marker: string) => {
       settings = { ...settings, user: { ...settings.user, "lastChecked.notifications": marker } };
+    },
+    holdWrite: (fails: boolean) => {
+      let release = () => {};
+      const until = new Promise<void>((resolve) => {
+        release = () => {
+          heldWrite = null;
+          resolve();
+        };
+      });
+      heldWrite = { until, fails };
+      return release;
     },
     holdSettings: () => {
       let release = () => {};
@@ -343,4 +361,44 @@ describe("the Notifications screen", () => {
     act(() => resize(body));
     expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
   });
+
+  it.each([
+    ["is answered", false],
+    ["fails", true],
+  ])(
+    "leaves the next visit alone when a visit's write %s after the user left",
+    async (_answer, fails) => {
+      const app = await openApp({ path: "/notifications", open: [], listed: [RUN_FAILED] });
+      const writes = () => app.calls.filter((call) => call.method === "PATCH");
+      const readsOfSettings = () =>
+        app.calls.filter((call) => call.method === "GET" && call.path === "/api/v1/settings");
+      // Visit A sends its write, which waits, and the user leaves.
+      const releaseWrite = app.holdWrite(fails);
+      await screen.findByRole("region", { name: "New" });
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      await userEvent.click(screen.getByRole("link", { name: /^Inbox/ }));
+      await screen.findByRole("heading", { name: "Inbox", level: 1 });
+
+      // Visit B starts, and its fresh read waits; then A's write is answered.
+      const readsBefore = readsOfSettings().length;
+      const releaseRead = app.holdSettings();
+      await userEvent.click(screen.getByRole("link", { name: "Notifications" }));
+      await waitFor(() => expect(readsOfSettings()).toHaveLength(readsBefore + 1));
+      releaseWrite();
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      releaseRead();
+
+      // B counts from what the controller holds: A's marker when A's write
+      // was taken, so the run that was new for A is earlier for B, and the
+      // stored one when it failed. B records itself, and says nothing failed.
+      const region = fails ? "New" : "Earlier";
+      expect(
+        within(await screen.findByRole("region", { name: region })).getByText(
+          "Run of Nightly failed",
+        ),
+      ).toBeTruthy();
+      await waitFor(() => expect(writes()).toHaveLength(2));
+      expect(screen.queryByText(/This visit could not be recorded/)).toBeNull();
+    },
+  );
 });

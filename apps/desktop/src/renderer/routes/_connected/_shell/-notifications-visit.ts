@@ -32,7 +32,9 @@ export type NotificationsVisit =
  * settings, and a visit that counted from the cached marker would show what
  * the user already saw there as new. The write waits for that read, and any
  * read of the settings still running when the write is answered is
- * cancelled, so an older answer cannot put the previous marker back.
+ * cancelled, so an older answer cannot put the previous marker back. All of
+ * that only while the visit lasts: a write answered after the user left
+ * changes nothing in the window.
  *
  * When the read fails, the visit counts from the marker the window holds and
  * writes nothing, and says the visit was not recorded.
@@ -61,7 +63,13 @@ export function useNotificationsVisit(client: HerculeClient): NotificationsVisit
         const updated = await client.settings.update({
           payload: { user: { [MARKER]: new Date().toISOString() } },
         });
+        // A visit already left touches nothing: the next visit, or another
+        // account after a sign-out, has reads of its own that this answer
+        // must neither cancel nor overwrite. The next visit reads the marker
+        // fresh anyway.
+        if (!current) return;
         await queryClient.cancelQueries({ queryKey: settings.queryKey });
+        if (!current) return;
         queryClient.setQueryData(settings.queryKey, updated);
       } catch (error) {
         if (current) open(marker, toError(error));
