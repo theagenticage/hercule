@@ -12,7 +12,15 @@ import userEvent from "@testing-library/user-event";
 import { buildRunner } from "@hercule/client-core/threads/testing";
 import type { Session, Task, TaskLinkedEntity, Workspace } from "@hercule/contract";
 import { renderApp, stubApi, type Handler } from "../../../../app/testing";
-import { SESSION, SESSION_ID, buildController, buildSession, buildSubagent } from "./-fixtures";
+import {
+  ACCOUNT_STARTED,
+  SESSION,
+  SESSION_ID,
+  buildController,
+  buildRequest,
+  buildSession,
+  buildSubagent,
+} from "./-fixtures";
 
 /** How often the card itself has drawn; `ThreadCard` is wrapped below to count. */
 const cardRenders = vi.hoisted(() => ({ count: 0 }));
@@ -327,5 +335,173 @@ describe("the Thread Card", () => {
         (call) => call.path.includes(`/tasks/${TASK.id}`) || call.path.includes("review-comments"),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the Thread Card's agent rows", () => {
+  /** Another thread of the Task that asks the user for an approval. */
+  const ASKING: Session = buildSession({
+    id: "01a06d02-b100-7000-8000-00000000000a",
+    title: "Audit the retry policy",
+    taskId: TASK.id,
+    openRequests: [buildRequest("r1")],
+    lastActivityAt: "2026-09-08T10:00:00.000Z",
+  });
+  /** `ASKING` once it was answered and came to rest. */
+  const ASKING_RESTED: Session = { ...ASKING, openRequests: [] };
+  /** `SIBLING` at rest. */
+  const SIBLING_RESTED: Session = { ...SIBLING, status: "idle" };
+
+  /** Opens the app with `siblings` as the Task's other threads, which a test may change before a live nudge. */
+  const openWithSiblings = async (siblings: Session[]) => {
+    const app = await openApp(`/threads/${SESSION_ID}`, 1400, {
+      handlers: {
+        "GET /api/v1/sessions": () => ({ body: { items: [THREAD, ...siblings] } }),
+        "GET /api/v1/provider-accounts": { body: [ACCOUNT_STARTED] },
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+    await waitFor(() => {
+      expect(app.live.topics()).toContain("session");
+    });
+    return { ...app, card };
+  };
+
+  /** The names of the sibling rows, top to bottom. */
+  const readNames = (card: HTMLElement): string[] =>
+    within(card)
+      .getAllByRole("link", { name: /Write the retry runbook|Audit the retry policy/ })
+      .map((link) => (link.textContent.includes("Audit") ? "Audit" : "Write"));
+
+  /** Swaps who waits: the asking thread comes to rest, and the working one asks, then nudges the card. */
+  const swapStates = (
+    siblings: Session[],
+    live: { push: (topic: string, message: unknown) => void },
+  ) => {
+    siblings[0] = { ...SIBLING_RESTED, openRequests: [buildRequest("r2")] };
+    siblings[1] = ASKING_RESTED;
+    act(() => {
+      live.push("session", {
+        _tag: "invalidate",
+        ids: [SIBLING.id, ASKING.id],
+        kind: "updated",
+      });
+    });
+  };
+
+  it("names each thread's model in its tooltip", async () => {
+    const { card } = await openWithSiblings([SIBLING, ASKING]);
+
+    expect(
+      within(card)
+        .getByRole("link", { name: /Write the retry runbook/ })
+        .getAttribute("title"),
+    ).toContain("Runs Claude Sonnet 5.");
+  });
+
+  it("holds the rows still while the pointer is on them, and reorders when it leaves", async () => {
+    const siblings = [SIBLING, ASKING];
+    const { card, live } = await openWithSiblings(siblings);
+    // The one that waits on the user first, then the one at work.
+    expect(readNames(card)).toEqual(["Audit", "Write"]);
+    const group = within(card)
+      .getByRole("link", { name: /Audit the retry policy/ })
+      .closest("section")!;
+
+    await userEvent.hover(group);
+    swapStates(siblings, live);
+    // What a row says stays live; its place does not.
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("link", { name: /Write the retry runbook/ }).textContent,
+      ).toContain("Approval");
+    });
+    expect(readNames(card)).toEqual(["Audit", "Write"]);
+
+    await userEvent.unhover(group);
+    expect(readNames(card)).toEqual(["Write", "Audit"]);
+  });
+
+  it("holds the rows still while the keyboard is in them, and reorders when the focus leaves", async () => {
+    const user = userEvent.setup();
+    // jsdom never matches `:focus-visible`; a browser does for focus that Tab moved.
+    // The stand-in sits on HTMLElement, so Element's own `matches` answers the rest.
+    vi.spyOn(HTMLElement.prototype, "matches").mockImplementation(function (
+      this: HTMLElement,
+      selector: string,
+    ) {
+      return selector === ":focus-visible"
+        ? this === document.activeElement
+        : Element.prototype.matches.call(this, selector);
+    });
+    const siblings = [SIBLING, ASKING];
+    const { card, live } = await openWithSiblings(siblings);
+
+    // Tab from the fold above the agents to the first of them.
+    act(() => {
+      within(card)
+        .getByRole("button", { name: /^Linked/ })
+        .focus();
+    });
+    await user.tab();
+    expect(document.activeElement?.textContent).toContain("Audit the retry policy");
+    swapStates(siblings, live);
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("link", { name: /Write the retry runbook/ }).textContent,
+      ).toContain("Approval");
+    });
+    expect(readNames(card)).toEqual(["Audit", "Write"]);
+
+    act(() => {
+      screen.getByRole("textbox").focus();
+    });
+    expect(readNames(card)).toEqual(["Write", "Audit"]);
+  });
+
+  it("unfolds a thread's subagents from its chevron, keeps them inert once folded, and gives the focus back", async () => {
+    const user = userEvent.setup();
+    await openApp(`/threads/${SESSION_ID}`, 1400, {
+      handlers: {
+        [`GET /api/v1/sessions/${SIBLING.id}/subagents`]: {
+          body: { items: [buildSubagent({ id: "toolu_docs", description: "Read the runbook" })] },
+        },
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+    const chevron = within(card).getByRole("button", {
+      name: "Subagents of Write the retry runbook",
+    });
+
+    await user.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    const row = await within(card).findByRole("link", { name: /Read the runbook/ });
+    expect(row.closest("[inert]")).toBeNull();
+
+    act(() => {
+      row.focus();
+    });
+    await user.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("false");
+    expect(row.closest("[inert]")).not.toBeNull();
+    expect(document.activeElement).toBe(chevron);
+  });
+
+  it("says so in the fold when a thread's subagents cannot be read", async () => {
+    await openApp(`/threads/${SESSION_ID}`, 1400, {
+      handlers: {
+        [`GET /api/v1/sessions/${SIBLING.id}/subagents`]: {
+          status: 500,
+          body: { _tag: "InternalError", message: "boom" },
+        },
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Subagents of Write the retry runbook" }),
+    );
+
+    expect(await within(card).findByText("Could not read the subagents")).toBeDefined();
   });
 });
