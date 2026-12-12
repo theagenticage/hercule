@@ -1,6 +1,7 @@
 /**
- * Subscribes one agent's page to that agent's live topics and returns the ref
- * for the live tail element, and when the stream became unreadable, if it did.
+ * Subscribes one agent's page to that agent's live topics and returns the
+ * function that attaches the element the live turn's paragraph being written
+ * is painted into, and when the stream became unreadable, if it did.
  * The agent is the session's own agent when
  * `subagentId` is undefined, else that subagent. A page follows exactly one
  * agent, so a subagent's page holds the subagent's topics in place of the
@@ -10,12 +11,17 @@
  *   `session:<id>:subagent:<subagentId>:stream`) appends rows to the agent's
  *   transcript cache.
  * - The agent's tap streams token deltas into a `TailBuffer`, which keeps
- *   the text of each assistant message that no row holds yet. The open item's
- *   tail is written, unchanged, into one DOM element. The finished prose above
- *   it is made of block elements, so the tail already starts on its own line
- *   and needs no line break.
+ *   the text of each assistant message that no row holds yet.
  *
- * Tap deltas never go into React state. The tail element is written directly,
+ * The live turn draws its finished paragraphs as markdown, then one element
+ * the hook writes. The hook joins the turn's stored text and the open item's
+ * tail into one string and splits it at its last paragraph (`splitTurnProse`):
+ * a word the 4 KB cut split in two is whole again, and only the paragraph
+ * being written shows as plain text. When another paragraph finishes, the
+ * hook hands the finished paragraphs to the turn, which draws them and
+ * attaches again, so the turn renders once per paragraph, not per token.
+ *
+ * Tap deltas never go into React state. The element is written directly,
  * once per animation frame however many deltas arrived, because a `setState`
  * per token would re-render the whole column for every token.
  *
@@ -51,14 +57,15 @@
  * up, and the open item would keep painting text that no row will ever match.
  */
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   buildStreamCursor,
@@ -67,9 +74,36 @@ import {
   decideTapDelivery,
   findOpenItem,
   queryKeys,
+  splitTurnProse,
   type Live,
 } from "@hercule/client-core";
 import { buildAgentStreamTopic, buildAgentTapTopic, type TranscriptRow } from "@hercule/contract";
+
+/** The prose of the live turn, as it attaches the element its paragraph being written is painted into. */
+export interface LiveProse {
+  /** The turn's text that its rows hold (`ThreadTurn.assistantText`). */
+  readonly storedText: string;
+  /** Whether `storedText` ends in the message being written (`ThreadTurn.hasOpenMessage`). */
+  readonly endsOpen: boolean;
+  /** The finished paragraphs the turn draws as markdown before the element: a `settled` part of `splitTurnProse`. */
+  readonly settledText: string;
+  /**
+   * Called with the turn's finished paragraphs when they change: when one more
+   * has finished, when the message completes, or when the tail was dropped and
+   * fewer are known. The turn then draws them, and attaches again with them.
+   */
+  readonly onSettle: (settledText: string) => void;
+}
+
+/**
+ * Attaches `element` as the element the live turn's paragraph being written
+ * is painted into, and returns the function that detaches it. Call it from a
+ * ref callback, which React calls with `null` only when it returned nothing.
+ */
+export type AttachLiveProse = (
+  element: HTMLElement | null,
+  prose: LiveProse,
+) => (() => void) | undefined;
 
 export const useAgentLive = (
   live: Live,
@@ -77,14 +111,21 @@ export const useAgentLive = (
   sessionId: string,
   subagentId: string | undefined,
   rows: readonly TranscriptRow[],
-  /** Called after a paint changes the tail's text: the one way the column grows without a React render. */
+  /**
+   * Called after a paint changes the paragraph being written, or after the
+   * turn draws paragraphs that just finished: the two ways the column grows
+   * without a new row.
+   */
   onTapFlush: () => void,
 ): {
-  readonly tailRef: RefObject<HTMLSpanElement | null>;
+  readonly attachLiveProse: AttachLiveProse;
   /** When the stream became unreadable, as an ISO time, or undefined while it is readable. */
   readonly streamUnreadableAt: string | undefined;
 } => {
-  const tailRef = useRef<HTMLSpanElement | null>(null);
+  /** The live turn's prose attached last, and the element its paragraph being written is written into. */
+  const targetRef = useRef<{ readonly element: HTMLElement; readonly prose: LiveProse } | null>(
+    null,
+  );
   const [streamUnreadableAt, setStreamUnreadableAt] = useState<string | undefined>(undefined);
   const isStreamUnreadable = streamUnreadableAt !== undefined;
   // One buffer for the life of the page. When the agent changes, the tap is
@@ -93,22 +134,50 @@ export const useAgentLive = (
 
   const openItemId = useMemo(() => findOpenItem(rows), [rows]);
   /**
+   * The open item of the rows last rendered, set in the commit that renders
+   * them. `paint` reads it here, so that it stays one function for the life of
+   * the page and the tap is not subscribed again when the open item changes.
+   */
+  const openItemIdRef = useRef(openItemId);
+  /**
    * True from the moment stream rows are put in the cache until the render
-   * that shows them. The tail is not painted in that time: the rows' text has
-   * already been removed from it, and painting it before the rows show would
-   * make that text vanish for a frame. The cache tells React in a zero-delay
-   * timer, so a frame can run in between.
+   * that shows them. Nothing is painted in that time: the rows' text has
+   * already been removed from the tail, and the turn still holds the stored
+   * text from before the rows, so that text would vanish for a frame. The
+   * cache tells React in a zero-delay timer, so a frame can run in between.
    */
   const rowsLandingRef = useRef(false);
+  /**
+   * True from the moment the hook hands the turn new finished paragraphs
+   * until the paint after the turn draws them. That render grows the column
+   * without a new row, and the paragraph being written can be the same before
+   * and after it, empty when a delta finished a whole paragraph, so the paint
+   * after it follows whether or not it changed that paragraph.
+   */
+  const settlingRef = useRef(false);
 
-  /** Writes the open item's tail into the tail element, when its text changed. */
-  const paintTail = useEffectEvent(() => {
-    const element = tailRef.current;
-    const text = tail.read(openItemId);
-    if (element === null || element.textContent === text) return;
-    element.textContent = text;
-    onTapFlush();
-  });
+  /**
+   * Paints the live turn's paragraph being written. When the finished
+   * paragraphs have changed, it hands them to the turn instead, and paints
+   * nothing: the turn draws them and attaches again, which paints the rest in
+   * the same commit, so no frame shows a paragraph twice or not at all.
+   */
+  const paint = useCallback(() => {
+    const target = targetRef.current;
+    if (target === null || rowsLandingRef.current) return;
+    const { storedText, endsOpen, settledText, onSettle } = target.prose;
+    const tailText = tail.read(openItemIdRef.current);
+    const text = splitTurnProse(storedText, endsOpen, tailText, settledText);
+    if (text.settled !== settledText) {
+      settlingRef.current = true;
+      onSettle(text.settled);
+      return;
+    }
+    const opened = target.element.textContent !== text.open;
+    if (opened) target.element.textContent = text.open;
+    if (opened || settlingRef.current) onTapFlush();
+    settlingRef.current = false;
+  }, [tail, onTapFlush]);
 
   /** Skips the items open in the cached transcript, whose earlier taps may be lost. */
   const skipOpenItems = useEffectEvent(() => {
@@ -117,16 +186,21 @@ export const useAgentLive = (
         queryKeys.transcript(sessionId, subagentId),
       ) ?? [],
     );
-    if (!rowsLandingRef.current) paintTail();
+    paint();
   });
 
   // New rows may have taken text from the front of the tail, or changed which
-  // item is open. Painting before the browser paints keeps the tail in step
-  // with the prose rendered from the same rows, so no text shows twice.
+  // item is open. Painting before the browser paints keeps the paragraph being
+  // written in step with the prose rendered from the same rows, so no text
+  // shows twice. When the rows changed the turn's text, the turn attached
+  // again earlier in this commit, because a child's ref is attached before its
+  // parent's effects run; that attach painted nothing, as the rows were still
+  // landing then.
   useLayoutEffect(() => {
+    openItemIdRef.current = openItemId;
     rowsLandingRef.current = false;
-    paintTail();
-  }, [rows]);
+    paint();
+  }, [openItemId, rows, paint]);
 
   useEffect(() => {
     const key = queryKeys.transcript(sessionId, subagentId);
@@ -194,7 +268,11 @@ export const useAgentLive = (
         if (frame === null) {
           frame = requestAnimationFrame(() => {
             frame = null;
-            if (!rowsLandingRef.current) paintTail();
+            // A paragraph that finished is drawn in this frame too: the turn
+            // renders before `flushSync` returns, not in a later task. Rows
+            // that landed before that task would block the paint that follows
+            // the render, and the paragraph being written would show twice.
+            flushSync(paint);
           });
         }
       }
@@ -203,7 +281,23 @@ export const useAgentLive = (
       unsubscribe();
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [live, sessionId, subagentId, tail, isStreamUnreadable]);
+  }, [live, sessionId, subagentId, tail, isStreamUnreadable, paint]);
 
-  return { tailRef, streamUnreadableAt };
+  // React calls the cleanup that the attach function returns when the element
+  // goes, or before the ref callback changes, rather than calling the ref with
+  // null.
+  const attachLiveProse = useCallback<AttachLiveProse>(
+    (element, prose) => {
+      if (element === null) return undefined;
+      const target = { element, prose };
+      targetRef.current = target;
+      paint();
+      return () => {
+        if (targetRef.current === target) targetRef.current = null;
+      };
+    },
+    [paint],
+  );
+
+  return { attachLiveProse, streamUnreadableAt };
 };
