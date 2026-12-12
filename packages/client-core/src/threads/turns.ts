@@ -49,6 +49,7 @@ import {
   readWaitDetail,
   summarizeTodoList,
 } from "./item-detail";
+import { endWaits, measureWorkTime, trackWaits, type BuildingWait, type Wait } from "./waits";
 
 type HarnessEvent = TranscriptRow["event"];
 type ItemStarted = Extract<HarnessEvent, { _tag: "item.started" }>;
@@ -256,7 +257,17 @@ export interface ThreadTurn {
    */
   readonly hasOpenMessage: boolean;
   readonly startedAt: string;
+  /**
+   * How long the agent worked from the turn's start to its `turn.completed`,
+   * in milliseconds, leaving out the time it sat parked on a Request
+   * (`waits`). `null` while no `turn.completed` has arrived.
+   */
   readonly duration: number | null;
+  /**
+   * The spans the turn sat parked on a Request, which `duration` and a live
+   * count leave out (`measureWorkTime`). A turn's end closes any still open.
+   */
+  readonly waits: readonly Wait[];
   /**
    * How the turn ended: `completed`, `failed`, or `interrupted` when it was
    * stopped. `null` while no `turn.completed` has arrived, like `duration`.
@@ -633,6 +644,7 @@ interface Building {
   lastAssistantItemId: string | null;
   /** Whether `lastAssistantItemId` is still being written: no `item.completed` has arrived for it. */
   hasOpenMessage: boolean;
+  waits: BuildingWait[];
 }
 
 /**
@@ -733,6 +745,7 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
       runtimeNotes: [],
       lastAssistantItemId: null,
       hasOpenMessage: false,
+      waits: [],
     };
     turns.set(turnId, made);
     return made;
@@ -743,6 +756,7 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
   // The turns that started since the session's harness last started.
   let startedTurnIds = new Set<string>();
   const firstMessageItemId = findFirstMessageItemId(rows, agent);
+  const waits = trackWaits();
 
   for (const row of rows) {
     const event: HarnessEvent = row.event;
@@ -757,6 +771,7 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
         const turn = findOrStartTurn(event.turnId, event.at);
         turn.completedAt = event.at;
         turn.endState = event.state;
+        endWaits(turn.waits, event.at);
         // The controller's rule (spec 06 §6.2): the late end of an earlier
         // turn is only recorded, and the open turn stays open. A completion of
         // a turn that never started ends the open turn, so a lost start row
@@ -829,6 +844,17 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
         ).item;
         break;
       }
+      case "request.opened": {
+        // The row names no turn, so it belongs to the turn it sits in.
+        if (openTurnId === null) break;
+        const wait = waits.open(event);
+        if (wait !== undefined) findOrStartTurn(openTurnId, event.at).waits.push(wait);
+        break;
+      }
+      case "request.resolved": {
+        waits.resolve(event);
+        break;
+      }
       case "content.delta": {
         if (event.streamKind === "reasoning_text") {
           // A reasoning delta for an item that never started has no row to
@@ -876,7 +902,10 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
     hasOpenMessage: turn.hasOpenMessage,
     startedAt: turn.startedAt,
     duration:
-      turn.completedAt === null ? null : Date.parse(turn.completedAt) - Date.parse(turn.startedAt),
+      turn.completedAt === null
+        ? null
+        : measureWorkTime(turn.startedAt, Date.parse(turn.completedAt), turn.waits),
+    waits: turn.waits,
     endState: turn.endState,
     runtimeNotes: turn.runtimeNotes,
   }));

@@ -35,6 +35,7 @@ const TURN: ThreadTurn = {
   hasOpenMessage: false,
   startedAt: "2026-10-05T09:00:00.000Z",
   duration: null,
+  waits: [],
   endState: null,
   runtimeNotes: [],
 };

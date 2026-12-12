@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import { appendPromptContext, type SessionRequest, type TranscriptRow } from "@hercule/contract";
 import type { AgentState } from "./agent-state";
 import { buildTurns } from "./turns";
-import { showsTurnDivider } from "./turn-divider";
+import { describeTurnDivider, describeTurnEnding, showsTurnDivider } from "./turn-divider";
 
 const SESSION_ID = "session-1";
 
@@ -1500,5 +1500,166 @@ describe("buildTurns", () => {
     ).turns;
     expect(emptyOnly!.items).toEqual([]);
     expect(showsTurnDivider(emptyOnly!, false)).toBe(false);
+  });
+});
+
+/**
+ * The time a turn sat parked on a Request is left out of its duration and
+ * its live count (#319). Times are seconds after 10:00.
+ */
+describe("buildTurns waits", () => {
+  const START = Date.parse("2026-09-08T10:00:00.000Z");
+  const at = (seconds: number): string => new Date(START + seconds * 1000).toISOString();
+  const envelope = (seconds: number) => ({
+    eventId: nextId(),
+    sessionId: SESSION_ID,
+    at: at(seconds),
+  });
+  const started = (turnId: string, seconds: number) =>
+    buildRow({ _tag: "turn.started", ...envelope(seconds), turnId });
+  const completed = (
+    turnId: string,
+    seconds: number,
+    state: "completed" | "failed" | "interrupted" = "completed",
+  ) => buildRow({ _tag: "turn.completed", ...envelope(seconds), turnId, state });
+  const command = (turnId: string, itemId: string, seconds: number) =>
+    buildRow({
+      _tag: "item.started",
+      ...envelope(seconds),
+      turnId,
+      itemId,
+      kind: "command_execution",
+      detail: { name: "Bash", input: { command: "rm -rf build" } },
+    });
+  const opened = (seconds: number, requestId: string, itemId: string) =>
+    buildRow({
+      _tag: "request.opened",
+      ...envelope(seconds),
+      request: {
+        requestId,
+        itemId,
+        kind: "command_approval",
+        decisions: ["allow", "deny"],
+        detail: { command: "rm -rf build" },
+      },
+    });
+  const resolved = (seconds: number, requestId: string) =>
+    buildRow({ _tag: "request.resolved", ...envelope(seconds), requestId, decision: "allow" });
+  const readDivider = (rows: TranscriptRow[], agent: AgentState, nowSeconds: number) => {
+    const turn = buildTurns(rows, agent).turns.at(-1)!;
+    return describeTurnDivider(turn, turn.duration === null, START + nowSeconds * 1000);
+  };
+
+  // The agent works 4s, asks for an approval, the user answers 90s later, and the agent works 6s more.
+  const parked = () => [started("t1", 0), command("t1", "c1", 2), opened(4, "r-c1", "c1")];
+
+  it("counts a turn that waited 90s on a Request and worked 10s as 10s, live and after", () => {
+    const asking = buildAgentAskingAbout("c1");
+    const rows = parked();
+    expect(readDivider(rows, asking, 5)).toBe("Working for 4s");
+    expect(readDivider(rows, asking, 64)).toBe("Working for 4s");
+    rows.push(resolved(94, "r-c1"));
+    expect(readDivider(rows, AGENT_ASKING_NOTHING, 96)).toBe("Working for 6s");
+    rows.push(completed("t1", 100));
+    expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.duration).toBe(10_000);
+    expect(readDivider(rows, AGENT_ASKING_NOTHING, 500)).toBe("Worked for 10s");
+  });
+
+  it("stands still while the transcript holds the Request open, whatever the agent's record says", () => {
+    // The record already dropped the Request; its resolve row has not arrived yet.
+    expect(readDivider(parked(), AGENT_ASKING_NOTHING, 64)).toBe("Working for 4s");
+    // The record still lists the Request; its resolve row has arrived.
+    const rows = [...parked(), resolved(94, "r-c1")];
+    expect(readDivider(rows, buildAgentAskingAbout("c1"), 96)).toBe("Working for 6s");
+  });
+
+  it("ends a wait with no resolve at the turn's end, when the turn is stopped or fails while parked", () => {
+    expect(
+      readDivider([...parked(), completed("t1", 50, "interrupted")], AGENT_ASKING_NOTHING, 500),
+    ).toBe("Stopped after 4s");
+    expect(
+      readDivider([...parked(), completed("t1", 50, "failed")], AGENT_ASKING_NOTHING, 500),
+    ).toBe("Failed after 4s");
+  });
+
+  it("ends a wait at its turn's late end, after the next turn started, or at a resolve before it", () => {
+    const cutShort = (...late: TranscriptRow[]) =>
+      buildTurns([...parked(), started("t2", 100), ...late], AGENT_ASKING_NOTHING).turns[0]!;
+    expect(describeTurnEnding(cutShort(completed("t1", 95, "interrupted")))).toBe(
+      "Stopped after 4s",
+    );
+    expect(
+      describeTurnEnding(cutShort(resolved(50, "r-c1"), completed("t1", 95, "interrupted"))),
+    ).toBe("Stopped after 49s");
+    expect(
+      describeTurnEnding(cutShort(completed("t1", 95, "interrupted"), resolved(96, "r-c1"))),
+    ).toBe("Stopped after 4s");
+  });
+
+  it("counts overlapping Requests once and leaves out a later one too", () => {
+    const rows = [
+      started("t1", 0),
+      command("t1", "c1", 1),
+      command("t1", "c2", 1),
+      opened(2, "r-c1", "c1"),
+      opened(10, "r-c2", "c2"),
+      resolved(30, "r-c1"),
+      // The agent's other command moves on while the second Request is still open.
+      buildRow({
+        _tag: "item.completed",
+        ...envelope(35),
+        turnId: "t1",
+        itemId: "c1",
+        kind: "command_execution",
+        status: "completed",
+      }),
+      resolved(40, "r-c2"),
+      opened(45, "r-c3", "c2"),
+      resolved(55, "r-c3"),
+      completed("t1", 60),
+    ];
+    // 60s less 2-40 (38s) and 45-55 (10s).
+    expect(readDivider(rows, AGENT_ASKING_NOTHING, 500)).toBe("Worked for 12s");
+  });
+
+  it("keeps each turn's waits to itself", () => {
+    const rows = [
+      ...parked(),
+      resolved(94, "r-c1"),
+      completed("t1", 100),
+      started("t2", 200),
+      command("t2", "c9", 201),
+      completed("t2", 210, "interrupted"),
+    ];
+    const [first, second] = buildTurns(rows, AGENT_ASKING_NOTHING).turns;
+    expect([first!.duration, second!.duration]).toEqual([10_000, 10_000]);
+  });
+
+  it("does not leave out the time an async question is open, because its agent keeps working", () => {
+    const rows = [
+      started("t1", 0),
+      buildRow({
+        _tag: "request.opened",
+        ...envelope(2),
+        request: {
+          requestId: "q1",
+          itemId: "a1",
+          kind: "question",
+          async: true,
+          detail: {
+            questions: [
+              {
+                question: "Which storage should drafts use?",
+                header: "Question",
+                options: [{ label: "localStorage" }],
+                multiSelect: false,
+              },
+            ],
+          },
+        },
+      }),
+      completed("t1", 30),
+    ];
+    expect(readDivider(rows, AGENT_ASKING_NOTHING, 500)).toBe("Worked for 30s");
   });
 });

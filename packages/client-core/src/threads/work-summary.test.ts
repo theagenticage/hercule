@@ -148,6 +148,7 @@ describe("work-summary", () => {
       reasoningOnly: false,
       startedAt: STARTED_AT,
       endedAt,
+      waits: [],
     });
     const buildThinkingBlock = (endedAt: string | null): WorkBlock => ({
       ...buildBlock(endedAt),
@@ -173,6 +174,15 @@ describe("work-summary", () => {
     expect(describeWorkStretch(buildThinkingBlock(null), Date.parse(STARTED_AT) + 14_000)).toBe(
       "Working for 14s",
     );
+    // Parked on a Request from 4s to 94s: the stretch's time leaves the wait out.
+    const start = Date.parse(STARTED_AT);
+    const parked = { from: start + 4_000, to: start + 94_000 };
+    expect(
+      describeWorkStretch(
+        { ...buildBlock("2026-09-30T09:01:40.000Z"), waits: [parked] },
+        start + 200_000,
+      ),
+    ).toBe("Worked for 10s");
 
     expect(describePending(STARTED_AT, Date.parse(STARTED_AT) + 12_000)).toBe("Working for 12s");
     expect(describePending(null, Date.parse(STARTED_AT))).toBe("Starting…");

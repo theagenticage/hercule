@@ -29,6 +29,7 @@ import {
   describeTurnEnding,
   describeWaitingNote,
   describeWorkStretch,
+  findWorkClockStart,
   MAX_UNBROKEN_CODE_WORD,
   splitCodeSpans,
   summarizeWork,
@@ -197,8 +198,11 @@ export const WorkDivider = memo(function WorkDivider({
   readonly timezone: string;
   readonly today: number;
 }): JSX.Element {
-  const label = useDurationText(block.startedAt, block.endedAt === null && onScreen, (now) =>
-    describeWorkStretch(block, now),
+  // The clock starts later by the time the turn sat parked, so it wakes when the shown seconds change.
+  const label = useDurationText(
+    findWorkClockStart(block.startedAt, block.waits),
+    block.endedAt === null && onScreen,
+    (now) => describeWorkStretch(block, now),
   );
   const summary = summarizeWork(block.items);
   const expanded = openKeys.has(block.key);

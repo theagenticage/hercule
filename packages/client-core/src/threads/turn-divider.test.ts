@@ -39,6 +39,7 @@ const buildTurn = (over: Partial<ThreadTurn> = {}): ThreadTurn => ({
   hasOpenMessage: false,
   startedAt: STARTED_AT,
   duration: 5_000,
+  waits: [],
   endState: "completed",
   runtimeNotes: [],
   ...over,
@@ -66,6 +67,20 @@ describe("turn-divider", () => {
       "Working for 12s",
     );
     expect(describeTurnDivider(openTurn, false, 0)).toBe("Cut short");
+    // Parked from 4s to 94s, then working again: the count leaves the wait out.
+    const start = Date.parse(STARTED_AT);
+    const resumed = buildTurn({
+      ...openTurn,
+      waits: [{ from: start + 4_000, to: start + 94_000 }],
+    });
+    expect(describeTurnDivider(resumed, true, start + 96_000)).toBe("Working for 6s");
+    // Parked again at 98s: the count stands at 8s, even from a time read before it parked.
+    const parkedAgain = buildTurn({
+      ...resumed,
+      waits: [...resumed.waits, { from: start + 98_000, to: null }],
+    });
+    expect(describeTurnDivider(parkedAgain, true, start + 97_600)).toBe("Working for 8s");
+    expect(describeTurnDivider(parkedAgain, true, start + 400_000)).toBe("Working for 8s");
 
     const dividerEndings = [
       ["completed", "Worked for 5s"],
