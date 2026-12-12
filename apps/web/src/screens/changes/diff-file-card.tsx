@@ -123,6 +123,17 @@ export interface ViewedControl {
  */
 const COMMENTING_ROOM = { "--diff-utility-room": "6px" } as CSSProperties;
 
+/**
+ * A file's unfolded body. The box's sides and foot are drawn over the code: a
+ * line's band and the row for unchanged lines reach the diff's edges, and
+ * would cover an edge drawn under them.
+ */
+const BODY =
+  "relative overflow-hidden rounded-b-card pb-1 after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border after:border-t-0 after:border-line-soft after:content-['']";
+
+/** What a file's "Reading the diff…" note adds to its rows' room: the note's padding and the body's foot. */
+const UNDRAWN_NOTE_ROOM = 24;
+
 /** A line of words in a file's body: a note in place of the diff. */
 const NOTE = "m-0 px-3.5 pt-3 pb-2 text-meta text-muted";
 
@@ -145,6 +156,13 @@ const NOTE = "m-0 px-3.5 pt-3 pb-2 text-meta text-muted";
  * not. With `takeFocus`, the fold button takes the focus once drawn, and
  * `onFocusTaken` is called. `sectionRef` is the file's element, for a caller
  * that reads its diff when it comes near the screen.
+ *
+ * Unless `drawn`, an unfolded file draws only its header and an empty body
+ * as tall as its body last was in this look (or the room its diff takes,
+ * before it was drawn), so a list that draws only the files near its view
+ * keeps every file where it is. While `arriving`, the body carries
+ * `data-diff-arriving`, which fades it in once (styles.css), and
+ * `onArrivalEnd` is called when an animation in it ends.
  *
  * `comments` are the comments of the thread `sessionId` on this file. Once
  * its diff is read, each sits under the lines its excerpt matches
@@ -171,6 +189,9 @@ const NOTE = "m-0 px-3.5 pt-3 pb-2 text-meta text-muted";
  */
 export function DiffFileCard({
   sectionRef,
+  drawn = true,
+  arriving = false,
+  onArrivalEnd,
   file,
   diff,
   failure,
@@ -192,6 +213,9 @@ export function DiffFileCard({
   focusThreadId,
 }: {
   readonly sectionRef?: Ref<HTMLElement>;
+  readonly drawn?: boolean;
+  readonly arriving?: boolean;
+  readonly onArrivalEnd?: () => void;
   readonly file: ChangedFile;
   readonly diff: FileDiff | undefined;
   readonly failure: string | undefined;
@@ -214,6 +238,24 @@ export function DiffFileCard({
 }): JSX.Element {
   const foldRef = useRef<HTMLButtonElement>(null);
   const shown = diff ?? file;
+
+  // How tall the body was when last drawn, in the look it was drawn in: what it keeps undrawn.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const lookKey = `${look.layout}:${String(look.wrap)}`;
+  const [bodyHeight, setBodyHeight] = useState<{ look: string; height: number } | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    if (!open || !drawn) return;
+    const body = bodyRef.current!;
+    const observer = new ResizeObserver(() => {
+      setBodyHeight({ look: lookKey, height: body.offsetHeight });
+    });
+    observer.observe(body);
+    return () => {
+      observer.disconnect();
+    };
+  }, [open, drawn, lookKey]);
 
   useEffect(() => {
     if (!takeFocus) return;
@@ -462,10 +504,23 @@ export function DiffFileCard({
           </label>
         )}
       </header>
-      {open ? (
-        // The box's sides and foot are drawn over the code: a line's band and the row for
-        // unchanged lines reach the diff's edges, and would cover an edge drawn under them.
-        <div className="relative overflow-hidden rounded-b-card pb-1 after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border after:border-t-0 after:border-line-soft after:content-['']">
+      {open && !drawn ? (
+        <div
+          className={BODY}
+          style={{
+            height:
+              bodyHeight?.look === lookKey
+                ? bodyHeight.height
+                : estimateDiffRows(file) * 20 + UNDRAWN_NOTE_ROOM,
+          }}
+        />
+      ) : open ? (
+        <div
+          ref={bodyRef}
+          data-diff-arriving={arriving ? "" : undefined}
+          onAnimationEnd={onArrivalEnd}
+          className={BODY}
+        >
           {placed === undefined || placed.outdated.length === 0 ? null : (
             <div
               role="group"
