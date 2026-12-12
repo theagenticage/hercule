@@ -2958,6 +2958,54 @@ export const CLI = {
     },
   },
 
+  "triage.read": {
+    command: "triage read",
+    help: "Shows the user's triage, with its newest run and one line per decision. It says whether it is set up; its workflow, Agent and profile; whether its schedule is on, and the schedule; the Playbook; whether it may link things; and whether its instructions are this release's. `changed` means the workflow exists but its Agent, profile, schedule or agent step is gone; `hercule triage set-up` repairs it. Only the user reads it.",
+    examples: [{ args: [] }, { args: ["--json"] }],
+    fields: {},
+    errors: { forbidden: USER_ONLY_FORBIDDEN },
+  },
+  "triage.setUp": {
+    command: "triage set-up",
+    help: "Sets triage up: its own profile, an Agent and a workflow, each named Triage. The profile reads the Inbox and holds `entity.link`. The Agent runs on the account, harness and model new Threads use, edits no file and has no web tools. The workflow has a schedule (every two hours from 8:00 to 18:00 on weekdays, in your time zone) and one agent step. The schedule starts off; turn it on with `hercule triage update --enabled true`, or start one run now with `hercule run start --workflow <id>`. Run again, it repairs what is missing and brings the instructions to this release's text, and keeps your Playbook, schedule and switches. Only the user sets it up. Fails with validation when no account for new Threads is chosen.",
+    examples: [{ args: [] }],
+    fields: {},
+    errors: { forbidden: USER_ONLY_FORBIDDEN },
+  },
+  "triage.update": {
+    command: "triage update",
+    help: "Changes the user's triage. A field you leave out is not changed, and at least one must be set. Only the user changes it. Fails with validation when triage is not set up, or is changed (run `hercule triage set-up` first), or the schedule is not a valid cron schedule.",
+    examples: [
+      { args: ["--enabled", "true"] },
+      { args: ["--schedule", "0 9,13,17 * * 1-5"] },
+      { args: ["--linking", "false"] },
+      {
+        args: [
+          "--playbook",
+          "Link Sentry errors in the checkout service to the ticket that names them. Leave anything about payments to me.",
+        ],
+      },
+    ],
+    fields: {
+      enabled: {
+        flag: "enabled",
+        help: "`true` lets the schedule start runs, `false` stops it. A run already going is not stopped.",
+      },
+      schedule: {
+        flag: "schedule",
+        help: "When runs start, as a cron schedule of five fields read in your time zone, such as `0 8-18/2 * * 1-5`.",
+      },
+      playbook: {
+        flag: "playbook",
+        help: "Your own rules for triage, in words. It replaces the whole Playbook, and the next run reads it.",
+      },
+      linking: {
+        flag: "linking",
+        help: "`true` lets a run link things in your Inbox (the profile holds `entity.link`), `false` lets it only report what it would link.",
+      },
+    },
+    errors: { forbidden: USER_ONLY_FORBIDDEN },
+  },
   "trigger.query": {
     command: "trigger list",
     help: "Lists the triggers of every workflow, newest first. Each row shows what the trigger fires on, an event kind or a schedule, and whether a start trigger is active or paused. A start trigger also shows its spawn bound, how much of it the current window used (the runs started in it plus the matches about to start one), and the events it holds after its bound tripped. Triggers are defined in their workflow's source, so change one with `hercule workflow update`.",
@@ -6444,6 +6492,11 @@ export const NOUNS = {
     summary:
       "Workflows: automations written as YAML - what starts them, the steps they run, and where those steps run.",
     flow: "hercule workflow validate checks a source from stdin, hercule workflow create stores one, hercule workflow read prints its source, hercule workflow update replaces the source or enables the workflow, hercule run start runs it, hercule workflow delete removes it.",
+  },
+  triage: {
+    summary:
+      "Triage: a scheduled agent run that reads what arrived in your Inbox and links the things that belong together, under your Playbook.",
+    flow: "hercule triage set-up once, hercule triage update --enabled true to start the schedule, hercule triage read to see the newest run's decisions.",
   },
   trigger: {
     summary:

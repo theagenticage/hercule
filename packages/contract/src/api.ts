@@ -50,6 +50,7 @@ import { task } from "./groups/task";
 import { memory } from "./groups/memory";
 import { transcript } from "./groups/transcript";
 import { trigger } from "./groups/trigger";
+import { triage } from "./groups/triage";
 import { user } from "./groups/user";
 import { wikiPage } from "./groups/wiki-page";
 import { workflow } from "./groups/workflow";
@@ -90,6 +91,7 @@ export const api = HttpApi.make("hercule")
     subscription,
     workflow,
     trigger,
+    triage,
     workflowAction,
     eventKind,
     run,

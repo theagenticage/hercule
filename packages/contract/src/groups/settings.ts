@@ -292,6 +292,12 @@ export const SETTING_VALUES = {
      * open.
      */
     "inbox.browseFolded": atMost(Schema.Struct(InboxRailSource), MAX_INBOX_RAIL_ENTRIES),
+    /**
+     * The workflow of the user's triage, which `triage.setUp` writes. Its
+     * Agent and profile are read from the workflow. A deleted workflow reads
+     * as no triage.
+     */
+    "triage.workflowId": Id,
   },
 } as const;
 
