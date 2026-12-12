@@ -29,6 +29,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const buildWorld = (options: { readonly shown?: boolean } = {}) => {
   const queryClient = new QueryClient();
   const listReads: Array<(sessions: readonly Session[]) => void> = [];
+  const listFailures: Array<() => void> = [];
   const sidebarReads = { count: 0 };
   let hide = () => {};
   queryClient.setQueryData(LIVE_LIST_KEY, [a, b]);
@@ -36,8 +37,13 @@ const buildWorld = (options: { readonly shown?: boolean } = {}) => {
   if (options.shown !== false) {
     const list = new QueryObserver(queryClient, {
       queryKey: LIVE_LIST_KEY,
-      queryFn: () => new Promise<readonly Session[]>((resolve) => listReads.push(resolve)),
+      queryFn: () =>
+        new Promise<readonly Session[]>((resolve, reject) => {
+          listReads.push(resolve);
+          listFailures.push(() => reject(new Error()));
+        }),
       staleTime: Infinity,
+      retry: false,
     });
     hide = list.subscribe(() => {});
     stops.push(() => hide());
@@ -83,6 +89,7 @@ const buildWorld = (options: { readonly shown?: boolean } = {}) => {
     queryClient,
     client,
     listReads,
+    listFailures,
     sidebarReads,
     sessionReads,
     push,
@@ -156,7 +163,7 @@ describe("invalidateForSessionPush", () => {
     expect(world.listQuery().state.isInvalidated).toBe(true);
   });
 
-  it("joins a whole-list read already running instead of reading the session", async () => {
+  it("reads the session once a whole-list read that was running when the push came answers, instead of the list again", async () => {
     const world = buildWorld();
     world.push({ ids: [] });
     world.push({ ids: ["a"] });
@@ -164,9 +171,39 @@ describe("invalidateForSessionPush", () => {
 
     expect(world.sessionReads).toHaveLength(0);
     expect(world.listReads).toHaveLength(1);
-    // The push arrived during that read, so one more read follows it.
+    // That read may have run before the change, so the session is read after it.
     world.listReads[0]!([a, b]);
     await settle();
+    expect(world.sessionReads.map((read) => read.id)).toEqual(["a"]);
+    const busy = { ...a, status: "busy" as const };
+    world.sessionReads[0]!.answer(busy);
+    await settle();
+    expect(world.queryClient.getQueryData(LIVE_LIST_KEY)).toEqual([busy, b]);
+    expect(world.listReads).toHaveLength(1);
+  });
+
+  it("reads the whole list again when a push names another session while one waits for a whole-list read", async () => {
+    const world = buildWorld();
+    world.push({ ids: [] });
+    world.push({ ids: ["a"] });
+    world.push({ ids: ["b"] });
+    await settle();
+    world.listReads[0]!([a, b]);
+    await settle();
+
+    expect(world.listReads).toHaveLength(2);
+    expect(world.sessionReads).toHaveLength(0);
+  });
+
+  it("reads the whole list again when the whole-list read that a session read waited for fails", async () => {
+    const world = buildWorld();
+    world.push({ ids: [] });
+    world.push({ ids: ["a"] });
+    await settle();
+    world.listFailures[0]!();
+    await settle();
+
+    expect(world.sessionReads).toHaveLength(0);
     expect(world.listReads).toHaveLength(2);
   });
 

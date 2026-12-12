@@ -31,13 +31,16 @@ import { writeSessionActivity } from "./session-activity";
 /**
  * The read of one session running for a list: which session, whether a push
  * named it again while the read ran, and how many times the list's data had
- * been written when the read started.
+ * been written when the read started, or `WAITING` while it waits for a
+ * whole-list read to answer first.
  */
 interface SessionRead {
   readonly id: string;
   readonly dataUpdateCount: number;
   namedAgain: boolean;
 }
+
+const WAITING = -1;
 
 /** The one session read each list has running, at most. */
 const runningReads = new WeakMap<Query, SessionRead>();
@@ -50,20 +53,26 @@ const runningReads = new WeakMap<Query, SessionRead>();
  */
 const findRunningRead = (list: Query): SessionRead | undefined => {
   const running = runningReads.get(list);
-  if (running === undefined || running.dataUpdateCount === list.state.dataUpdateCount) {
+  if (
+    running === undefined ||
+    running.dataUpdateCount === WAITING ||
+    running.dataUpdateCount === list.state.dataUpdateCount
+  ) {
     return running;
   }
   runningReads.delete(list);
   return undefined;
 };
 
-/** Checks whether `list` is shown, current, not being read, and holds the session `id`. */
-const canUpdateInPlace = (list: Query, id: string): boolean =>
+/** Checks whether `list` is shown and holds the session `id`. */
+const showsSession = (list: Query, id: string): boolean =>
   list.isActive() &&
-  !list.state.isInvalidated &&
-  list.state.fetchStatus === "idle" &&
   Array.isArray(list.state.data) &&
   (list.state.data as readonly Session[]).some((session) => session.id === id);
+
+/** Checks whether `list` is shown, current, not being read, and holds the session `id`. */
+const canUpdateInPlace = (list: Query, id: string): boolean =>
+  showsSession(list, id) && !list.state.isInvalidated && list.state.fetchStatus === "idle";
 
 /**
  * Handles a push on the `session` topic: writes a counts-only push's last
@@ -72,6 +81,8 @@ const canUpdateInPlace = (list: Query, id: string): boolean =>
  * session at `liveListKey` is the exception when the push is a change to one
  * session that list holds and the list is shown and current: it is left out
  * of the invalidation, and that session alone is read and written into it.
+ * When the whole list is being read as the push arrives, that read may have
+ * run before the change, so the session is read once it answers.
  *
  * - One session read runs for the list at a time. A push naming the same
  *   session while it runs reads it once more after it; a push naming another
@@ -103,18 +114,44 @@ export const invalidateForSessionPush = (
   );
   const id = push.ids.length === 1 && push.kind === "updated" ? push.ids[0] : undefined;
   const running = list === undefined ? undefined : findRunningRead(list);
+  const listRead = list?.state.fetchStatus === "fetching" ? list.promise : undefined;
   const inPlace =
     list !== undefined &&
     named &&
     id !== undefined &&
     (running === undefined || running.id === id) &&
-    canUpdateInPlace(list, id);
+    (canUpdateInPlace(list, id) || (listRead !== undefined && showsSession(list, id)));
   for (const queryKey of keys) {
     invalidateWithoutCancelling(queryClient, queryKey, inPlace ? list : undefined);
   }
   if (!inPlace) return;
-  if (running === undefined) readSession(queryClient, client, list, id);
-  else running.namedAgain = true;
+  if (running !== undefined) running.namedAgain = true;
+  else if (listRead === undefined) readSession(queryClient, client, list, id);
+  else readSessionAfter(queryClient, client, list, id, listRead);
+};
+
+/**
+ * Reads the session `id` into `list` once the whole-list read `listRead`
+ * answers, as `invalidateForSessionPush` describes. When the list is not
+ * current by then, it is read whole instead.
+ */
+const readSessionAfter = (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  list: Query,
+  id: string,
+  listRead: Promise<unknown>,
+): void => {
+  const read: SessionRead = { id, dataUpdateCount: WAITING, namedAgain: false };
+  runningReads.set(list, read);
+  const start = (): void => {
+    if (runningReads.get(list) !== read) return;
+    runningReads.delete(list);
+    if (queryClient.getQueryCache().get(list.queryHash) !== list) return;
+    if (canUpdateInPlace(list, id)) readSession(queryClient, client, list, id);
+    else invalidateWithoutCancelling(queryClient, list.queryKey);
+  };
+  listRead.then(start, start);
 };
 
 /** Reads the session `id` and writes it into `list`, as `invalidateForSessionPush` describes. */
