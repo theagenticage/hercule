@@ -17,6 +17,7 @@ import { Route as ConnectedLoginRouteImport } from './routes/_connected/login'
 import { Route as ConnectedShellIndexRouteImport } from './routes/_connected/_shell/index'
 import { Route as ConnectedShellDiscussionsRouteRouteImport } from './routes/_connected/_shell/discussions/route'
 import { Route as ConnectedShellInboxRouteImport } from './routes/_connected/_shell/inbox'
+import { Route as ConnectedShellNotificationsRouteImport } from './routes/_connected/_shell/notifications'
 import { Route as ConnectedShellOfficeRouteImport } from './routes/_connected/_shell/office'
 import { Route as ConnectedShellSettingsRouteRouteImport } from './routes/_connected/_shell/settings/route'
 import { Route as ConnectedShellWikiRouteRouteImport } from './routes/_connected/_shell/wiki/route'
@@ -91,6 +92,12 @@ const ConnectedShellInboxRoute = ConnectedShellInboxRouteImport.update({
   path: '/inbox',
   getParentRoute: () => ConnectedShellRoute,
 } as any)
+const ConnectedShellNotificationsRoute =
+  ConnectedShellNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => ConnectedShellRoute,
+  } as any)
 const ConnectedShellOfficeRoute = ConnectedShellOfficeRouteImport.update({
   id: '/office',
   path: '/office',
@@ -302,6 +309,7 @@ export interface FileRoutesByFullPath {
   '/wiki': typeof ConnectedShellWikiRouteRouteWithChildren
   '/workflows': typeof ConnectedShellWorkflowsRouteRouteWithChildren
   '/inbox': typeof ConnectedShellInboxRoute
+  '/notifications': typeof ConnectedShellNotificationsRoute
   '/office': typeof ConnectedShellOfficeRoute
   '/work': typeof ConnectedShellWorkRoute
   '/settings/mcp-servers': typeof ConnectedShellSettingsMcpServersRouteRouteWithChildren
@@ -343,6 +351,7 @@ export interface FileRoutesByTo {
   '/wiki': typeof ConnectedShellWikiRouteRouteWithChildren
   '/workflows': typeof ConnectedShellWorkflowsRouteRouteWithChildren
   '/inbox': typeof ConnectedShellInboxRoute
+  '/notifications': typeof ConnectedShellNotificationsRoute
   '/office': typeof ConnectedShellOfficeRoute
   '/work': typeof ConnectedShellWorkRoute
   '/assistants/$assistantId': typeof ConnectedShellAssistantsAssistantIdRoute
@@ -384,6 +393,7 @@ export interface FileRoutesById {
   '/_connected/_shell/wiki': typeof ConnectedShellWikiRouteRouteWithChildren
   '/_connected/_shell/workflows': typeof ConnectedShellWorkflowsRouteRouteWithChildren
   '/_connected/_shell/inbox': typeof ConnectedShellInboxRoute
+  '/_connected/_shell/notifications': typeof ConnectedShellNotificationsRoute
   '/_connected/_shell/office': typeof ConnectedShellOfficeRoute
   '/_connected/_shell/work': typeof ConnectedShellWorkRoute
   '/_connected/_shell/': typeof ConnectedShellIndexRoute
@@ -429,6 +439,7 @@ export interface FileRouteTypes {
     | '/wiki'
     | '/workflows'
     | '/inbox'
+    | '/notifications'
     | '/office'
     | '/work'
     | '/settings/mcp-servers'
@@ -470,6 +481,7 @@ export interface FileRouteTypes {
     | '/wiki'
     | '/workflows'
     | '/inbox'
+    | '/notifications'
     | '/office'
     | '/work'
     | '/assistants/$assistantId'
@@ -510,6 +522,7 @@ export interface FileRouteTypes {
     | '/_connected/_shell/wiki'
     | '/_connected/_shell/workflows'
     | '/_connected/_shell/inbox'
+    | '/_connected/_shell/notifications'
     | '/_connected/_shell/office'
     | '/_connected/_shell/work'
     | '/_connected/_shell/'
@@ -606,6 +619,13 @@ declare module '@tanstack/react-router' {
       path: '/inbox'
       fullPath: '/inbox'
       preLoaderRoute: typeof ConnectedShellInboxRouteImport
+      parentRoute: typeof ConnectedShellRoute
+    }
+    '/_connected/_shell/notifications': {
+      id: '/_connected/_shell/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof ConnectedShellNotificationsRouteImport
       parentRoute: typeof ConnectedShellRoute
     }
     '/_connected/_shell/office': {
@@ -1002,6 +1022,7 @@ interface ConnectedShellRouteChildren {
   ConnectedShellWikiRouteRoute: typeof ConnectedShellWikiRouteRouteWithChildren
   ConnectedShellWorkflowsRouteRoute: typeof ConnectedShellWorkflowsRouteRouteWithChildren
   ConnectedShellInboxRoute: typeof ConnectedShellInboxRoute
+  ConnectedShellNotificationsRoute: typeof ConnectedShellNotificationsRoute
   ConnectedShellOfficeRoute: typeof ConnectedShellOfficeRoute
   ConnectedShellWorkRoute: typeof ConnectedShellWorkRoute
   ConnectedShellIndexRoute: typeof ConnectedShellIndexRoute
@@ -1022,6 +1043,7 @@ const ConnectedShellRouteChildren: ConnectedShellRouteChildren = {
   ConnectedShellWorkflowsRouteRoute:
     ConnectedShellWorkflowsRouteRouteWithChildren,
   ConnectedShellInboxRoute: ConnectedShellInboxRoute,
+  ConnectedShellNotificationsRoute: ConnectedShellNotificationsRoute,
   ConnectedShellOfficeRoute: ConnectedShellOfficeRoute,
   ConnectedShellWorkRoute: ConnectedShellWorkRoute,
   ConnectedShellIndexRoute: ConnectedShellIndexRoute,

@@ -14,7 +14,7 @@ export type SidebarFace = "threads" | "orchestration";
  *
  * - A thread, the new-thread screen and an assistant's Conversation show the
  *   threads face.
- * - Work (the Overview's view of the board), the Inbox, Workflows, a run's page,
+ * - Work (the Overview's view of the board), the Inbox, Notifications, Workflows, a run's page,
  *   Discussions, the Wiki and Fleet (the Fleet page and a machine's pages)
  *   show the orchestration face, where their rows are. A run's page belongs
  *   to the Workflows row.
@@ -28,6 +28,7 @@ export const decideScreenFace = (pathname: string): SidebarFace | null => {
   }
   return pathname === "/work" ||
     pathname === "/inbox" ||
+    pathname === "/notifications" ||
     pathname === "/workflows" ||
     pathname.startsWith("/workflows/") ||
     pathname.startsWith("/runs/") ||

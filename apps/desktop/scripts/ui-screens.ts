@@ -402,6 +402,18 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     nonTextParts: [],
   },
   {
+    name: "notifications",
+    path: "notifications.html",
+    contentSelector: ".notif-col > .notif-sec",
+    nonTextParts: [{ selector: ".notif-mark .mark", kind: "mark" }],
+  },
+  {
+    name: "notifications-empty",
+    path: "notifications.html?state=empty",
+    contentSelector: ".notif-col > .notif-empty",
+    nonTextParts: [],
+  },
+  {
     name: "fleet",
     path: "fleet.html",
     contentSelector: ".fleet-grid .fleet-card",

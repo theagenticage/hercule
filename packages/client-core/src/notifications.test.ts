@@ -2,12 +2,14 @@ import { assert, describe, it } from "vitest";
 import type { Notification, Resolution } from "@hercule/contract";
 import {
   buildBoundActionRows,
+  chooseNotificationDestination,
   chooseNotificationMark,
   describeFailedBuildCount,
   describeProducer,
   describeResolution,
   formatDescribeLine,
   formatUnseenCount,
+  isAnsweredInThread,
   isNotificationMuted,
   parseMuteKind,
   toggleMuteKey,
@@ -236,5 +238,65 @@ describe("notifications formatting and state", () => {
     assert.strictEqual(formatUnseenCount(1), "1");
     assert.strictEqual(formatUnseenCount(99), "99");
     assert.strictEqual(formatUnseenCount(100), "99+");
+  });
+});
+
+describe("where a notification leads", () => {
+  const RUN = "01a06d02-c111-7a0e-8b3d-000000000001";
+  const WORKFLOW = "01a06d02-c111-7a0e-8b3d-000000000002";
+
+  it("leads to the most specific subject with a screen", () => {
+    const runFailed: Notification = {
+      ...informational,
+      kind: "core.run-failed",
+      producer: { type: "core" },
+      subject: [
+        { kind: "workflow", id: WORKFLOW },
+        { kind: "run", id: RUN },
+        { kind: "trigger", workflowId: WORKFLOW, triggerId: "nightly" },
+      ],
+    };
+    assert.deepStrictEqual(chooseNotificationDestination(runFailed), { kind: "run", runId: RUN });
+
+    const approval: Notification = {
+      ...decision,
+      kind: "core.approval",
+      producer: { type: "core" },
+      subject: [{ kind: "request", sessionId: ID, requestId: "req-1" }],
+    };
+    assert.deepStrictEqual(chooseNotificationDestination(approval), {
+      kind: "thread",
+      sessionId: ID,
+    });
+
+    const tripped: Notification = {
+      ...decision,
+      producer: { type: "core" },
+      subject: [{ kind: "trigger", workflowId: WORKFLOW, triggerId: "push" }],
+    };
+    assert.deepStrictEqual(chooseNotificationDestination(tripped), {
+      kind: "workflow",
+      workflowId: WORKFLOW,
+    });
+  });
+
+  it("falls back to the producer, and to nowhere for a subject with no screen", () => {
+    assert.deepStrictEqual(chooseNotificationDestination(informational), {
+      kind: "run",
+      runId: ID,
+    });
+    assert.isUndefined(
+      chooseNotificationDestination({
+        ...informational,
+        producer: { type: "core" },
+        subject: [{ kind: "signalKind", id: "github/review-requested" }],
+      }),
+    );
+  });
+
+  it("sends an approval and a Permission Request to the thread, and answers the rest in place", () => {
+    assert.isTrue(isAnsweredInThread({ ...decision, kind: "core.approval" }));
+    assert.isTrue(isAnsweredInThread({ ...decision, kind: "core.permission-request" }));
+    assert.isFalse(isAnsweredInThread({ ...decision, kind: "core.breaker-tripped" }));
   });
 });

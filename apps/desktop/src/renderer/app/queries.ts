@@ -1997,6 +1997,43 @@ export const machineActivityQuery = (client: HerculeClient, runnerId: string) =>
   });
 
 /**
+ * Reads the decisions that wait on the user, newest first, a page at a time,
+ * for the top of the Notifications screen. The screen reads the next page
+ * only when the user asks for more, so a large backlog stays reachable
+ * without being read whole. A push on the `notification` topic reads the
+ * pages read so far again.
+ */
+export const openNotificationsQuery = (client: HerculeClient) =>
+  infiniteQueryOptions({
+    queryKey: queryKeys.notifications({ status: "open" }),
+    queryFn: ({ pageParam }) =>
+      client.notification.query({
+        query: pageParam === undefined ? { status: "open" } : { status: "open", cursor: pageParam },
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads every notification, newest first, a page at a time, for the
+ * Notifications screen. The screen reads the next page only when the user
+ * scrolls to the end of the last. A push on the `notification` topic reads
+ * the pages read so far again.
+ */
+export const notificationsQuery = (client: HerculeClient) =>
+  infiniteQueryOptions({
+    queryKey: queryKeys.notifications({}),
+    queryFn: ({ pageParam }) =>
+      client.notification.query({ query: pageParam === undefined ? {} : { cursor: pageParam } }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
  * Reads the Discussions, newest Post first, a page at a time, for the
  * Discussions list. The list reads the next page only when the user scrolls
  * to the end of the last. A push on the `discussion` topic, which the

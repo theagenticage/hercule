@@ -13,6 +13,7 @@ import {
   type Notification,
   type NotificationAction,
   type NotificationProducer,
+  type NotificationSubject,
   type Resolution,
   type ResolutionOrigin,
 } from "@hercule/contract";
@@ -192,3 +193,100 @@ export const formatUnseenCount = (count: number): string | undefined => {
   if (count === 0) return undefined;
   return count > MAX_SHOWN_COUNT ? `${MAX_SHOWN_COUNT}+` : String(count);
 };
+
+/**
+ * Where a notification leads: the screen of the thing it is about, where the
+ * user sees it whole or acts on it.
+ */
+export type NotificationDestination =
+  | { readonly kind: "thread"; readonly sessionId: string }
+  | { readonly kind: "run"; readonly runId: string }
+  | { readonly kind: "task"; readonly taskId: string }
+  | { readonly kind: "workflow"; readonly workflowId: string }
+  | { readonly kind: "machine"; readonly runnerId: string }
+  | { readonly kind: "mcpServer"; readonly mcpServerId: string }
+  | { readonly kind: "providerAccounts" }
+  | { readonly kind: "connections" };
+
+/**
+ * Returns the destination a subject names, or `undefined` for a subject with
+ * no screen of its own, such as an event or a signal kind.
+ */
+const findSubjectDestination = (
+  subject: NotificationSubject,
+): NotificationDestination | undefined => {
+  switch (subject.kind) {
+    case "session":
+      return { kind: "thread", sessionId: subject.id };
+    case "request":
+      return { kind: "thread", sessionId: subject.sessionId };
+    case "run":
+      return { kind: "run", runId: subject.id };
+    case "task":
+      return { kind: "task", taskId: subject.id };
+    case "workflow":
+      return { kind: "workflow", workflowId: subject.id };
+    case "trigger":
+      return { kind: "workflow", workflowId: subject.workflowId };
+    case "runner":
+      return { kind: "machine", runnerId: subject.id };
+    case "mcpServer":
+      return { kind: "mcpServer", mcpServerId: subject.id };
+    case "providerAccount":
+      return { kind: "providerAccounts" };
+    case "connection":
+      return { kind: "connections" };
+    default:
+      return undefined;
+  }
+};
+
+/**
+ * Which destination wins when a notification names several things: the most
+ * specific first, so a failed run leads to the run, not to its workflow.
+ */
+const DESTINATION_ORDER: ReadonlyArray<NotificationDestination["kind"]> = [
+  "thread",
+  "run",
+  "task",
+  "workflow",
+  "machine",
+  "mcpServer",
+  "providerAccounts",
+  "connections",
+];
+
+/**
+ * Returns where a notification leads: the most specific of its subjects that
+ * has a screen, else the run or the session that produced it, else
+ * `undefined`, for a notification about nothing an app can open.
+ */
+export const chooseNotificationDestination = (
+  notification: Notification,
+): NotificationDestination | undefined => {
+  const found = notification.subject.flatMap((subject) => findSubjectDestination(subject) ?? []);
+  const best = DESTINATION_ORDER.flatMap((kind) => found.filter((each) => each.kind === kind))[0];
+  if (best !== undefined) return best;
+  switch (notification.producer.type) {
+    case "run":
+      return { kind: "run", runId: notification.producer.runId };
+    case "session":
+      return { kind: "thread", sessionId: notification.producer.sessionId };
+    default:
+      return undefined;
+  }
+};
+
+/**
+ * The kinds whose question the thread asks too: the thread's dock answers an
+ * approval and a Permission Request, so a list of notifications leads there
+ * instead of offering a second set of answers.
+ */
+const ANSWERED_IN_THREAD_KINDS: ReadonlyArray<string> = [
+  "core.approval",
+  "core.permission-request",
+] satisfies ReadonlyArray<CoreNotificationKind>;
+
+/** Checks whether a notification's question is answered in its thread, not in the list. */
+export const isAnsweredInThread = (notification: Notification): boolean =>
+  ANSWERED_IN_THREAD_KINDS.includes(notification.kind);
