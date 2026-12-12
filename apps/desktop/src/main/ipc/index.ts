@@ -119,7 +119,7 @@ const IPC_HANDLERS: {
     AppSettings.use((settings) => settings.readTurnResultNotifications),
   // As for the Appearance, a write that fails is shown under the switch.
   "turnResultNotifications.save": (on) =>
-    AppSettings.use((settings) => settings.saveTurnResultNotifications(on)).pipe(
+    TurnResultNotifications.use((notifications) => notifications.saveEnabled(on)).pipe(
       Effect.as({ _tag: "Saved" } as const),
       Effect.catchTag("PlatformError", (error) =>
         Effect.as(
