@@ -1039,10 +1039,89 @@ class ThreadBlocksTest {
         assertEquals(emptyList(), blocks)
     }
 
+    // From "summarizes item targets across tool kinds, fallbacks, missing details, unknown kinds"
+    // in packages/client-core/src/threads/turns.test.ts: the cases whose kinds a work item reads
+    // through `summarizeDetail`, which the web's row shows. A tool call's work item reads
+    // `describeToolCallTarget` instead, so the non-string case is copied as a command.
+    @Test
+    fun `summarizes the targets of kinds read through summarizeDetail`() {
+        val cases = listOf(
+            Triple(ItemKind.CommandExecution, """{"name": "Bash", "input": {"command": "ls -la", "description": "List"}}""", "ls -la"),
+            Triple(ItemKind.WebSearch, """{"name": "WebSearch", "input": {"query": "3-D Secure challenge timeout"}}""", "3-D Secure challenge timeout"),
+            Triple(ItemKind.FileChange, """{"paths": ["src/a.ts", "src/b.ts"]}""", "src/a.ts"),
+            Triple(ItemKind.CommandExecution, """{"name": "McpTool", "input": {"command": 123}}""", """{"name":"McpTool","input":{"command":123}}"""),
+            Triple(ItemKind.FileChange, """{"input": {"file_path": "src/auth.ts"}}""", "src/auth.ts"),
+            Triple(ItemKind.FileChange, """{"input": {"description": "Search the web"}}""", "Search the web"),
+            Triple(ItemKind.FileChange, """{"name": "some_mcp_tool"}""", "some_mcp_tool"),
+            Triple(ItemKind.FileChange, """{"foo": "bar"}""", """{"foo":"bar"}"""),
+        )
+        for ((kind, detail, expected) in cases) {
+            val blocks = buildThreadBlocks(listOf(buildTurnStarted("t1", 0), buildItemStarted("t1", "i1", kind, 1, detail)), emptyList())
+            assertEquals(expected, blocks.find<WorkBlock>("work-i1").items.single().target, detail)
+        }
+    }
+
+    // From the wait and image generation cases of the same test in turns.test.ts.
+    @Test
+    fun `reads how long a wait waited, and where an image generation saved its image`() {
+        val waits = listOf(
+            """{"durationMs": 30000}""" to "30s",
+            """{"durationMs": 90000}""" to "1m 30s",
+            """{"durationMs": 500}""" to "500ms",
+            """{"durationMs": "30s"}""" to "",
+            null to "",
+        )
+        for ((detail, target) in waits) {
+            val blocks = buildThreadBlocks(listOf(buildTurnStarted("t1", 0), buildItemStarted("t1", "w1", ItemKind.Wait, 1, detail)), emptyList())
+            assertEquals(target, blocks.find<WorkBlock>("work-w1").items.single().target, detail)
+        }
+
+        fun readImage(vararg rows: TranscriptRow) = buildThreadBlocks(listOf(buildTurnStarted("t1", 0)) + rows, emptyList()).find<WorkBlock>("work-g1").items.single()
+        assertEquals("/tmp/logo.png" to true, readImage(buildItemStarted("t1", "g1", ItemKind.ImageGeneration, 1, """{"path": "/tmp/logo.png"}""")).let { it.target to it.targetIsCode })
+        assertEquals("", readImage(buildItemStarted("t1", "g1", ItemKind.ImageGeneration, 1, "{}")).target)
+        val late = readImage(
+            buildItemStarted("t1", "g1", ItemKind.ImageGeneration, 1, "{}"),
+            buildItemUpdated("t1", "g1", ItemKind.ImageGeneration, 2, """{"path": "/tmp/late.png"}"""),
+            buildItemCompleted("t1", "g1", ItemKind.ImageGeneration, 3),
+        )
+        assertEquals("/tmp/late.png" to ItemStatus.Completed, late.target to late.status)
+    }
+
+    // From the todo list cases of "summarizes item targets" in turns.test.ts: an update or a
+    // completion whose list does not decode keeps the list the item had.
+    @Test
+    fun `keeps a todo list when an update or a completion carries no list that decodes`() {
+        val todo = """{"steps": [{"text": "step 1", "status": "in_progress"}, {"text": "step 2", "status": "pending"}]}"""
+        val item = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildItemStarted("t1", "todo", ItemKind.TodoList, 1, todo) +
+                buildItemUpdated("t1", "todo", ItemKind.TodoList, 2, """{"steps": 1}""") +
+                buildItemCompleted("t1", "todo", ItemKind.TodoList, 3, detail = """{"steps": 1}"""),
+            emptyList(),
+        ).find<WorkBlock>("work-todo").items.single()
+
+        assertEquals(Triple("step 1", 2, ItemStatus.Completed), Triple(item.target, item.todoSteps.size, item.status))
+    }
+
+    // From the tool name case of "extracts file paths, tool names, targets" in blocks.test.ts,
+    // and the MCP server case of `readToolCallName` in item-detail.test.ts.
+    @Test
+    fun `reads a tool call's name with its MCP server`() {
+        val items = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildItemStarted("t1", "fetch", ItemKind.ToolCall, 1, """{"name": "WebFetch", "input": {"url": "https://example.com"}}""") +
+                buildItemStarted("t1", "issue", ItemKind.ToolCall, 2, """{"name": "create_issue", "server": "github"}""") +
+                buildItemStarted("t1", "read", ItemKind.FileRead, 3, """{"path": "/tmp/shot.png", "name": "Read"}"""),
+            emptyList(),
+        ).find<WorkBlock>("work-fetch").items
+
+        assertEquals(listOf("WebFetch", "github/create_issue", ""), items.map { it.toolName })
+    }
+
     // Phone-only: guards the app's own JSON handling of the detail, which the protocol allows to
     // be any JSON. A missing key or a key of the wrong type must not take the row down.
     @Test
-    fun `builds a work item with an empty target when the detail is missing or the kind is unknown`() {
+    fun `builds a work item from a missing detail, and summarizes an unknown kind's detail as its JSON`() {
         val rows = listOf(
             buildTurnStarted("t", 0),
             buildRow(0, HarnessEvent.ItemStarted(turnId = "t", itemId = "a", kind = ItemKind.CommandExecution, detail = null)),
@@ -1052,7 +1131,9 @@ class ThreadBlocksTest {
 
         val work = buildThreadBlocks(rows, emptyList()).single() as WorkBlock
 
-        assertEquals(listOf("", "", ""), work.items.map { it.target })
+        // A kind this build does not know falls back to the detail's JSON, as client-core's
+        // `summarizeDetail` does.
+        assertEquals(listOf("", """{"other":1}""", ""), work.items.map { it.target })
         assertEquals(listOf<ItemStatus?>(null, null, null), work.items.map { it.status })
         assertEquals(listOf("ran 1 command", "did 1 other step", "read 1 file"), summarizeWork(work.items))
     }
@@ -1204,8 +1285,8 @@ class ThreadBlocksTest {
     private fun buildItemUpdated(turnId: String, itemId: String, kind: ItemKind, seconds: Int, detail: String? = null) =
         buildRow(seconds, HarnessEvent.ItemUpdated(turnId = turnId, itemId = itemId, kind = kind, detail = detail?.let(::readDetail)))
 
-    private fun buildItemCompleted(turnId: String, itemId: String, kind: ItemKind, seconds: Int, status: ItemStatus = ItemStatus.Completed) =
-        buildRow(seconds, HarnessEvent.ItemCompleted(turnId = turnId, itemId = itemId, kind = kind, status = status))
+    private fun buildItemCompleted(turnId: String, itemId: String, kind: ItemKind, seconds: Int, status: ItemStatus = ItemStatus.Completed, detail: String? = null) =
+        buildRow(seconds, HarnessEvent.ItemCompleted(turnId = turnId, itemId = itemId, kind = kind, detail = detail?.let(::readDetail), status = status))
 
     private fun buildText(turnId: String, itemId: String, seconds: Int, delta: String) =
         buildRow(seconds, HarnessEvent.ContentDelta(turnId = turnId, itemId = itemId, streamKind = StreamKind.AssistantText, delta = delta))
