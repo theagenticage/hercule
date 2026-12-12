@@ -6,7 +6,11 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type JSX } from "re
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
-import { isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
+import {
+  isFileDiffBehind,
+  shouldReadFileDiffAgain,
+  startsFolded,
+} from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useDocumentVisible } from "../use-document-visible";
 import { useStableCallback } from "../use-stable-callback";
@@ -57,9 +61,12 @@ const isAnimationPlaying = (element: Element): boolean =>
  * comment on one file of a long list draws that file alone; its props from
  * the surface keep their identity otherwise.
  *
- * A diff read before the list that says the file changed is read again,
- * once per list (`isFileDiffBehind`). A file the list calls binary is never
- * read. A comment written on it points at the checkout's diff
+ * A diff read before the list that says the file changed, and a read that
+ * failed before the list, are read again once per list
+ * (`shouldReadFileDiffAgain`), so a read that keeps failing is tried again by
+ * the next list, such as the one Refresh reads, never by drawing the file
+ * again. While a failed read is read again, the file shows it is reading. A
+ * file the list calls binary is never read. A comment written on it points at the checkout's diff
  * (`workspaceDiff`). `threads` are the open review threads of the pull
  * request on the checkout's branch on this file, overlaid, and
  * `openThreads` their count.
@@ -144,18 +151,22 @@ export const DiffFile = memo(function DiffFile({
   const shownRevision = held === undefined || behind ? file.revision : held.revision;
   const viewed = isViewedAt(file.path, shownRevision);
   const open = foldOverride ?? !(viewed || startsFolded(file));
-  // A file the list calls binary is not read, unless a diff of it is already held.
-  const reads = open && shown && (!file.binary || held !== undefined);
+  // A file the list calls binary is not read, unless a diff of it is already held. An undrawn
+  // file stays enabled and only stops observing: drawn again, it observes again, which does not
+  // send a failed read again (`retryOnMount`), where enabling it again would.
+  const reads = open && (!file.binary || held !== undefined);
   const diff = useQuery({ ...query, enabled: reads, subscribed });
 
-  // Reads the diff again once per list that says the file changed, so a read that keeps
-  // failing is not sent again and again; the next list tries again.
-  const readAgainFor = useRef<number | null>(null);
+  // Whether this list already read the file again is taken from the query's state, not from
+  // this component, so drawing the file again reads nothing more.
+  const readsAgain =
+    reads &&
+    subscribed &&
+    !diff.isFetching &&
+    shouldReadFileDiffAgain(held, diff.isError ? diff.errorUpdatedAt : undefined, file, listReadAt);
   useEffect(() => {
-    if (!reads || !behind || readAgainFor.current === listReadAt) return;
-    readAgainFor.current = listReadAt;
-    void diff.refetch();
-  }, [reads, behind, listReadAt, diff]);
+    if (readsAgain) void diff.refetch();
+  }, [readsAgain, diff]);
 
   // The arrival plays only for a diff that arrives while the file is drawn and on screen. A
   // diff already held when the file is drawn, read ahead or read before, just shows. Reduce
@@ -187,7 +198,7 @@ export const DiffFile = memo(function DiffFile({
         }}
         file={file}
         diff={diff.data}
-        failure={diff.isError ? readErrorMessage(diff.error) : undefined}
+        failure={diff.isError && !diff.isFetching ? readErrorMessage(diff.error) : undefined}
         notCurrent={
           diff.isRefetchError
             ? `The diff shown is from an earlier read: ${readErrorMessage(diff.error)}`

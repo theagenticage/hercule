@@ -3,7 +3,9 @@
  * only the files on screen and 2 past each edge are drawn and read, the 2
  * files after those and the 1 before are read ahead, a read still queued
  * when its file leaves that window is never sent, and nothing is sent once
- * the tab closes. A comment form open in a file keeps its diff drawn.
+ * the tab closes, and a read that failed is sent again only once a newer
+ * list arrives, never as its file leaves and comes back. A comment form open
+ * in a file keeps its diff drawn.
  *
  * Lines picked in a diff keep it drawn too, and one pick at a time.
  *
@@ -208,14 +210,19 @@ const readDrawn = (): string[] =>
 
 /**
  * Opens the thread with its Changes tab showing the 40 files. Every diff read
- * waits until `answerReads` is called, when `hold` is set.
+ * waits until `answerReads` is called, when `hold` is set, and the read of a
+ * path in `failing` fails while it is there.
  */
-const openChanges = async ({ hold = false }: { readonly hold?: boolean } = {}) => {
+const openChanges = async ({
+  hold = false,
+  failing = new Set<string>(),
+}: { readonly hold?: boolean; readonly failing?: ReadonlySet<string> } = {}) => {
   let answerReads!: () => void;
   const held = new Promise<void>((resolve) => {
     answerReads = resolve;
   });
-  const find = (path: string) => FILES.find((each) => each.path === path);
+  const find = (path: string) =>
+    failing.has(path) ? undefined : FILES.find((each) => each.path === path);
   const after = async <T,>(answer: () => T): Promise<T> => {
     if (hold) await held;
     return answer();
@@ -442,4 +449,30 @@ it("keeps a picked line, and its diff in the page, however far the list scrolls,
     expect(readDrawn()).toEqual(pathsOf(span(28, 32)));
   });
   expect(library.drawn.get(pathOf(30))!.selectedLines).toEqual(LINE_1);
+});
+
+it("never sends a failed read again as its file leaves and comes back, and reads it again once after Refresh", async () => {
+  const failing = new Set([pathOf(0)]);
+  const { calls, queryClient } = await openChanges({ failing });
+  const first = () => document.querySelector<HTMLElement>(`[data-file-path="${pathOf(0)}"]`)!;
+  const readsOfFirst = () => listFileDiffReads(calls).filter((path) => path === pathOf(0)).length;
+  showFiles([0]);
+  await within(first()).findByText(/It did not change in this scope/);
+  expect(readsOfFirst()).toBe(1);
+  // Out of the drawn window and the read-ahead, then back, twice.
+  for (let round = 0; round < 2; round++) {
+    showFiles([30]);
+    await waitForReadsToSettle(queryClient);
+    showFiles([0]);
+    await waitForReadsToSettle(queryClient);
+  }
+  expect(readsOfFirst()).toBe(1);
+  expect(within(first()).getByText(/It did not change in this scope/)).toBeDefined();
+  // The file heals; the list Refresh reads is newer than the failure, which reads it once more.
+  failing.clear();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => {
+    expect(first().querySelector("[data-stub-diff]")).not.toBeNull();
+  });
+  expect(readsOfFirst()).toBe(2);
 });
