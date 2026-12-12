@@ -1,29 +1,45 @@
 /**
- * Tests `readToolResultImages(content)`, which returns the images a tool
- * returned, as references, from its step's result content.
+ * Tests `readStepImages(content, readPath)`, which returns the images a tool
+ * returned, each named, from its step's result content.
  */
 import { describe, expect, it } from "vitest";
-import { readToolResultImages } from "./tool-result-images";
+import { readStepImages } from "./tool-result-images";
 
-const STORED = {
-  type: "image",
-  attachment: {
-    id: "01a06d02-7700-7000-8000-0000000000b1",
-    mimeType: "image/png",
-    sizeBytes: 2048,
-  },
-} as const;
+/** Returns a stored image's reference, as the runner writes it in a step's result. */
+const buildStored = (id: string, mimeType = "image/png") =>
+  ({ type: "image", attachment: { id, mimeType, sizeBytes: 2048 } }) as const;
 
-const UNAVAILABLE = {
-  type: "image",
-  unavailable: "The image is larger than 10 MB, so it was not kept.",
-} as const;
+const STORED = buildStored("01a06d02-7700-7000-8000-0000000000b1");
+const SECOND = buildStored("01a06d02-7700-7000-8000-0000000000b2");
+const TOO_LARGE = "The image is larger than 10 MB, so it was not kept.";
+const UNAVAILABLE = { type: "image", unavailable: TOO_LARGE } as const;
 
-describe("readToolResultImages", () => {
+describe("readStepImages", () => {
   it("returns the stored and the unavailable images in the order the tool returned them", () => {
-    const content = [{ type: "text", text: "Took two screenshots." }, UNAVAILABLE, STORED];
+    const content = [{ type: "text", text: "Took two screenshots." }, UNAVAILABLE, STORED, SECOND];
 
-    expect(readToolResultImages(content)).toEqual([UNAVAILABLE, STORED]);
+    expect(readStepImages(content, "")).toEqual([
+      { kind: "unavailable", reason: TOO_LARGE },
+      { kind: "stored", attachmentId: STORED.attachment.id, name: "Image 1" },
+      { kind: "stored", attachmentId: SECOND.attachment.id, name: "Image 2" },
+    ]);
+  });
+
+  it("names the one stored image of a file read for the file it read", () => {
+    expect(readStepImages([STORED], "/tmp/checkout-shots/declined.png")).toEqual([
+      { kind: "stored", attachmentId: STORED.attachment.id, name: "declined.png" },
+    ]);
+    expect(readStepImages([STORED], "shot.png")).toEqual([
+      { kind: "stored", attachmentId: STORED.attachment.id, name: "shot.png" },
+    ]);
+  });
+
+  it("names the images by their place when a read returned more than one", () => {
+    expect(
+      readStepImages([STORED, SECOND], "/tmp/sheet.pdf").map((image) =>
+        image.kind === "stored" ? image.name : image.reason,
+      ),
+    ).toEqual(["Image 1", "Image 2"]);
   });
 
   it("skips an image block that is not a reference, such as one with its bytes inline", () => {
@@ -32,16 +48,18 @@ describe("readToolResultImages", () => {
         type: "image",
         source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" },
       },
-      { type: "image", attachment: { ...STORED.attachment, mimeType: "image/tiff" } },
+      buildStored(STORED.attachment.id, "image/tiff"),
       STORED,
     ];
 
-    expect(readToolResultImages(content)).toEqual([STORED]);
+    expect(readStepImages(content, "")).toEqual([
+      { kind: "stored", attachmentId: STORED.attachment.id, name: "Image 1" },
+    ]);
   });
 
   it("returns no images when the content is not a list of blocks", () => {
-    expect(readToolResultImages("Done.")).toEqual([]);
-    expect(readToolResultImages({ type: "image" })).toEqual([]);
-    expect(readToolResultImages(undefined)).toEqual([]);
+    expect(readStepImages("Done.", "")).toEqual([]);
+    expect(readStepImages({ type: "image" }, "")).toEqual([]);
+    expect(readStepImages(undefined, "")).toEqual([]);
   });
 });

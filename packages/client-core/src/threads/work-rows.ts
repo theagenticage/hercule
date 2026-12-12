@@ -7,11 +7,11 @@
  * The web app keeps spec 14's rows (`ThreadItem.verb`); these rows are the
  * desktop's own (spec 17 §The thread).
  */
-import type { TodoStep, ToolResultImage } from "@hercule/contract";
+import type { TodoStep } from "@hercule/contract";
 import { readJsonObject } from "../json-shape";
 import type { WorkItem } from "./blocks";
 import { summarizeTodoList } from "./item-detail";
-import { readToolResultImages } from "./tool-result-images";
+import { readStepImages, type StepImage } from "./tool-result-images";
 import { countDistinctFiles, formatCount } from "./work-summary";
 
 /**
@@ -73,10 +73,10 @@ export interface WorkRow {
    */
   readonly outputIsCode: boolean;
   /**
-   * The images the step returned (`readToolResultImages`), in order. Empty
-   * for a group, and while the step runs or when it returned none.
+   * The images the step returned (`readStepImages`), in order, each named.
+   * Empty for a group, and while the step runs or when it returned none.
    */
-  readonly images: readonly ToolResultImage[];
+  readonly images: readonly StepImage[];
   /**
    * What the agent thought, as Markdown, for a reasoning step
    * (`WorkItem.reasoningText`). Empty for every other row, and for reasoning
@@ -273,7 +273,7 @@ const buildStepRow = (item: WorkItem, key: string): WorkRow => {
   const words = chooseStepWords(item);
   const isReasoning = item.kind === "reasoning";
   const output = isReasoning ? "" : readResultText(item.resultContent);
-  const images = readToolResultImages(item.resultContent);
+  const images = readStepImages(item.resultContent, item.kind === "file_read" ? item.target : "");
   const isLabelled = item.kind === "unknown" && item.fallbackLabel !== "";
   return {
     key,

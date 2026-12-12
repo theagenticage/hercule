@@ -1029,6 +1029,7 @@ export { buildThreadWorkspaceLabel } from "./threads/thread-workspace";
 export { buildWorkspaceDetails, type WorkspaceDetails } from "./workspace-details";
 export { describePending, describeWorkStretch, summarizeWork } from "./threads/work-summary";
 export { buildWorkRows, type WorkRow, type WorkRowIcon } from "./threads/work-rows";
+export type { StepImage } from "./threads/tool-result-images";
 export {
   describeRemoteRefusal,
   formatRepositoryPath,

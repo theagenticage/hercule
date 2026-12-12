@@ -171,8 +171,18 @@ describe("buildWorkRows", () => {
     ]);
     expect(mixed).toMatchObject({
       output: "Took a screenshot.",
-      images: [STORED_IMAGE, UNAVAILABLE_IMAGE],
+      images: [
+        { kind: "stored", attachmentId: STORED_IMAGE.attachment.id, name: "Image 1" },
+        { kind: "unavailable", reason: UNAVAILABLE_IMAGE.unavailable },
+      ],
     });
+
+    const [read] = buildWorkRows([
+      buildItem("file_read", { target: "/tmp/shots/declined.png", resultContent: [STORED_IMAGE] }),
+    ]);
+    expect(read!.images).toEqual([
+      { kind: "stored", attachmentId: STORED_IMAGE.attachment.id, name: "declined.png" },
+    ]);
 
     const outputCases = [
       ["a string as it is", "a.ts\nb.ts", "a.ts\nb.ts"],
