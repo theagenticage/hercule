@@ -131,8 +131,8 @@ const COMMENTING_ROOM = { "--diff-utility-room": "6px" } as CSSProperties;
 const BODY =
   "relative overflow-hidden rounded-b-card pb-1 after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border after:border-t-0 after:border-line-soft after:content-['']";
 
-/** What a file's "Reading the diff…" note adds to its rows' room: the note's padding and the body's foot. */
-const UNDRAWN_NOTE_ROOM = 24;
+/** What a file's "Reading the diff…" note adds to its rows' room: the note's padding. */
+const NOTE_PADDING = 20;
 
 /** A line of words in a file's body: a note in place of the diff. */
 const NOTE = "m-0 px-3.5 pt-3 pb-2 text-meta text-muted";
@@ -248,8 +248,9 @@ export function DiffFileCard({
   useEffect(() => {
     if (!open || !drawn) return;
     const body = bodyRef.current!;
-    const observer = new ResizeObserver(() => {
-      setBodyHeight({ look: lookKey, height: body.offsetHeight });
+    // The content box, without the body's foot, which the body keeps undrawn too.
+    const observer = new ResizeObserver(([entry]) => {
+      setBodyHeight({ look: lookKey, height: entry!.contentRect.height });
     });
     observer.observe(body);
     return () => {
@@ -407,9 +408,13 @@ export function DiffFileCard({
   } else {
     // Until it is read, the file keeps about the room its diff takes, 20px per row, the
     // diff's line height, so the files under it stay where they will be and only the files
-    // near the screen are read.
+    // near the screen are read. The note is replaced when the diff arrives, so the browser
+    // does not anchor the view to it (see the body below).
     body = (
-      <p className={NOTE} style={{ minHeight: estimateDiffRows(file) * 20 }}>
+      <p
+        className={NOTE}
+        style={{ minHeight: estimateDiffRows(file) * 20, overflowAnchor: "none" }}
+      >
         Reading the diff…
       </p>
     );
@@ -504,48 +509,56 @@ export function DiffFileCard({
           </label>
         )}
       </header>
-      {open && !drawn ? (
-        <div
-          className={BODY}
-          style={{
-            height:
-              bodyHeight?.look === lookKey
-                ? bodyHeight.height
-                : estimateDiffRows(file) * 20 + UNDRAWN_NOTE_ROOM,
-          }}
-        />
-      ) : open ? (
+      {open ? (
+        // One element, drawn or not, whose own style never changes: the browser keeps the view
+        // still by anchoring it to the body, and drops that correction for an anchor whose
+        // height changes. So the room an undrawn body keeps is a spacer inside it that is never
+        // the anchor, and a far jump that lands among undrawn files stays put as they draw.
         <div
           ref={bodyRef}
-          data-diff-arriving={arriving ? "" : undefined}
+          data-diff-arriving={drawn && arriving ? "" : undefined}
           onAnimationEnd={onArrivalEnd}
           className={BODY}
         >
-          {placed === undefined || placed.outdated.length === 0 ? null : (
+          {drawn ? (
+            <>
+              {placed === undefined || placed.outdated.length === 0 ? null : (
+                <div
+                  role="group"
+                  aria-label="Outdated comments"
+                  className="border-b border-line-soft pt-1.5 pb-0.5"
+                >
+                  <p className="mx-3.5 mt-1 mb-0.5 text-meta text-muted">
+                    {describeOutdated(placed.outdated.length, patch !== null)}
+                  </p>
+                  {placed.outdated.map((comment) => renderCard(comment, true))}
+                </div>
+              )}
+              {placedThreads === undefined || placedThreads.outdated.length === 0 ? null : (
+                <div
+                  role="group"
+                  aria-label="Outdated review threads"
+                  className="border-b border-line-soft pt-1.5 pb-0.5"
+                >
+                  <p className="mx-3.5 mt-1 mb-0.5 text-meta text-muted">
+                    {describeOutdated(placedThreads.outdated.length, patch !== null, true)}
+                  </p>
+                  {placedThreads.outdated.map((each) => renderThread(each, true))}
+                </div>
+              )}
+              {body}
+            </>
+          ) : (
             <div
-              role="group"
-              aria-label="Outdated comments"
-              className="border-b border-line-soft pt-1.5 pb-0.5"
-            >
-              <p className="mx-3.5 mt-1 mb-0.5 text-meta text-muted">
-                {describeOutdated(placed.outdated.length, patch !== null)}
-              </p>
-              {placed.outdated.map((comment) => renderCard(comment, true))}
-            </div>
+              style={{
+                overflowAnchor: "none",
+                height:
+                  bodyHeight?.look === lookKey
+                    ? bodyHeight.height
+                    : estimateDiffRows(file) * 20 + NOTE_PADDING,
+              }}
+            />
           )}
-          {placedThreads === undefined || placedThreads.outdated.length === 0 ? null : (
-            <div
-              role="group"
-              aria-label="Outdated review threads"
-              className="border-b border-line-soft pt-1.5 pb-0.5"
-            >
-              <p className="mx-3.5 mt-1 mb-0.5 text-meta text-muted">
-                {describeOutdated(placedThreads.outdated.length, patch !== null, true)}
-              </p>
-              {placedThreads.outdated.map((each) => renderThread(each, true))}
-            </div>
-          )}
-          {body}
         </div>
       ) : null}
     </section>
