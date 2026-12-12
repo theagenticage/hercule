@@ -61,6 +61,23 @@ export const planArchiveAll = (rows: readonly GroupRow[]): ArchivePlan => {
   };
 };
 
+/**
+ * Returns why "Archive all" takes no row of `plan`, or `null` when it takes
+ * one. Either every row on the shelf works, or the oldest row that does not
+ * holds more Threads than one call takes:
+ *
+ * - "No row can be archived now: each one is working."
+ * - "No row can be archived here: the oldest one holds more than 500 threads."
+ * - "...: the oldest one not working holds more than 500 threads.", when a
+ *   working row is older still.
+ */
+export const findArchiveAllBlockReason = (plan: ArchivePlan): string | null => {
+  if (plan.rows.length > 0) return null;
+  if (plan.leftOver === 0) return "No row can be archived now: each one is working.";
+  const oldest = plan.skippedWorking > 0 ? "the oldest one not working" : "the oldest one";
+  return `No row can be archived here: ${oldest} holds more than ${String(MAX_SESSION_IDS)} threads.`;
+};
+
 /** Returns the confirmation's title: "Archive Ship v2.4?" for one row, "Archive 12 rows?" for several. */
 export const buildArchiveTitle = (rows: readonly GroupRow[]): string =>
   rows.length === 1 ? `Archive ${rows[0]!.title}?` : `Archive ${String(rows.length)} rows?`;

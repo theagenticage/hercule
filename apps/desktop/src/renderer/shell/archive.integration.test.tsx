@@ -203,6 +203,7 @@ describe("archiving from the Done shelf", () => {
 
     const all = within(nav).getByRole("button", { name: "Archive all" });
     expect(all.getAttribute("aria-disabled")).toBe("true");
+    expect(all.title).toBe("No row can be archived now: each one is working.");
     await userEvent.click(all);
 
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -336,6 +337,28 @@ describe("archiving workspaces with hidden old Done siblings and the 500-thread 
     expect(sent).toHaveLength(498);
     expect(sent![0]).toBe(buildDoneThread(1).id);
     expect(sent).not.toContain(row[0]!.id);
+  });
+
+  it("disables Archive all, saying why, when the oldest row not working holds more than 500 Threads", async () => {
+    const big = Array.from({ length: 501 }, (_, index) =>
+      buildDoneThread(index + 1, { workspaceId: WORKSPACE_ID }),
+    );
+    const { nav, calls } = await startApp([
+      buildDoneThread(0, { status: "busy" }),
+      ...big,
+      buildDoneThread(600),
+    ]);
+    await openShelf(nav);
+
+    const all = within(nav).getByRole("button", { name: "Archive all" });
+    expect(all.getAttribute("aria-disabled")).toBe("true");
+    expect(all.title).toBe(
+      "No row can be archived here: the oldest one not working holds more than 500 threads.",
+    );
+    await userEvent.click(all);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(readArchiveRequests(calls)).toEqual([]);
   });
 
   it("archives from the open thread's header with old siblings, reading workspace only on confirm and switching to the archived header", async () => {

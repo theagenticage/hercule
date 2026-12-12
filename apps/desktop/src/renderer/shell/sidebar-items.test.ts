@@ -592,7 +592,7 @@ describe("buildSidebar by state", () => {
     ]);
     expect(findItem(items, "group:session:s-bun")).toMatchObject({ projectOnLine: "webshop" });
     expect(findItem(items, "group:session:s-price")).toMatchObject({ projectOnLine: "No project" });
-    expect(findItem(items, "header:done")).toMatchObject({ open: true, canArchiveAll: true });
+    expect(findItem(items, "header:done")).toMatchObject({ open: true, archiveAllBlockReason: null });
 
     // Project mode clears projectOnLine; needsMe closes Done shelf and disables Archive all.
     expect(findItem(buildItems({ threads }), "group:session:s-bun")).toMatchObject({
@@ -608,7 +608,7 @@ describe("buildSidebar by state", () => {
         }),
         "header:done",
       ),
-    ).toMatchObject({ open: false, canArchiveAll: false });
+    ).toMatchObject({ open: false, archiveAllBlockReason: null });
   });
 
   it("folds Working shelf to count only (or open row only) and omits empty Threads heading unless draft exists", () => {
