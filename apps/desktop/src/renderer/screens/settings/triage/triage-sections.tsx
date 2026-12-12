@@ -48,7 +48,7 @@ export function TriagePermissionsSection({
       <ValueRow label="Tools" hint={tools.words} value={tools.value} />
       <ValueRow
         label="Shell"
-        hint="A run has a shell on the machine that runs it. Commands there, including a CLI signed in with its own login such as gh, are held back only by its instructions."
+        hint="The Agent can run shell commands on the runner. Only its instructions prevent it from using local logins such as gh."
         value="Not enforced"
       />
     </section>
@@ -70,7 +70,10 @@ function ValueRow({
       label={label}
       hint={hint}
       control={(labels) => (
-        <span className="set-value triage-value" {...labels}>
+        <span
+          className={`set-value triage-value${value === "Changed" ? " triage-value--changed" : ""}`}
+          {...labels}
+        >
           {value}
         </span>
       )}
@@ -170,7 +173,7 @@ export function TriageSwitchesSection({
       />
       <SwitchRow
         label="Link things"
-        hint="Off takes entity.link from its permission profile at once, so its runs cannot link things, running ones included. A run that started on another profile keeps that profile’s grants."
+        hint="Turning this off removes linking permission immediately, including for active runs on this profile. Runs started on another profile keep their permissions."
         value={linking}
       />
     </section>

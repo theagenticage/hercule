@@ -139,15 +139,14 @@ describe("describeTriageTools", () => {
   it("names the limits someone removed from the Agent, and whether the rest are enforced", () => {
     expect(describeTriageTools({ unenforced: [] }, ["edit"], onClaude, records)).toEqual({
       value: "Changed",
-      words:
-        "Someone changed its Agent: it no longer goes without file edits, so a run may use it. Claude Code enforces the rest.",
+      words: "The Agent can now edit files. Claude Code still enforces the remaining limits.",
     });
     expect(
       describeTriageTools({ unenforced: ["disallowedTools"] }, ["edit", "write"], onCodex, records),
     ).toEqual({
       value: "Changed",
       words:
-        "Someone changed its Agent: it no longer goes without file edits and file writes, so a run may use them. Codex does not enforce the rest either: only its instructions hold it back.",
+        "The Agent can now edit files and write files. Codex does not enforce the remaining limits: only its instructions hold it back.",
     });
   });
 
@@ -162,8 +161,7 @@ describe("describeTriageTools", () => {
       ),
     ).toEqual({
       value: "Changed",
-      words:
-        "Someone changed its Agent: it no longer goes without file edits, file writes, web search and web fetch, so a run may use them.",
+      words: "The Agent can now edit files, write files, search the web and fetch web pages.",
     });
   });
 });
@@ -174,7 +172,7 @@ describe("describeTriageGrants", () => {
     expect(describeTriageGrants(["task.create", "signal.write"])).toEqual({
       value: "Changed",
       words:
-        "Someone added to its permission profile: besides reading your Inbox and linking while Link things is on, it holds task.create and signal.write. Hercule refuses it anything beyond its grants.",
+        "Reads your Inbox and its own runs, and links things only while Link things is on. Its profile also allows task.create and signal.write.",
     });
   });
 });

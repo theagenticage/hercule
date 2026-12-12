@@ -8,6 +8,12 @@
 .triage-value {
   max-width: 50%;
 }
+/* A permission someone widened after setting up stands out from the
+   steady "Enforced" and "Not enforced". */
+.triage-value--changed {
+  color: var(--attention-ink);
+  font-weight: var(--w-medium);
+}
 
 /* The decisions of the last run: the move, the things it named, and its
    reason under them, each in a row that starts at the row's divider. */

@@ -155,7 +155,7 @@ describe("Settings > Triage", () => {
     expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Enforced");
     expect(within(holds).getByText(/Claude Code enforces this/)).toBeDefined();
     expect(within(holds).getByRole("generic", { name: "Shell" }).textContent).toBe("Not enforced");
-    expect(within(holds).getByText(/its own login such as gh/)).toBeDefined();
+    expect(within(holds).getByText(/local logins such as gh/)).toBeDefined();
     // Nothing that starts a run is drawn before it is set up.
     expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
 
@@ -262,10 +262,10 @@ describe("Settings > Triage", () => {
     expect(within(holds).getByRole("generic", { name: "Hercule grants" }).textContent).toBe(
       "Changed",
     );
-    expect(within(holds).getByText(/it holds task\.create/)).toBeDefined();
+    expect(within(holds).getByText(/also allows task\.create/)).toBeDefined();
     expect(within(holds).queryByText(/refuses it anything else/)).toBeNull();
     expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Changed");
-    expect(within(holds).getByText(/no longer goes without file edits/)).toBeDefined();
+    expect(within(holds).getByText(/The Agent can now edit files/)).toBeDefined();
   });
 
   it("names what setting up again makes anew, and keeps the Playbook out of sight until then", async () => {

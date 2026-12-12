@@ -105,12 +105,13 @@ export interface TriageHold {
   readonly words: string;
 }
 
+/** What an Agent can do with each tool, as the words that follow "The Agent can now". */
 const TOOL_WORDS: Readonly<Record<DisallowedTool, string>> = {
-  edit: "file edits",
-  write: "file writes",
-  shell: "the shell",
-  "web-search": "web search",
-  "web-fetch": "web fetch",
+  edit: "edit files",
+  write: "write files",
+  shell: "run shell commands",
+  "web-search": "search the web",
+  "web-fetch": "fetch web pages",
 };
 
 /** How many tools setting up makes a triage's Agent go without. */
@@ -149,11 +150,11 @@ export const describeTriageTools = (
       missing.length === TRIAGE_TOOL_LIMITS
         ? ""
         : enforced
-          ? ` ${name} enforces the rest.`
-          : ` ${name} does not enforce the rest either: only its instructions hold it back.`;
+          ? ` ${name} still enforces the remaining limits.`
+          : ` ${name} does not enforce the remaining limits: only its instructions hold it back.`;
     return {
       value: "Changed",
-      words: `Someone changed its Agent: it no longer goes without ${formatList(missing.map((tool) => TOOL_WORDS[tool]))}, so a run may use ${missing.length === 1 ? "it" : "them"}.${restWords}`,
+      words: `The Agent can now ${formatList(missing.map((tool) => TOOL_WORDS[tool]))}.${restWords}`,
     };
   }
   return enforced
@@ -181,7 +182,7 @@ export const describeTriageGrants = (extra: ReadonlyArray<string>): TriageHold =
       }
     : {
         value: "Changed",
-        words: `Someone added to its permission profile: besides reading your Inbox and linking while Link things is on, it holds ${formatList([...extra])}. Hercule refuses it anything beyond its grants.`,
+        words: `Reads your Inbox and its own runs, and links things only while Link things is on. Its profile also allows ${formatList([...extra])}.`,
       };
 
 const PART_WORDS: Readonly<Record<TriagePart, string>> = {
