@@ -7,6 +7,10 @@
  * A notification for each of those would be noise, so the user is told only
  * about a runner that is still unreachable two minutes after it was last seen.
  *
+ * A runner whose connection flaps, dropping and returning again and again, is
+ * told about once for the whole spell, not once per drop. The spell ends once
+ * a connection lasts `STABLE_CONNECTION`.
+ *
  * The rule itself is `RunnerConnections.reportUnreachableRunners`. It reads
  * everything it needs from the database, so a runner that was already away
  * when the controller restarted is still reported.
