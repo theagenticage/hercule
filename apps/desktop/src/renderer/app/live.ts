@@ -38,7 +38,10 @@ import type { QueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import {
   invalidateWithoutCancelling,
+  isAwaitingFirstPush,
+  onAwaitingFirstPushChange,
   queryKeys,
+  subscribeAwaitingFirstPush,
   type Live,
   type LiveInvalidatePush,
   type LiveQueryKey,
@@ -335,80 +338,15 @@ export const SKILL_TOPICS: readonly MutableLiveTopic[] = ["skill"];
 export const MCP_SERVER_TOPICS: readonly MutableLiveTopic[] = ["mcpServer"];
 
 /**
- * For each live connection, how many subscriptions `useScreenTopicsLive`
- * holds on each topic that still wait for the controller's first push, and
- * who listens for a change (see `useAwaitingFirstPush`).
- */
-const awaitingFirstPush = new WeakMap<
-  Live,
-  { readonly counts: Map<MutableLiveTopic, number>; readonly listeners: Set<() => void> }
->();
-
-const readAwaiting = (live: Live) => {
-  let awaiting = awaitingFirstPush.get(live);
-  if (awaiting === undefined) {
-    awaiting = { counts: new Map(), listeners: new Set() };
-    awaitingFirstPush.set(live, awaiting);
-  }
-  return awaiting;
-};
-
-/**
- * Subscribes to `topic` for `useScreenTopicsLive`, and counts the
- * subscription as awaiting the controller's first push while it does: from
- * when it is made, and from each new connection, until its first push
- * arrives. While the connection is down, from a drop until the next
- * connection, it awaits nothing, as no push can come. Returns a function that
- * ends the subscription.
- */
-const subscribeScreenTopic = (
-  live: Live,
-  queryClient: QueryClient,
-  topic: MutableLiveTopic,
-): (() => void) => {
-  const { counts, listeners } = readAwaiting(live);
-  let awaiting = false;
-  const setAwaiting = (next: boolean): void => {
-    if (next === awaiting) return;
-    awaiting = next;
-    counts.set(topic, (counts.get(topic) ?? 0) + (next ? 1 : -1));
-    for (const listener of listeners) listener();
-  };
-  let down = false;
-  const stopFollowingStatus = live.onStatus((status) => {
-    if (status === "connected") down = false;
-    else if (status !== "idle" && status !== "connecting") down = true;
-    setAwaiting(!down);
-  });
-  const unsubscribe = live.subscribe(topic, (keys, push) => {
-    // The reads are marked stale first, so nothing reads the topic as current
-    // before its queries are.
-    invalidateForPush(queryClient, topic, keys, push);
-    setAwaiting(false);
-  });
-  return () => {
-    unsubscribe();
-    stopFollowingStatus();
-    setAwaiting(false);
-  };
-};
-
-/**
  * Checks whether a subscription `useScreenTopicsLive` holds on `topic` still
- * awaits the controller's first push. Until that push, the reads the topic
- * covers may miss a change made before the subscription, and the push will
- * mark them stale.
+ * awaits the controller's first push (`isAwaitingFirstPush`). Until that push,
+ * the reads the topic covers may miss a change made before the subscription,
+ * and the push will mark them stale.
  */
 export const useAwaitingFirstPush = (live: Live, topic: MutableLiveTopic): boolean =>
   useSyncExternalStore(
-    (listener) => {
-      const { listeners } = readAwaiting(live);
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => (readAwaiting(live).counts.get(topic) ?? 0) > 0,
+    (listener) => onAwaitingFirstPushChange(live, listener),
+    () => isAwaitingFirstPush(live, topic),
   );
 
 /**
@@ -438,7 +376,11 @@ export const useScreenTopicsLive = (
   // again before the screen is painted, and never shows the time between.
   useLayoutEffect(() => {
     if (!visible) return;
-    const unsubscribes = topics.map((topic) => subscribeScreenTopic(live, queryClient, topic));
+    const unsubscribes = topics.map((topic) =>
+      subscribeAwaitingFirstPush(live, topic, (keys, push) => {
+        invalidateForPush(queryClient, topic, keys, push);
+      }),
+    );
     return () => {
       for (const unsubscribe of unsubscribes) unsubscribe();
     };
