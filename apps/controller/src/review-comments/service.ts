@@ -1,7 +1,7 @@
 /**
  * The Review Comment operations of the API (`reviewComment.create`, `query`,
- * `read`, `update`, `publish` and `delete`), and the two steps `session.input` takes
- * with the comments a message carries (spec 11, `reviewComment` and
+ * `read`, `update`, `include`, `publish` and `delete`), and the two steps
+ * `session.input` takes with the comments a message carries (spec 11, `reviewComment` and
  * "Review Comments in a message"; spec 02, Review Comment).
  *
  * Each operation checks its `review` grant, and a session caller also needs
@@ -43,6 +43,7 @@ import {
   formatReviewContext,
   MAX_PROMPT_LENGTH,
   ReviewCommentCreateInput,
+  ReviewCommentIncludeInput,
   ReviewCommentQuery,
   ReviewCommentUpdateInput,
   type Conflict,
@@ -53,6 +54,8 @@ import {
   type PostableAnchor,
   type ReviewComment,
   type ReviewCommentContextReference,
+  type ReviewCommentIncludeResult,
+  type ReviewCommentIncludeResults,
   type ReviewCommentState,
   type Unauthenticated,
   type Validation,
@@ -73,6 +76,7 @@ import { reviewCommentRepository } from "./repository";
 const decodeCreate = Schema.decodeUnknownEffect(ReviewCommentCreateInput);
 const decodeQuery = Schema.decodeUnknownEffect(ReviewCommentQuery);
 const decodeUpdate = Schema.decodeUnknownEffect(ReviewCommentUpdateInput);
+const decodeInclude = Schema.decodeUnknownEffect(ReviewCommentIncludeInput);
 
 /** One page of Review Comments, in the contract's shape. */
 export interface ReviewCommentPage {
@@ -90,6 +94,8 @@ const ONLY_THE_USER_QUOTES =
   "Only the user creates a Review Comment that quotes an outside review thread, so no session can pass its words off as an outside reviewer's. Leave origin out.";
 const ONLY_THE_USER_INCLUDES =
   "Only the user adds a Review Comment to the next message, so a session can never put one in the user's composer.";
+const NOT_THE_SESSIONS =
+  "There is no such Review Comment in this session. Read the session's comments again.";
 const ONLY_THE_AUTHOR_EDITS = "Only the comment's author edits its body.";
 const ONLY_THE_USER_OR_AUTHOR =
   "Only the user or the comment's author dismisses, opens again or deletes a Review Comment.";
@@ -429,6 +435,88 @@ const make = Effect.gen(function* () {
               at,
             });
             return { ...comment, body, state, updatedAt: at };
+          }),
+        );
+      }),
+
+    /**
+     * Includes the comments `input.commentIds` of the session `sessionId` in
+     * the user's next message, and returns one result per comment, in the
+     * order named. One transaction reads them all, moves the `open` ones to
+     * `included` in one statement, and writes an audit entry for each, so the
+     * session is announced once. A comment already included is answered as it
+     * is. A comment is refused, and left as it is, when it is `sent` or
+     * `dismissed`, is being posted, or is not the session's: the others are
+     * included all the same. Fails as a whole with:
+     *
+     * - `Forbidden` for a session caller: only the user includes a comment;
+     * - `NotFound` for an unknown session.
+     */
+    include: (
+      sessionId: Id,
+      input: ReviewCommentIncludeInput,
+    ): Effect.Effect<ReviewCommentIncludeResults, OperationError> =>
+      Effect.gen(function* () {
+        const actor = yield* requireActor("reviewComment.include");
+        const { commentIds } = yield* Effect.mapError(
+          decodeInclude(input),
+          createDecodeValidationError,
+        );
+        yield* requireSessionReach;
+        if (actor._tag !== "user") {
+          return yield* Effect.fail(createForbiddenError("review.write", ONLY_THE_USER_INCLUDES));
+        }
+        const stamp = buildActorStamp(actor);
+        return yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            yield* readSessionWorkspace(sessionId);
+            const held = yield* comments.readMany(commentIds);
+            const at = yield* nowIso;
+            const opened: Array<ReviewComment> = [];
+            const results = commentIds.map((commentId): ReviewCommentIncludeResult => {
+              const comment = held.get(commentId);
+              const refuse = (message: string): ReviewCommentIncludeResult => ({
+                _tag: "refused",
+                commentId,
+                message,
+              });
+              if (comment === undefined || comment.sessionId !== sessionId) {
+                return refuse(NOT_THE_SESSIONS);
+              }
+              if (inFlight.has(commentId)) return refuse(BEING_POSTED);
+              if (comment.state === "sent") return refuse(SENT_IS_FINAL);
+              if (comment.state === "dismissed") {
+                return refuse("A Review Comment cannot move from dismissed to included.");
+              }
+              if (comment.state === "included") return { _tag: "included", comment };
+              opened.push(comment);
+              return {
+                _tag: "included",
+                comment: { ...comment, state: "included", updatedAt: at },
+              };
+            });
+            if (opened.length > 0) {
+              yield* comments.markIncluded(
+                opened.map((comment) => comment.id),
+                at,
+              );
+            }
+            for (const comment of opened) {
+              yield* audit.append({
+                kind: "reviewComment.updated",
+                actor: stamp,
+                record: { topic: "reviewComment", id: sessionId },
+                payload: {
+                  commentId: comment.id,
+                  sessionId,
+                  from: "open",
+                  to: "included",
+                },
+                at,
+              });
+            }
+            return { results };
           }),
         );
       }),

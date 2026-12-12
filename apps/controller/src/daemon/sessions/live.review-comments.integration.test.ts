@@ -10,20 +10,35 @@
  *   boundary when the new words hold its token;
  * - a session needs `review.read` and `session.read` to send comments, or
  *   to edit or steer an input that carries them;
- * - a retry with the same `dedupKey` answers with the first input.
+ * - a retry with the same `dedupKey` answers with the first input;
+ * - `reviewComment.include` includes a message's worth of comments in one
+ *   request, which a subscriber hears as one push.
  */
 import { describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SessionInput } from "@hercule/protocol";
 import {
+  MAX_REVIEW_COMMENTS_PER_INPUT,
   splitPromptContext,
   type Grant,
+  type LiveMessage,
+  type ReviewCommentIncludeResults,
   type ReviewComment,
   type Session,
 } from "@hercule/contract";
 import { mintUuid, uuidToString, withTransaction } from "../../db";
-import { del, get, post, send } from "../../http/testing";
+import {
+  collectPushes,
+  del,
+  expectHeld,
+  fetchTicket,
+  get,
+  onSocket,
+  post,
+  send,
+  waitForLiveToSettle,
+} from "../../http/testing";
 import {
   WAIT_DEADLINE_MS,
   listInputs,
@@ -332,6 +347,59 @@ describe("a session that sends Review Comments", () => {
           error: { details: { grant: "review.read" } },
         });
       }
+    });
+  });
+});
+
+describe("reviewComment.include over HTTP", () => {
+  it("includes a message's worth of comments in one request, heard as one push, and the message carries them all", async () => {
+    await withAgentFleet(async (arranged) => {
+      const entityId = await insertPullRequest(arranged);
+      const { session } = await spawnBusyThread(arranged);
+      const comments: ReviewComment[] = [];
+      for (let index = 0; index < MAX_REVIEW_COMMENTS_PER_INPUT; index += 1) {
+        comments.push(
+          await createComment(arranged, session.id, entityId, `Note ${String(index)}.`),
+        );
+      }
+      await waitForLiveToSettle();
+      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
+      const pushes: LiveMessage[] = [];
+      let answer: Response | undefined;
+      await onSocket(arranged.harness.base, (live) =>
+        Effect.gen(function* () {
+          yield* live.hello({ v: 1, ticket });
+          const collected = yield* collectPushes(live, "reviewComment");
+          yield* Effect.promise(() => expectHeld(arranged.harness.live, 1, "reviewComment"));
+          yield* Effect.promise(async () => {
+            answer = await post(
+              arranged.harness.base,
+              `/api/v1/sessions/${session.id}/review-comments/include`,
+              { commentIds: comments.map((comment) => comment.id) },
+              arranged.token,
+            );
+            await waitForLiveToSettle();
+          });
+          yield* Fiber.interrupt(collected.fiber);
+          pushes.push(...collected.received);
+        }),
+      );
+
+      expect(answer?.status).toBe(200);
+      const { results } = (await answer!.json()) as ReviewCommentIncludeResults;
+      expect(results.map((result) => result._tag === "included" && result.comment.state)).toEqual(
+        comments.map(() => "included"),
+      );
+      expect(pushes).toHaveLength(1);
+      expect(JSON.stringify(pushes[0])).toContain(session.id);
+      const sent = await sendWithCommentsOrFail(
+        arranged,
+        session.id,
+        "Fix these.",
+        comments.map((comment) => comment.id),
+      );
+      expect(sent.inputId).toBeTruthy();
+      expect((await readComment(arranged, comments[49]!.id)).state).toBe("sent");
     });
   });
 });

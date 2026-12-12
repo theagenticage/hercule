@@ -1179,6 +1179,11 @@ const TABLE = {
     method: "PATCH",
     path: "/api/v1/review-comments/:id",
   },
+  "reviewComment.include": {
+    requires: "review.write",
+    method: "POST",
+    path: "/api/v1/sessions/:id/review-comments/include",
+  },
   "reviewComment.publish": {
     requires: "review.write",
     method: "POST",

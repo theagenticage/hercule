@@ -15,6 +15,10 @@
  *   includes it in a message;
  * - `session.input` with `context` naming it makes it `sent`, and cancelling
  *   that input gives it back.
+ *
+ * `reviewComment.include` includes several of the user's comments at once, in
+ * one transaction, so the composer's "Add N kept comments" is one round trip
+ * and one push, not one of each per comment.
  */
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
@@ -35,6 +39,7 @@ import { cursorParams, page } from "../pagination";
 import { Authenticated } from "../security";
 import { bounded } from "../strings";
 import { EntityPerson } from "./external-entity";
+import { MAX_REVIEW_COMMENTS_PER_INPUT } from "./session";
 
 /** The longest body of a Review Comment, in UTF-16 code units, as `MAX_PROMPT_LENGTH` counts. */
 export const MAX_REVIEW_COMMENT_BODY_LENGTH = 4096;
@@ -364,6 +369,42 @@ export const ReviewCommentUpdateInput = closedStruct(REVIEW_COMMENT_UPDATE_FIELD
 export type ReviewCommentUpdateInput = Schema.Schema.Type<typeof ReviewCommentUpdateInput>;
 
 /**
+ * The body of `reviewComment.include`: the comments of the session to include
+ * in the user's next message, each named once, at most as many as one message
+ * carries (`MAX_REVIEW_COMMENTS_PER_INPUT`).
+ */
+export const ReviewCommentIncludeInput = closedStruct({
+  commentIds: Schema.Array(Id).check(
+    Schema.isBetweenLength(1, MAX_REVIEW_COMMENTS_PER_INPUT),
+    Schema.isUnique({
+      message: "Each comment can be named once in commentIds; remove the repeated id.",
+    }),
+  ),
+});
+
+export type ReviewCommentIncludeInput = Schema.Schema.Type<typeof ReviewCommentIncludeInput>;
+
+/**
+ * What `reviewComment.include` did with one comment: `included`, with the
+ * comment as it is now (also one that was included already), or `refused`,
+ * with the comment's id and why, in the words `reviewComment.update` would
+ * have used. A refused comment is left as it was.
+ */
+export const ReviewCommentIncludeResult = Schema.Union([
+  Schema.TaggedStruct("included", { comment: ReviewComment }),
+  Schema.TaggedStruct("refused", { commentId: Id, message: Schema.String }),
+]);
+
+export type ReviewCommentIncludeResult = Schema.Schema.Type<typeof ReviewCommentIncludeResult>;
+
+/** The answer of `reviewComment.include`: one result per named comment, in the order named. */
+export const ReviewCommentIncludeResults = Schema.Struct({
+  results: Schema.Array(ReviewCommentIncludeResult),
+});
+
+export type ReviewCommentIncludeResults = Schema.Schema.Type<typeof ReviewCommentIncludeResults>;
+
+/**
  * One state, or several. The query string carries several as repeated
  * `state` keys (`state=open&state=included`).
  */
@@ -405,6 +446,18 @@ export const reviewComment = HttpApiGroup.make("reviewComment")
       payload: ReviewCommentUpdateInput,
       success: ReviewComment,
       error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
+    }),
+    /**
+     * Includes several comments of the session in the user's next message in
+     * one transaction, which announces the session once. Each comment gets a
+     * result of its own: one that cannot be included (sent, dismissed, being
+     * posted, or not the session's) is refused without failing the others.
+     */
+    HttpApiEndpoint.post("include", "/sessions/:id/review-comments/include", {
+      params: { id: Id },
+      payload: ReviewCommentIncludeInput,
+      success: ReviewCommentIncludeResults,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
     }),
     HttpApiEndpoint.post("publish", "/review-comments/:id/publish", {
       params: { id: Id },

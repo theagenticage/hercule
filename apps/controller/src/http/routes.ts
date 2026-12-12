@@ -954,6 +954,9 @@ const reviewCommentRoutes = HttpApiBuilder.group(api, "reviewComment", (handlers
       .handle("query", ({ params, query }) => withApiErrors(comments.query(params.id, query)))
       .handle("read", ({ params }) => withApiErrors(comments.read(params.id)))
       .handle("update", ({ params, payload }) => withApiErrors(comments.update(params.id, payload)))
+      .handle("include", ({ params, payload }) =>
+        withApiErrors(comments.include(params.id, payload)),
+      )
       .handle("publish", ({ params }) => withApiErrors(comments.publish(params.id)))
       .handle("delete", ({ params }) => withApiErrors(Effect.as(comments.delete(params.id), {})));
   }),
