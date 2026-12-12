@@ -19,7 +19,9 @@
  *   - it can run now on a runner able to make the call.
  *
  *   Choosing the model is visible, not hidden: Settings shows what
- *   `automatic` resolves to.
+ *   `automatic` resolves to. When no account qualifies, the message names,
+ *   for each account that could have, the first part it lacks: a model list,
+ *   the suggested model in that list, or a runner.
  *
  * A runner could make the call when it is placeable (online, active, not
  * reserved), has negotiated the text generation capability, and can run the
@@ -35,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
+import type { ModelCatalog } from "@hercule/contract";
 import { TEXT_GENERATION_CAPABILITY } from "@hercule/protocol";
 import { decideTextGenerationHarness, PluginHost, type RegisteredProvider } from "../plugins";
 import {
@@ -42,6 +45,7 @@ import {
   ModelCatalogs,
   ProviderAccountRunners,
   providerAccountRepository,
+  type AccountRunners,
   type StoredProviderAccount,
 } from "../provider-accounts";
 import { runnerRepository, type PlacementCandidate } from "../runners";
@@ -80,11 +84,19 @@ type TextGenerationChoice =
   | { readonly _tag: "unresolved"; readonly message: string };
 
 /**
- * Returns why `automatic` found no model, naming the small models of the
+ * Returns why `automatic` found no model.
+ *
+ * With no account that could qualify, it names the small models of the
  * providers that suggest one (such as "OpenAI's, Z.ai's or Anthropic's small
- * model") so the user knows which account to add.
+ * model") so the user knows which account to add. Otherwise it lists
+ * `skipped`, why each such account was passed over, so the user sees the one
+ * part that failed instead of a general hint.
  */
-const buildNoAutomaticMatchMessage = (providers: ReadonlyArray<RegisteredProvider>): string => {
+const buildNoAutomaticMatchMessage = (
+  providers: ReadonlyArray<RegisteredProvider>,
+  skipped: ReadonlyArray<string>,
+): string => {
+  if (skipped.length > 0) return `Automatic finds no model: ${skipped.join("; ")}`;
   const owners = providers
     .filter((provider) => provider.suggestedTextGenerationModel !== undefined)
     .map((provider) => `${provider.displayName}'s`);
@@ -94,6 +106,42 @@ const buildNoAutomaticMatchMessage = (providers: ReadonlyArray<RegisteredProvide
   const ownerList =
     owners.length === 1 ? owners[0]! : `${owners.slice(0, -1).join(", ")} or ${owners.at(-1)!}`;
   return `Automatic finds no model; add an account that offers ${ownerList} small model and can run on an up-to-date runner`;
+};
+
+/**
+ * Returns why `automatic` passes over an account whose provider suggests
+ * `model`, as one clause, or null when the account qualifies. It names the
+ * first part that fails, in this order:
+ *
+ * - the account's Model Catalog was never read successfully, with the error
+ *   of its last read when it has one (an account added before its sign-in
+ *   is the common case);
+ * - the catalog does not hold `model`;
+ * - no runner able to take the call can run the account (`capableRunnerIds`
+ *   is empty); `available` says why when no runner at all can run it.
+ */
+const explainAutomaticSkip = (
+  name: string,
+  model: string,
+  catalog: Pick<ModelCatalog, "models" | "readAt" | "error"> | undefined,
+  available: AccountRunners,
+  capableRunnerIds: ReadonlyArray<string>,
+): string | null => {
+  if (catalog === undefined || catalog.readAt === null) {
+    const error = catalog?.error ?? null;
+    return error === null
+      ? `${name} has no model list yet`
+      : `${name} has no model list yet (${error.replace(/\.$/, "")})`;
+  }
+  if (!catalog.models.some((one) => one.slug === model)) {
+    return `${name}'s model list doesn't include ${model}`;
+  }
+  if (capableRunnerIds.length === 0) {
+    return (
+      available.noRunnerMessage ?? `no up-to-date runner can run ${name} with the model ${model}`
+    );
+  }
+  return null;
 };
 
 const CHOSEN_ACCOUNT_GONE =
@@ -231,22 +279,34 @@ const make = Effect.gen(function* () {
     );
     const stored = yield* catalogs.listCatalogs();
     const capable = yield* readCapableRunnerIds;
+    const skipped: Array<string> = [];
     for (const [index, { account, harnessId, model }] of candidates.entries()) {
-      const offered = stored
-        .find((one) => one.providerAccountId === account.id)
-        ?.models.some((one) => one.slug === model);
+      const providerAccountName = describeProviderAccount(account, providers);
       const runnerIds = filterCapableRunners(available[index]!.runnerIds, capable);
-      if (offered !== true || runnerIds.length === 0) continue;
+      const skip = explainAutomaticSkip(
+        providerAccountName,
+        model,
+        stored.find((one) => one.providerAccountId === account.id),
+        available[index]!,
+        runnerIds,
+      );
+      if (skip !== null) {
+        skipped.push(skip);
+        continue;
+      }
       return {
         _tag: "resolved",
         providerAccountId: account.id,
-        providerAccountName: describeProviderAccount(account, providers),
+        providerAccountName,
         harnessId,
         model,
         runnerIds,
       } as const;
     }
-    return { _tag: "unresolved", message: buildNoAutomaticMatchMessage(providers) } as const;
+    return {
+      _tag: "unresolved",
+      message: buildNoAutomaticMatchMessage(providers, skipped),
+    } as const;
   });
 
   return {

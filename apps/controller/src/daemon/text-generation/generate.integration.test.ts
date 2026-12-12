@@ -12,6 +12,8 @@ import type {
   TextGenerationOutcome,
   TextGenerationRequest,
 } from "@hercule/protocol";
+import { anthropic } from "@hercule/plugin-anthropic";
+import { claudeCode } from "@hercule/plugin-claude-code";
 import type { Plugin } from "@hercule/plugin-host";
 import { SYSTEM_ACTOR } from "../../actor";
 import { uuidFromString, withTransaction } from "../../db";
@@ -21,6 +23,7 @@ import {
   findProviderAccountId,
   waitForFrames,
   waitForRunnerGone,
+  waitUntil,
   WAIT_DEADLINE_MS,
   withFleet as sharedWithFleet,
   type Arranged,
@@ -589,8 +592,9 @@ describe("the model automatic chooses", () => {
         });
         expect(await readStatus(arranged)).toMatchObject({
           model: null,
-          unavailableReason:
-            "Automatic finds no model; add an account that offers Anthropic's, OpenAI's or Z.ai's small model and can run on an up-to-date runner",
+          unavailableReason: expect.stringContaining(
+            "Anthropic's model list doesn't include haiku",
+          ) as unknown,
           lastFailure: { reason: "unavailable" },
         });
       },
@@ -798,8 +802,9 @@ describe("which runner makes the call", () => {
           ok: false,
           error: {
             reason: "unavailable",
-            message:
-              "Automatic finds no model; add an account that offers Anthropic's, OpenAI's or Z.ai's small model and can run on an up-to-date runner",
+            message: expect.stringContaining(
+              "no up-to-date runner can run Anthropic with the model haiku",
+            ) as unknown,
           },
         });
       },
@@ -1101,5 +1106,74 @@ describe("a caller that gives a schema no harness accepts", () => {
       });
       expect(requestsOn(arranged)).toEqual([]);
     });
+  });
+});
+
+/**
+ * What Claude Code lists for a Claude subscription, in the shape its probe
+ * stores: its default, the model aliases, and a legacy model it still sends.
+ */
+const CLAUDE_SUBSCRIPTION_MODELS: ReadonlyArray<ModelDescriptor> = [
+  {
+    slug: "default",
+    name: "Default (recommended)",
+    isDefault: true,
+    imageInput: { maxBytes: null },
+    options: [],
+  },
+  { slug: "sonnet[1m]", name: "Sonnet (1M context)", imageInput: { maxBytes: null }, options: [] },
+  { slug: "haiku", name: "Haiku", imageInput: { maxBytes: null }, options: [] },
+  {
+    slug: "claude-opus-4-8",
+    name: "Opus 4.8",
+    isLegacy: true,
+    imageInput: { maxBytes: null },
+    options: [],
+  },
+];
+
+describe("a fresh home with one Claude account", () => {
+  it("names the missing model list, then resolves automatic to Haiku once a probe finds the account signed in", async () => {
+    await withFleet(
+      async (arranged) => {
+        answerOk(arranged);
+        const claude = findProviderAccountId(arranged, "claude-code/claude-code");
+
+        // Nobody has signed in yet, so the account's models were never listed.
+        expect(await readStatus(arranged)).toMatchObject({
+          model: null,
+          unavailableReason: "Automatic finds no model: Anthropic has no model list yet",
+        });
+
+        // Signed in on the machine outside Hercule, then probed, as `hercule runner probe` does.
+        arranged.wire.signIn();
+        const probed = await send(
+          "POST",
+          arranged.harness.base,
+          `/api/v1/runners/${arranged.runnerId}/probe`,
+          { body: { providerAccountId: claude }, token: arranged.token },
+        );
+        expect(probed.status, await probed.clone().text()).toBe(200);
+
+        const status = await waitUntil("resolved automatic after the probe", async () => {
+          const read = await readStatus(arranged);
+          return read.model === null ? undefined : read;
+        });
+        expect(status).toMatchObject({
+          model: {
+            providerAccountId: claude,
+            harnessId: "claude-code/claude-code",
+            model: "haiku",
+          },
+          unavailableReason: null,
+        });
+        expect(await generate(arranged)).toEqual({ ok: true, value: { title: TITLE } });
+        expect(requestsOn(arranged)[0]).toMatchObject({
+          harnessId: "claude-code/claude-code",
+          spec: { model: "haiku" },
+        });
+      },
+      { plugins: [anthropic, claudeCode], models: CLAUDE_SUBSCRIPTION_MODELS, signedOut: true },
+    );
   });
 });
