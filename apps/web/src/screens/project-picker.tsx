@@ -6,7 +6,7 @@ import {
   type HerculeClient,
   type ProjectPickerRow,
 } from "@hercule/client-core";
-import { cn } from "@hercule/ui";
+import { cn, useScrimGutter } from "@hercule/ui";
 import { Keycap } from "./keycap";
 import { ProjectDot } from "./project-dot";
 import {
@@ -51,6 +51,7 @@ export function ProjectPicker({
 
   const [active, setActive] = useState(0);
   const panel = useRef<HTMLDivElement>(null);
+  useScrimGutter(true);
 
   useEffect(() => {
     panel.current?.focus();

@@ -264,12 +264,12 @@
     scrollbar-gutter: stable;
   }
   /* The room kept for the scrollbar shows the root's background colour, which
-     a fixed backdrop cannot cover. While a drawer is open, that colour is the
+     a fixed backdrop cannot cover. While a scrim is open (`useScrimGutter`), that colour is the
      page background with the scrim mixed in, so the dimming reaches the
      window's edge. It must be a plain colour: the browser paints no
      background image in that room. The body paints its own background over the
      rest of the page. */
-  html[data-drawer-open] {
+  html[data-scrim-open] {
     background-color: color-mix(in srgb, var(--scrim-ink) var(--scrim-strength), var(--bg));
   }
   body {

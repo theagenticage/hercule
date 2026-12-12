@@ -36,13 +36,13 @@ describe("Drawer", () => {
         Inside
       </Drawer>,
     );
-    expect(document.documentElement.hasAttribute("data-drawer-open")).toBe(true);
+    expect(document.documentElement.hasAttribute("data-scrim-open")).toBe(true);
     rerender(
       <Drawer open={false} onClose={() => {}} title="Details">
         Inside
       </Drawer>,
     );
-    expect(document.documentElement.hasAttribute("data-drawer-open")).toBe(false);
+    expect(document.documentElement.hasAttribute("data-scrim-open")).toBe(false);
   });
 
   it("closes on Escape", async () => {

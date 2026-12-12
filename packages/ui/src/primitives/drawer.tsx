@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "./button";
+import { useScrimGutter } from "./scrim-gutter";
 
 /**
  * A panel over the right side of the page that shows detail. It is never a page
@@ -51,18 +52,7 @@ export function Drawer({
     };
   }, [open, opener]);
 
-  // The page keeps room for its scrollbar (see `scrollbar-gutter` in the
-  // stylesheet), and a fixed backdrop cannot cover that room. While the
-  // drawer is open, the stylesheet dims the page's own background, which is
-  // what shows in the room, to match the backdrop.
-  useEffect(() => {
-    if (!open) return;
-    const root = document.documentElement;
-    root.toggleAttribute("data-drawer-open", true);
-    return () => {
-      root.removeAttribute("data-drawer-open");
-    };
-  }, [open]);
+  useScrimGutter(open);
 
   if (!open) return null;
 

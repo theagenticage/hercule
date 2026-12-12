@@ -21,7 +21,7 @@ import {
   type PaletteThreadItem,
 } from "@hercule/client-core/palette";
 import type { Project, Session } from "@hercule/contract";
-import { cn } from "@hercule/ui";
+import { cn, useScrimGutter } from "@hercule/ui";
 import { projectsQuery, sessionsQuery } from "../../app/screen-queries";
 import { Keycap } from "../keycap";
 import { ProjectDot } from "../project-dot";
@@ -109,6 +109,7 @@ export function Palette({
   // The element that had the focus before the palette opened, which gets it back.
   const [opener] = useState(() => document.activeElement);
   const restoresOpenerRef = useRef(true);
+  useScrimGutter(true);
 
   // One array per snapshot, so the ranker folds each item's words only once.
   const entries = useMemo((): readonly Entry[] => {
@@ -272,7 +273,7 @@ export function Palette({
           onKeyDown={handleKeyDown}
           className="w-full border-b border-line-soft bg-transparent px-4 py-3 text-lead text-ink outline-none placeholder:text-faint"
         />
-        <p role="status" className="px-4 text-meta text-muted empty:hidden first:pt-3">
+        <p role="status" className="px-4 py-3 text-meta text-muted empty:hidden">
           {status}
         </p>
         <div
