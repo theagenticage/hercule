@@ -296,8 +296,10 @@ if (screenshotDir !== undefined) {
 }
 if (process.env.BENCH_PLACE !== undefined) {
   // Tracks, frame by frame in one run, where one user prompt sits while the
-  // earlier turns arrive above it: from the top of the latest turns ("top")
-  // or from a prompt mid-list ("mid").
+  // earlier turns arrive above it: from the top of the latest turns ("top"),
+  // from a prompt mid-list ("mid"), or at the bottom, following ("bottom").
+  // It also counts the blocks in view at the start that were drawn again
+  // (no longer the same elements) by the end.
   const where = process.env.BENCH_PLACE;
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addInitScript(fakeBridge, { url: apiUrl, token: state.token });
@@ -318,7 +320,10 @@ if (process.env.BENCH_PLACE !== undefined) {
       const scroller = document.querySelector('section[aria-label="Transcript"]');
       const prompts = () => [...scroller.querySelectorAll("*")].filter((e) => e.childElementCount === 0 && / the checkout test fails again[.] Can you find out why[?]$/.test(e.textContent ?? ""));
       if (${JSON.stringify(where)} === "top") scroller.scrollTo({ top: 0 });
-      else scroller.scrollTo({ top: Math.round((scroller.scrollHeight - scroller.clientHeight) / 2) });
+      else if (${JSON.stringify(where)} === "mid") scroller.scrollTo({ top: Math.round((scroller.scrollHeight - scroller.clientHeight) / 2) });
+      // The blocks in view once the scroll has drawn, to see whether the
+      // earlier turns arriving remount any of them.
+      let inView = [];
       // The prompt nearest the middle of the view, once the scroll has drawn.
       let text = "Turn ${target}: the checkout test fails again. Can you find out why?";
       const find = () => prompts().find((e) => e.textContent === text);
@@ -338,7 +343,7 @@ if (process.env.BENCH_PLACE !== undefined) {
           scrollHeight: scroller.scrollHeight,
         });
         if (performance.now() - started < 12000) requestAnimationFrame(tick);
-        else resolve(samples);
+        else resolve([...samples, { inView: inView.length, remounted: inView.filter((e) => !e.isConnected).length }]);
       };
       setTimeout(() => {
         if (${JSON.stringify(where)} !== "top") {
@@ -346,11 +351,14 @@ if (process.env.BENCH_PLACE !== undefined) {
           if (nearest !== undefined) text = nearest.textContent;
         }
         samples.push({ tracking: text });
+        inView = [...scroller.querySelectorAll(".tx-item")].filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; });
         requestAnimationFrame(tick);
       }, 300);
     })`,
   );
   const samples = trace as { t: number; y: number | null; scrollTop: number; scrollHeight: number }[];
+  console.log(JSON.stringify(samples.at(-1)));
+  samples.pop();
   const changes = samples.filter(
     (sample, index) =>
       index <= 1 ||
