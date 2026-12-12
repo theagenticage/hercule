@@ -18,7 +18,8 @@ import {
   type Subagent,
   type TranscriptRow,
 } from "@hercule/contract";
-import { buildSessionAgentState, buildSubagentAgentState } from "./agent-state";
+import { buildSessionAgentState, buildSubagentAgentState, type AgentState } from "./agent-state";
+import { collectLatestTurns } from "./transcript";
 import {
   appendSendingMessages,
   buildThreadBlocks,
@@ -1073,32 +1074,62 @@ describe("buildThreadBlocks", () => {
     expect(findBlock(lateStretch, "work", "work:late").endedAt).toBe(buildInstant(8));
   });
 
-  it("draws the latest turns as the whole transcript draws them when an earlier turn's end arrives late", () => {
-    // Codex can report the end of t1 after t2 started. Read from its end, the
-    // transcript's latest turns start at t2, and t1's start is not among them.
+  it("draws the latest turns as the whole transcript draws them, however many rows were read from its end", () => {
+    // Codex can report the end of t1 after t2 started, or a late item of
+    // t1; a harness can lose a turn's start. The latest turns the rows read
+    // so far yield must draw as the tail of the whole transcript, or yield
+    // nothing until the earlier rows tell those cases apart.
+    const expectLatestDrawsAsWhole = (
+      name: string,
+      rows: readonly TranscriptRow[],
+      agent: AgentState,
+    ): void => {
+      const whole = buildThreadBlocks(rows, agent, "whole");
+      for (let read = 1; read <= rows.length; read += 1) {
+        const latest = collectLatestTurns(rows.slice(-read).reverse());
+        if (latest.length === 0) continue;
+        const drawn = buildThreadBlocks(latest, agent, "latestTurns");
+        expect(drawn, `${name}, ${String(read)} rows read`).toEqual(
+          whole.slice(whole.length - drawn.length),
+        );
+      }
+    };
+    const running = buildSessionAgentState(BUSY);
+    const ended = buildSessionAgentState(IDLE);
     for (const state of ["completed", "failed", "interrupted"] as const) {
-      const earlier = [
+      const lateEnd = [
         buildTurnStarted("t1", 0),
         ...buildUserMessage("t1", "u1", 0, "First"),
         buildItemStarted("t1", "c1", "command_execution", 1),
-      ];
-      const latest = [
         buildTurnStarted("t2", 5),
         ...buildUserMessage("t2", "u2", 5, "Second"),
         ...buildCommand("t2", "c2", 6, 7),
         buildTurnCompleted("t1", 8, state),
       ];
-      const ended = [...latest, buildTurnCompleted("t2", 9, "interrupted")];
-      const cases = [
-        { name: "running", rows: latest, agent: buildSessionAgentState(BUSY) },
-        { name: "ended", rows: ended, agent: buildSessionAgentState(IDLE) },
-      ];
-      for (const { name, rows, agent } of cases) {
-        const whole = buildThreadBlocks([...earlier, ...rows], agent, "whole");
-        const fromU2 = whole.slice(whole.findIndex((block) => block.key === "user:u2"));
-
-        expect(buildThreadBlocks(rows, agent, "latestTurns"), `${state}, ${name}`).toEqual(fromU2);
-      }
+      expectLatestDrawsAsWhole(`late ${state} end, running`, lateEnd, running);
+      expectLatestDrawsAsWhole(
+        `late ${state} end, ended`,
+        [...lateEnd, buildTurnCompleted("t2", 9, "interrupted")],
+        ended,
+      );
+    }
+    const earlier = [
+      buildTurnStarted("t1", 0),
+      ...buildAgentMessage("t1", "m1", 1, "Answer"),
+      buildTurnCompleted("t1", 3, "interrupted"),
+    ];
+    const latest = [buildTurnStarted("t2", 4), ...buildAgentMessage("t2", "m2", 5, "Answer")];
+    for (const agent of [running, ended]) {
+      expectLatestDrawsAsWhole(
+        "a turn whose start was lost",
+        [...earlier, ...latest, buildTurnCompleted("t3", 7)],
+        agent,
+      );
+      expectLatestDrawsAsWhole(
+        "a late item of an earlier turn",
+        [...earlier, ...latest, ...buildAgentMessage("t1", "late", 7, "Late")],
+        agent,
+      );
     }
   });
 

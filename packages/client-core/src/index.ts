@@ -850,7 +850,6 @@ export {
   collectLatestTurns,
   findTranscriptAfterPosition,
   mergeTranscript,
-  type LatestTurns,
   type TranscriptExtent,
 } from "./threads/transcript";
 export { isThreadCopy, ThreadCopy } from "./threads/thread-copy";

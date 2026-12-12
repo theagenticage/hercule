@@ -88,39 +88,34 @@ export const classifyTranscriptPage = (
  */
 export type TranscriptExtent = "whole" | "latestTurns";
 
-/** What `collectLatestTurns` found in the rows read so far. */
-export interface LatestTurns {
-  /**
-   * The rows from the oldest `turn.started` read so far to the newest row,
-   * oldest first. Empty when no `turn.started` has been read yet.
-   */
-  readonly rows: readonly TranscriptRow[];
-  /**
-   * The rows older than `rows`, newest first, as they were read. The read
-   * of the older rows goes on from them.
-   */
-  readonly olderRowsNewestFirst: readonly TranscriptRow[];
-}
-
 /**
- * Splits rows read from the end of a transcript, newest first, at the oldest
- * `turn.started` among them: the rows from there on are whole turns, which
- * `buildThreadBlocks` draws exactly as it draws them in the whole
- * transcript. A turn's rows never come before its `turn.started`, so a cut
- * anywhere else could leave the first turn without its start, its user
- * message or the first items of a work stretch. Returns no rows when none of
- * `rowsNewestFirst` is a `turn.started`: the caller reads further back.
+ * Returns the latest whole turns among rows read from the end of a
+ * transcript, newest first, oldest first: the rows from the oldest
+ * `turn.started` among them on. `buildThreadBlocks` draws them exactly as it
+ * draws them in the whole transcript, given they stand alone. A turn's rows
+ * never come before its `turn.started`, so a cut anywhere else could leave
+ * the first turn without its start, its user message or the first items of a
+ * work stretch.
+ *
+ * Returns no rows, so the caller reads further back, when none of
+ * `rowsNewestFirst` is a `turn.started`, or when a row from there on names a
+ * turn whose `turn.started` is not among them. Such a row is an earlier
+ * turn's late row, such as its end reported after the next turn started, or
+ * belongs to a turn whose start was lost. The whole transcript tells the two
+ * apart, and the latest turns alone cannot, so they would draw a turn as cut
+ * short, running or ended where the whole transcript does not.
  */
-export const collectLatestTurns = (rowsNewestFirst: readonly TranscriptRow[]): LatestTurns => {
-  let oldestStart = -1;
-  for (let index = rowsNewestFirst.length - 1; index >= 0; index -= 1) {
-    if (rowsNewestFirst[index]!.event._tag === "turn.started") {
-      oldestStart = index;
-      break;
+export const collectLatestTurns = (
+  rowsNewestFirst: readonly TranscriptRow[],
+): readonly TranscriptRow[] => {
+  const oldestStart = rowsNewestFirst.findLastIndex((row) => row.event._tag === "turn.started");
+  const rows = rowsNewestFirst.slice(0, oldestStart + 1).reverse();
+  const started = new Set<string>();
+  for (const { event } of rows) {
+    if (event._tag === "turn.started") started.add(event.turnId);
+    else if ("turnId" in event && event.turnId !== undefined && !started.has(event.turnId)) {
+      return [];
     }
   }
-  return {
-    rows: rowsNewestFirst.slice(0, oldestStart + 1).reverse(),
-    olderRowsNewestFirst: rowsNewestFirst.slice(oldestStart + 1),
-  };
+  return rows;
 };

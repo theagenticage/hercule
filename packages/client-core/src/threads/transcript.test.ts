@@ -73,8 +73,9 @@ describe("transcript", () => {
     expect(classifyTranscriptPage(held, [])).toBe("replacedLog");
   });
 
-  it("splits rows read newest first at the oldest turn start among them", () => {
-    const buildItemRow = (position: number): TranscriptRow => ({
+  it("finds the latest whole turns among rows read newest first, only when they stand alone", () => {
+    /** A row at `position` that ends the turn `turnId`, which `buildRow(n)` starts as `tn`. */
+    const buildEndRow = (position: number, turnId: string): TranscriptRow => ({
       position,
       at: "2026-09-08T10:00:00.000Z",
       event: {
@@ -82,27 +83,24 @@ describe("transcript", () => {
         eventId: `e${position}`,
         sessionId: "01a06d02-b100-7000-8000-000000000001",
         at: "2026-09-08T10:00:00.000Z",
-        turnId: "t",
+        turnId,
         state: "completed",
       },
     });
-    // Newest first: 9 and 8 belong to the turn started at 7, 6 to the turn started at 5.
-    const newestFirst = [
-      buildItemRow(9),
-      buildItemRow(8),
-      buildRow(7),
-      buildItemRow(6),
-      buildRow(5),
-      buildItemRow(4),
-      buildItemRow(3),
-    ];
-    const latest = collectLatestTurns(newestFirst);
-    expect(listPositions(latest.rows)).toEqual([5, 6, 7, 8, 9]);
-    expect(listPositions(latest.olderRowsNewestFirst)).toEqual([4, 3]);
+    // Newest first: the turn started at 7 ends at 8, the one started at 5 at
+    // 6, and 4 ends a turn started before the rows read.
+    const read = [buildEndRow(8, "t7"), buildRow(7), buildEndRow(6, "t5"), buildRow(5)];
+    expect(listPositions(collectLatestTurns([...read, buildEndRow(4, "t1")]))).toEqual([
+      5, 6, 7, 8,
+    ]);
 
     // No turn start read yet: nothing can be shown whole.
-    const none = collectLatestTurns([buildItemRow(9), buildItemRow(8)]);
-    expect(none.rows).toEqual([]);
-    expect(listPositions(none.olderRowsNewestFirst)).toEqual([9, 8]);
+    expect(collectLatestTurns([buildEndRow(9, "t1")])).toEqual([]);
+
+    // A row naming a turn whose start the rows do not hold: an earlier
+    // turn's late end, or a turn whose start was lost. Only the earlier
+    // rows can tell, so nothing is shown until they are read.
+    expect(collectLatestTurns([buildEndRow(9, "t1"), ...read])).toEqual([]);
+    expect(collectLatestTurns([buildEndRow(9, "t1"), ...read, buildRow(1)])).toHaveLength(6);
   });
 });
