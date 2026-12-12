@@ -48,6 +48,8 @@
   color: var(--fail-ink);
   background: var(--fail-tint);
   font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
   font-size: var(--t-11);
   line-height: var(--line-16);
   overflow-wrap: anywhere;
