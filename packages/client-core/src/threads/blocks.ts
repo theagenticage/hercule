@@ -907,7 +907,9 @@ const findFaceAgent = (
  * last line. Each block is keyed by its input, is marked `sending`, and
  * names the session whose agent sent it, when another session's agent did
  * (`readInputSender`). `rows` are the transcript rows `blocks` were built
- * from: they decide whether the oldest input is the session's first message.
+ * from, and `extent` how much of the transcript they are: they decide
+ * whether the oldest input is the session's first message
+ * (`splitSendingTexts`).
  *
  * Returns `blocks` itself when nothing is sending, so a memoized list keeps
  * its identity.
@@ -916,9 +918,10 @@ export const appendSendingMessages = (
   blocks: readonly ThreadBlock[],
   sending: readonly Input[],
   rows: readonly TranscriptRow[],
+  extent: TranscriptExtent = "whole",
 ): readonly ThreadBlock[] => {
   if (sending.length === 0) return blocks;
-  const sentTexts = splitSendingTexts(rows, sending);
+  const sentTexts = splitSendingTexts(rows, sending, extent);
   const messages = sending.map((input, index): UserBlock => {
     const senderSessionId = readInputSender(input);
     return {

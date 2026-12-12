@@ -209,6 +209,7 @@ export const useLiveThreadBlocks = (
             threadBlocks,
             splitQueuedInputs(session, queued ?? []).sending,
             rows,
+            extent,
           ),
         }
       : splitSubagentBrief(threadBlocks);
