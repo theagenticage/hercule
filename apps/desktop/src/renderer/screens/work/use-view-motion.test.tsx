@@ -3,12 +3,12 @@
  * pressed control anchored on screen and launches/reuses fold flights.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { useRef, useState, type JSX } from "react";
 import { buildBoardFolds, buildLane, type ArrangedBoard } from "@hercule/client-core/work";
 import { findBody } from "../../app/motion";
 import { useViewMotion } from "./use-view-motion";
-import type { WorkView } from "./use-work-view";
+import { useWorkView, type WorkView } from "./use-work-view";
 
 const NO_ROWS = { findLane: () => undefined };
 const CORE_LANE = buildLane("core", "Core", "core", []);
@@ -181,6 +181,24 @@ function LaneWithRowBoard(): JSX.Element {
 }
 
 describe("useViewMotion", () => {
+  it("keeps every function it returns when only the current card moves, so a J draws no lane, cell or menu again", () => {
+    const scrollRef = { current: null };
+    const listedInitiativeIds: readonly string[] = [];
+    const { result } = renderHook(() =>
+      useViewMotion(useWorkView("work-view-motion-test", listedInitiativeIds), scrollRef, NO_ROWS),
+    );
+    const before = result.current;
+    act(() => {
+      before.setCurrentCard({ laneId: "core", cardId: "ticket" });
+    });
+    expect(result.current.currentCard).toEqual({ laneId: "core", cardId: "ticket" });
+    const functions = Object.entries(before).filter(([, value]) => typeof value === "function");
+    expect(functions.length).toBeGreaterThan(0);
+    for (const [name, value] of functions) {
+      expect(result.current[name as keyof WorkView], name).toBe(value);
+    }
+  });
+
   it("toggleCell keeps the toggle button anchored on open & close and launches flight cards on close", () => {
     const { getByTestId, container, unmount } = render(<CellBoard />);
     const scroller = getByTestId("scroller");

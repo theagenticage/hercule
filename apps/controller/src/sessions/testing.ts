@@ -153,6 +153,12 @@ export const carriesInput = (frame: ControllerMessage): frame is FrameCarryingIn
 
 /** A fake runner's end of the socket. It answers pings and probes by itself. */
 export interface Wire {
+  /**
+   * Makes this runner answer every later probe signed in, for a runner whose
+   * fleet started it signed out (`FleetOptions.signedOut`), like a login made
+   * on the machine outside Hercule.
+   */
+  readonly signIn: () => void;
   readonly send: (message: RunnerWireFrame) => void;
   readonly frames: ReadonlyArray<ControllerMessage>;
   readonly close: () => void;
@@ -239,7 +245,8 @@ const decodeFrame = (raw: unknown): ControllerMessage =>
 /**
  * Opens the socket with a runner credential, sends the hello with
  * `capabilities`, and answers every probe with a signed-in report, so the
- * controller can place sessions on this runner. Without `capabilities` it
+ * controller can place sessions on this runner. With `signedOut`, probes are
+ * answered signed out until `signIn` is called. Without `capabilities` it
  * lists those of a runner of this build: `CURRENT_CAPABILITIES`, and the fork
  * capability of each adapter in `facts`, as every adapter of this build forks.
  */
@@ -252,8 +259,10 @@ const dial = (
     ...CURRENT_CAPABILITIES,
     ...facts.adapters.map(buildForkCapability),
   ],
+  signedOut = false,
 ): Promise<Wire> =>
   new Promise((resolve, reject) => {
+    let signedIn = !signedOut;
     const socket = new WebSocket(buildRunnerSocketUrl(base), {
       headers: { authorization: `Bearer ${credential}` },
     });
@@ -354,7 +363,14 @@ const dial = (
           providerAccountId: request.harnessAccount.providerAccountId,
           // Newer than the floor of every shipped harness, because a runner
           // with an older harness is not placed on.
-          result: { harnessVersion: "99.0.0", auth: { status: "ok" }, models, usage: null },
+          result: signedIn
+            ? { harnessVersion: "99.0.0", auth: { status: "ok" }, models, usage: null }
+            : {
+                harnessVersion: "99.0.0",
+                auth: { status: "unauthenticated", message: "Not logged in · Please run /login" },
+                models: [],
+                usage: null,
+              },
         });
       }
     };
@@ -373,6 +389,9 @@ const dial = (
         facts,
       });
       resolve({
+        signIn: () => {
+          signedIn = true;
+        },
         frames,
         send: writeMessage,
         close: () => socket.close(),
@@ -407,8 +426,8 @@ const dial = (
 
 /**
  * Waits until every Provider Account has been probed on this runner in its
- * default harness and its Model Catalog read has ended, and returns the
- * accounts. A sweep probes every harness an account can run in, so an account
+ * default harness and, when the probe found it signed in, its Model Catalog
+ * read has ended, and returns the accounts. A sweep probes every harness an account can run in, so an account
  * may hold more than one snapshot.
  *
  * The catalog read is a probe of its own that runs after the sweep and stores
@@ -424,11 +443,18 @@ const waitForEveryAccountProbed = async (
   waitUntil("probed every account", async () => {
     const response = await get(base, "/api/v1/provider-accounts", token);
     const accounts = (await response.json()) as ReadonlyArray<ProviderAccount>;
-    return accounts.every(
-      (account) =>
-        account.snapshots.some((snapshot) => snapshot.harnessId === account.defaultHarnessId) &&
-        (account.catalogReadAt !== null || account.catalogError !== null),
-    )
+    return accounts.every((account) => {
+      const probed = account.snapshots.find(
+        (snapshot) => snapshot.harnessId === account.defaultHarnessId,
+      );
+      // A runner that connects reads no catalog of an account it is not signed in to.
+      return (
+        probed !== undefined &&
+        (probed.auth.status !== "ok" ||
+          account.catalogReadAt !== null ||
+          account.catalogError !== null)
+      );
+    })
       ? accounts
       : undefined;
   });
@@ -549,6 +575,12 @@ export type FleetOptions = Omit<ServerOptions, "plugins" | "readLocalRunnerId"> 
    * runner lists those of a runner of this build.
    */
   readonly capabilities?: ReadonlyArray<string>;
+  /**
+   * Starts the fleet's first runner signed out of every account, until its
+   * `wire.signIn()` is called. Every account's first catalog read then fails,
+   * as for an account added before it was signed in.
+   */
+  readonly signedOut?: true;
 };
 
 /**
@@ -561,7 +593,7 @@ export type FleetOptions = Omit<ServerOptions, "plugins" | "readLocalRunnerId"> 
  */
 export const withFleet = (
   body: (arranged: Arranged) => Promise<void>,
-  { facts, models, firstRunnerIsLocal, capabilities, ...server }: FleetOptions,
+  { facts, models, firstRunnerIsLocal, capabilities, signedOut, ...server }: FleetOptions,
 ): Promise<void> => {
   // The runner's id is known only once it joins, after the server is up.
   let localRunnerId: string | undefined;
@@ -580,7 +612,14 @@ export const withFleet = (
     // Before the runner connects, because a runner is probed for the accounts
     // that exist when it connects.
     await arrangeAccountPerHarness(harness);
-    const wire = await dial(harness.base, answer.credential, facts, models, capabilities);
+    const wire = await dial(
+      harness.base,
+      answer.credential,
+      facts,
+      models,
+      capabilities,
+      signedOut === true,
+    );
     // A real runner reports its sessions right after its hello (none, on a
     // fresh connection). Most tests want dispatch working from their first
     // line, so this sends that report for them. A test that needs the gap
