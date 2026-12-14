@@ -166,7 +166,8 @@ export function SidePane({
   }).data;
   const workspace = useQuery({
     ...workspacesQuery(client),
-    select: (page: Listed<Workspace>) => page.items.find((each) => each.id === workspaceId),
+    select: (workspaces: readonly Workspace[]) =>
+      workspaces.find((each) => each.id === workspaceId),
   }).data;
   const resources =
     useQuery({ ...resourcesQuery(client), select: pickResources }).data ?? NO_RESOURCES;

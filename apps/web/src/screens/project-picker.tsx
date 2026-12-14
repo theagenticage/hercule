@@ -39,7 +39,7 @@ export function ProjectPicker({
   const navigate = useNavigate();
   const projects = useQuery(projectsQuery(client)).data?.items ?? [];
   const resources = useQuery(resourcesQuery(client)).data?.items ?? [];
-  const workspaces = useQuery(workspacesQuery(client)).data?.items ?? [];
+  const workspaces = useQuery(workspacesQuery(client)).data ?? [];
   const sessions = useQuery(sessionsQuery(client)).data?.items ?? [];
   const rows = buildProjectPickerRows({ projects, resources, workspaces, sessions });
 

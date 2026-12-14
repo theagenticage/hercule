@@ -74,7 +74,7 @@ export function ThreadsFace({
   const sessions = useQuery(sessionsQuery(client)).data?.items ?? [];
   const projects = useQuery(projectsQuery(client)).data?.items ?? [];
   const resources = useQuery(resourcesQuery(client)).data?.items ?? [];
-  const workspaces = useQuery(workspacesQuery(client)).data?.items ?? [];
+  const workspaces = useQuery(workspacesQuery(client)).data ?? [];
   const runnersRead = useQuery(runnersQuery(client)).data;
   const runners = runnersRead?.items ?? [];
   const assistants = useQuery(assistantsQuery(client)).data?.items ?? [];

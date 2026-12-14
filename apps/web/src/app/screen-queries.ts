@@ -178,14 +178,18 @@ export const resourcesQuery = (client: HerculeClient) =>
   });
 
 /**
- * Reads every workspace in a single page. The composer's menu lists them, the
- * sidebar groups by them, and the branch lists come from them. Disposed
+ * Reads every workspace, following the cursor to the last page. The composer's
+ * menu lists them and the sidebar groups and labels threads by them. Disposed
  * workspaces are included, because a thread that ended in one still shows it.
+ *
+ * Every page is read because the controller lists the newest first: a repo's
+ * main workspace, made when the repo was set up, is among the oldest, and a
+ * first page alone would drop it once threads had made enough worktrees.
  */
 export const workspacesQuery = (client: HerculeClient) =>
   queryOptions({
     queryKey: queryKeys.workspaces(),
-    queryFn: () => client.workspace.query({ query: { limit: MAX_PAGE_LIMIT } }),
+    queryFn: () => readEveryPage((page) => client.workspace.query({ query: page })),
   });
 
 /** Reads one workspace; its live topic invalidates the query after changes. */

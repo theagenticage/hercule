@@ -112,8 +112,8 @@ export function useThreadCard(
   const sessions = useQuery({ ...sessionsQuery(client), select: selectSessions }).data;
 
   const selectWorkspace = useCallback(
-    (page: Listed<Workspace>) => {
-      const workspace = page.items.find((each) => each.id === workspaceId);
+    (workspaces: readonly Workspace[]) => {
+      const workspace = workspaces.find((each) => each.id === workspaceId);
       return workspace === undefined ? undefined : pickCardWorkspace(workspace);
     },
     [workspaceId],
