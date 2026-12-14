@@ -148,6 +148,18 @@ export const macUserQuery = (bridge: Bridge) =>
   });
 
 /**
+ * Reads whether this device notifies a Thread's turn that finishes or fails
+ * while the window is not focused. Only Settings > System changes it, and it
+ * writes the cached value after each save.
+ */
+export const turnResultNotificationsQuery = (bridge: Bridge) =>
+  queryOptions({
+    queryKey: ["turn-result-notifications"],
+    queryFn: () => bridge.turnResultNotifications.read(),
+    ...KEPT_BRIDGE_READ_OPTIONS,
+  });
+
+/**
  * The options of every read the live connection keeps current: the sidebar's
  * and the open thread's. Such a read is never fetched again because time
  * passed, the window got focus or the network came back. It is fetched again
@@ -1237,6 +1249,18 @@ export const triggersQuery = (client: HerculeClient) =>
     queryKey: queryKeys.triggers(),
     queryFn: () => readEveryPage((page) => client.trigger.query({ query: page })),
     ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads the user's triage, with its last run (Settings > Triage). Its key
+ * sits under the `runs` prefix, so a push on the `run` topic reads it again
+ * while the section is open.
+ */
+export const triageQuery = (client: HerculeClient) =>
+  queryOptions({
+    queryKey: queryKeys.triage(),
+    queryFn: () => client.triage.read(),
+    ...READ_ON_OPEN_OPTIONS,
   });
 
 /** How many of a workflow's newest runs its strip in the workflow list shows. */

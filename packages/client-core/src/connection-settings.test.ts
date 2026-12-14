@@ -60,19 +60,28 @@ describe("connection health, activity summary, and type descriptions", () => {
   it("describes health states, summarizes hourly activity, and formats connection types", () => {
     expect(describeConnectionHealth({ status: "connected" })).toEqual({
       text: "healthy",
-      failing: false,
+      tone: "plain",
     });
-    expect(describeConnectionHealth({ status: "needs-reauth" })).toEqual({
+    const gap = "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec.";
+    expect(describeConnectionHealth({ status: "connected", sourceWarning: gap })).toEqual({
+      text: gap,
+      tone: "attention",
+    });
+    expect(describeConnectionHealth({ status: "needs-reauth", sourceWarning: gap })).toEqual({
       text: "needs sign-in",
-      failing: false,
+      tone: "plain",
     });
     expect(describeConnectionHealth({ status: "disabled" })).toEqual({
       text: "disabled",
-      failing: false,
+      tone: "plain",
     });
     expect(
-      describeConnectionHealth({ status: "error", statusDetail: "rate limited by GitHub" }),
-    ).toEqual({ text: "rate limited by GitHub", failing: true });
+      describeConnectionHealth({
+        status: "error",
+        statusDetail: "rate limited by GitHub",
+        sourceWarning: gap,
+      }),
+    ).toEqual({ text: "rate limited by GitHub", tone: "fail" });
     expect(describeConnectionHealth({ status: "error" }).text).toBe("error");
     expect(describeConnectionHealth({ status: "error", statusDetail: "  " }).text).toBe("error");
 

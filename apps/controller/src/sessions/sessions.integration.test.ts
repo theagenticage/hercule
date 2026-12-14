@@ -68,6 +68,7 @@ import { UUID_PATTERN, withTransaction } from "../db";
 import { buildHarnessDefinition, buildPluginWithProviderPerHarness } from "../plugins/testing";
 import { importTestSkill } from "../skills/testing";
 import { sessionRepository } from "./repository";
+import { OLDER_RUNNER_AGE_LIMIT_MS } from "./options";
 import {
   CURRENT_CAPABILITIES,
   listFrames,
@@ -598,7 +599,7 @@ describe("session.spawn", () => {
         coordination: expect.stringMatching(
           /^This thread leads the Task \u201CFix the login bug\u201D on /,
         ) as unknown,
-        timeouts: { inactivityMs: 1_800_000, absoluteMs: 28_800_000 },
+        timeouts: { inactivityMs: 1_800_000, absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS },
       });
       await waitForSession(arranged, session.id, (one) => one.status === "busy");
       expect((await listInputs(arranged, session.id))[0]).toMatchObject({
@@ -3985,17 +3986,19 @@ const setControllerSettings = async (
 };
 
 describe("the timeouts a session starts with", () => {
-  it("uses the values from the settings, converted from minutes to milliseconds", async () => {
+  it("uses the values from the settings, converted from minutes to milliseconds, and the age limit only older runners read", async () => {
     await withFleet(async (arranged) => {
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 5,
-        "session.absoluteTimeoutMinutes": 60,
       });
 
       await spawnSessionOrFail(arranged, { prompt: "hello" });
 
       const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-      expect(start.spec.timeouts).toEqual({ inactivityMs: 300_000, absoluteMs: 3_600_000 });
+      expect(start.spec.timeouts).toEqual({
+        inactivityMs: 300_000,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+      });
     });
   });
 
@@ -4003,14 +4006,12 @@ describe("the timeouts a session starts with", () => {
     await withFleet(async (arranged) => {
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 5,
-        "session.absoluteTimeoutMinutes": 60,
       });
       const parent = await startAndEndSession(arranged, "hello");
       // Changed after the parent started, so a continue that copied the
       // parent's timeouts would start with the old values.
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 10,
-        "session.absoluteTimeoutMinutes": 120,
       });
 
       const response = await continueSession(arranged, parent.id, {
@@ -4020,8 +4021,14 @@ describe("the timeouts a session starts with", () => {
       expect(response.status, await response.clone().text()).toBe(200);
 
       const starts = await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 2);
-      expect(starts[0]!.spec.timeouts).toEqual({ inactivityMs: 300_000, absoluteMs: 3_600_000 });
-      expect(starts[1]!.spec.timeouts).toEqual({ inactivityMs: 600_000, absoluteMs: 7_200_000 });
+      expect(starts[0]!.spec.timeouts).toEqual({
+        inactivityMs: 300_000,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+      });
+      expect(starts[1]!.spec.timeouts).toEqual({
+        inactivityMs: 600_000,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+      });
     });
   });
 });
@@ -7096,6 +7103,49 @@ describe("the seen mark at creation and the last turn end", () => {
           yield* Fiber.interrupt(announced.fiber);
         }),
       );
+    });
+  });
+
+  it("records how the last turn ended: as the harness reported it, as failed when a crash cuts it off, as interrupted when a stop does, and keeps it across an exit between turns", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      expect((await readSession(arranged, thread.id)).lastTurnState).toBe("completed");
+
+      // A failed and an interrupted turn are stored as reported.
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5, "failed");
+      await waitForSession(arranged, thread.id, (one) => one.lastTurnState === "failed");
+      reportTurnStarted(arranged, thread.id, 6);
+      reportTurnCompleted(arranged, thread.id, 7, "interrupted");
+      const interrupted = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => one.lastTurnState === "interrupted",
+      );
+
+      // An exit between turns leaves the last turn as it was.
+      const exited = await endSession(arranged, interrupted, 8);
+      expect(exited.lastTurnState).toBe("interrupted");
+      expect(exited.lastTurnEndedAt).toBe(interrupted.lastTurnEndedAt);
+
+      // A crash in the middle of a turn ends it as failed, a stop as interrupted.
+      for (const [reason, state] of [
+        ["crash", "failed"],
+        ["stopped", "interrupted"],
+      ] as const) {
+        const busy = await startIdleSession(arranged, reason);
+        reportTurnStarted(arranged, busy.id, 4);
+        await waitForSession(arranged, busy.id, (one) => one.status === "busy");
+        reportEvent(arranged.wire, 5, {
+          eventId: crypto.randomUUID(),
+          sessionId: busy.id,
+          at,
+          _tag: "session.exited",
+          reason,
+        });
+        const ended = await waitForSession(arranged, busy.id, (one) => one.status === "exited");
+        expect(ended.lastTurnState, reason).toBe(state);
+      }
     });
   });
 
