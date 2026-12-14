@@ -26,8 +26,9 @@
  * It also holds `run` and `notification`, but only while the window is
  * visible (see `VISIBLE_SHELL_TOPICS`).
  *
- * Each push invalidates the query keys it lists. The screens never deal with
- * the socket.
+ * Each push invalidates the query keys it lists, except that a push about one
+ * updated workspace reads that workspace into the list instead of the whole
+ * list (`invalidateForWorkspacePush`). The screens never deal with the socket.
  *
  * Projects and resources have no live topic yet (#279 adds
  * them). After a reconnect, pushes may have been lost while the connection
@@ -40,12 +41,14 @@ import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import {
+  invalidateForWorkspacePush,
   invalidateWithoutCancelling,
   isAwaitingFirstPush,
   onAwaitingFirstPushChange,
   queryKeys,
   subscribeAwaitingFirstPush,
   writeSessionActivity,
+  type HerculeClient,
   type Live,
   type LiveInvalidatePush,
   type LiveQueryKey,
@@ -230,7 +233,11 @@ const SHELL_TOPICS: readonly MutableLiveTopic[] = [
  *   drop often follows a Mac's sleep, which a timer may not have counted.
  *   The first connection does neither: the loader has just read the lists.
  */
-export const useLiveConnection = (live: Live, queryClient: QueryClient): void => {
+export const useLiveConnection = (
+  live: Live,
+  queryClient: QueryClient,
+  client: HerculeClient,
+): void => {
   const router = useRouter();
   // The runs and the notifications, while the window is visible. These are
   // the only subscriptions on the two topics: the screens rely on them.
@@ -239,7 +246,8 @@ export const useLiveConnection = (live: Live, queryClient: QueryClient): void =>
   useEffect(() => {
     const unsubscribes = SHELL_TOPICS.map((topic) =>
       live.subscribe(topic, (keys, push) => {
-        invalidateForPush(queryClient, topic, keys, push);
+        if (topic === "workspace") invalidateForWorkspacePush(queryClient, client, keys, push);
+        else invalidateForPush(queryClient, topic, keys, push);
       }),
     );
 
@@ -262,7 +270,7 @@ export const useLiveConnection = (live: Live, queryClient: QueryClient): void =>
       stopFollowingStatus();
       void live.stop();
     };
-  }, [live, queryClient, router]);
+  }, [live, queryClient, client, router]);
 };
 
 /**
