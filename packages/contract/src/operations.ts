@@ -245,6 +245,11 @@ const TABLE = {
     method: "GET",
     path: "/api/v1/notifications",
   },
+  "notification.count": {
+    requires: "notification.read",
+    method: "GET",
+    path: "/api/v1/notifications/count",
+  },
   "notification.read": {
     requires: "notification.read",
     method: "GET",
