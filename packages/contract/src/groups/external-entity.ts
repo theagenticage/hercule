@@ -220,18 +220,24 @@ export const EntityConflict = Schema.Struct({
 export type EntityConflict = Schema.Schema.Type<typeof EntityConflict>;
 
 /**
- * One link between peers: a pair that a source reports or a person made, once,
- * under its firmest claim (`source`, then `person`). A pair that only text
- * mentions is no link; it is an `EntityHint`.
+ * One link between peers: a pair that a source reports, a person made or an
+ * agent made, once, under its firmest claim (`source`, then `person`, then
+ * `agent`). A pair that only text mentions is no link; it is an `EntityHint`.
  */
 export const EntityLink = Schema.Struct({
   fromRef: ExternalRef,
   toRef: ExternalRef,
-  /** The firmest claim, for the hover. It names only a plugin or an actor, never a Connection. */
+  /**
+   * The firmest claim, for the hover. It names only a plugin or an actor,
+   * never a Connection. An `agent` claim's actor is the session that made it,
+   * and `agentName` the name of the Agent that session ran as, such as
+   * "Triage", when it ran as one that still exists.
+   */
   claim: Schema.Struct({
-    type: Schema.Literals(["source", "person"]),
+    type: Schema.Literals(["source", "person", "agent"]),
     plugin: Schema.optionalKey(PluginId),
     actor: Schema.optionalKey(Actor),
+    agentName: Schema.optionalKey(bounded(1, 128)),
   }),
   /**
    * True when a person also claims this pair (`externalEntity.link`), whatever
@@ -1793,27 +1799,52 @@ export const EntityLinkInput = Schema.Struct({
 export type EntityLinkInput = Schema.Schema.Type<typeof EntityLinkInput>;
 
 /**
+ * The input of `unlink`: that of `link`, and `undoesLink`, true when the call
+ * undoes the user's `link` for the targets in its `created`. Then the user's
+ * own claim is taken back and an agent's claim stays current, whichever was
+ * made first: undoing a link is not "Not related". A target with no claim of
+ * the user's had its agent claim restored by that link, and it is refused
+ * again. A session takes back agent claims either way.
+ */
+export const EntityUnlinkInput = Schema.Struct({
+  ...EntityLinkInput.fields,
+  undoesLink: Schema.optionalKey(Schema.Boolean),
+});
+
+export type EntityUnlinkInput = Schema.Schema.Type<typeof EntityUnlinkInput>;
+
+/**
  * What `link` returns. `created` lists the targets whose claim this call
- * wrote, in the order of `toRefs`. A target the user had already linked to
+ * wrote, in the order of `toRefs`. A target the caller had already linked to
  * `fromRef`, in either direction, is left out: nothing changed for it. A
  * caller that wants to undo the call unlinks only the targets in `created`.
+ * When the user links a pair they called "Not related" after an agent linked
+ * it, the agent's claim is restored rather than a claim of the user's written,
+ * and the target is in `created`.
+ *
+ * `refused` lists, for a session, the targets the user called "Not related"
+ * to `fromRef` after an agent linked them. An agent never links such a pair
+ * again, so nothing was written for them. It is absent when there are none,
+ * so it is always absent for the user, and a client still reads the answer
+ * of a controller from before agents could link.
  */
 export const EntityLinkResult = Schema.Struct({
   created: atMost(ExternalRef, MAX_INBOX_MOVED_THINGS),
+  refused: Schema.optionalKey(atMost(ExternalRef, MAX_INBOX_MOVED_THINGS)),
 });
 
 export type EntityLinkResult = Schema.Schema.Type<typeof EntityLinkResult>;
 
 /**
- * What `unlink` returns for one target. `removed` is false when the user had
- * made no link between the two. `remaining` is the firmest claim still
- * joining them, when a source or a text claim is left: only the user's own
- * claim can be removed.
+ * What `unlink` returns for one target. `removed` is false when the caller
+ * had no claim it may take back between the two: the user takes back their
+ * own claims and every agent's, a session only an agent's. `remaining` is the
+ * firmest claim still joining them, when one is left.
  */
 export const EntityUnlinkedPair = Schema.Struct({
   toRef: ExternalRef,
   removed: Schema.Boolean,
-  remaining: Schema.optionalKey(Schema.Literals(["source", "person", "text"])),
+  remaining: Schema.optionalKey(Schema.Literals(["source", "person", "agent", "text"])),
 });
 
 export type EntityUnlinkedPair = Schema.Schema.Type<typeof EntityUnlinkedPair>;
@@ -2101,14 +2132,16 @@ export const externalEntity = HttpApiGroup.make("externalEntity")
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     /**
-     * Removes the user's own claim between one thing and each of several, in
-     * either direction, in one transaction, and says per target whether one
-     * was removed and what is left. A claim a source made stays. A target
-     * given twice fails `InvalidState`. User only.
+     * Takes back the links between one thing and each of several, in either
+     * direction, in one transaction, and says per target whether one was
+     * removed and what is left. The user removes their own claims and calls
+     * every agent's Not related, unless `undoesLink` says the call undoes a
+     * link; a session with `entity.link` removes only agents' claims. A claim
+     * a source made stays. A target given twice fails `InvalidState`.
      * The refs travel in a body because they hold `:`, `/` and `#`.
      */
     HttpApiEndpoint.post("unlink", "/external-entities/links/remove", {
-      payload: EntityLinkInput,
+      payload: EntityUnlinkInput,
       success: EntityUnlinkResult,
       error: [Unauthenticated, Forbidden, Validation, InvalidState, Internal],
     }),

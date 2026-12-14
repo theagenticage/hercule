@@ -440,12 +440,12 @@ const TABLE = {
     path: "/api/v1/external-entities/add-to-work",
   },
   "externalEntity.link": {
-    requires: "task.update",
+    requires: "entity.link",
     method: "POST",
     path: "/api/v1/external-entities/links",
   },
   "externalEntity.unlink": {
-    requires: "task.update",
+    requires: "entity.link",
     method: "POST",
     path: "/api/v1/external-entities/links/remove",
   },
