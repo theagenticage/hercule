@@ -139,6 +139,7 @@ const COMMANDS: Record<string, string> = {
 
   "notification.query": "notification list",
   "notification.read": "notification read",
+  "notification.count": "notification count",
   "notification.create": "notification create",
   "notification.withdraw": "notification withdraw",
   "permission.decide": "permission decide",
@@ -379,6 +380,9 @@ const COMMANDS: Record<string, string> = {
   "reviewComment.delete": "review-comment delete",
 
   "transcript.read": "transcript read",
+  "triage.read": "triage read",
+  "triage.setUp": "triage set-up",
+  "triage.update": "triage update",
   "transcript.query": "transcript list",
 
   "controller.read": "controller read",

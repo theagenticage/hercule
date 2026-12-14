@@ -26,6 +26,7 @@ import {
   createNotFoundError,
   decodeAnswerOperation,
   DEFAULT_PAGE_LIMIT,
+  NOTIFICATION_COUNT_CAP,
   NOTIFICATION_SORT_FIELDS,
   NotificationFilter,
   NotificationWithdrawInput,
@@ -42,6 +43,8 @@ import {
   type Notification,
   type NotificationAction,
   type NotificationActInput,
+  type NotificationCount,
+  type NotificationCountInput,
   type NotificationProducer,
   type SortDirection,
   type Unauthenticated,
@@ -266,6 +269,18 @@ const make = Effect.gen(function* () {
           items: caller._tag === "user" ? yield* Effect.forEach(items, addDescribeLines) : items,
           ...(listing.nextCursor === undefined ? {} : { nextCursor: listing.nextCursor }),
         };
+      }),
+
+    /**
+     * Counts the notifications created at or after `since`, or all of them,
+     * up to `NOTIFICATION_COUNT_CAP`, without reading them.
+     */
+    count: (
+      input: NotificationCountInput,
+    ): Effect.Effect<NotificationCount, Unauthenticated | Forbidden | SqlError> =>
+      Effect.gen(function* () {
+        yield* requireGrant("notification.count");
+        return { count: yield* notifications.count(input.since, NOTIFICATION_COUNT_CAP) };
       }),
 
     /**

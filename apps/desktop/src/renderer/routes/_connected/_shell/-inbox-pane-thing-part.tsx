@@ -18,6 +18,7 @@ import {
   listPaneAsks,
   listPaneHistory,
   listPaneLinks,
+  type InboxLinkEnd,
   type PaneAskChoice,
   type PaneAskMove,
 } from "@hercule/client-core/inbox";
@@ -55,6 +56,8 @@ export interface InboxPaneMoves {
   readonly onHandOff: () => void;
   /** Starts the search for a thing to link this one to. */
   readonly onLink: () => void;
+  /** Takes back the link between two things (Unlink, or Not related for an agent's), with an undo. */
+  readonly onUnlink: (first: InboxLinkEnd, second: InboxLinkEnd) => void;
 }
 
 /**
@@ -205,6 +208,13 @@ export function InboxPaneThingPart({
         ref={scrollRef}
         onViewTask={moves.onViewTask}
         onGoTo={moves.onGoTo}
+        onUnlink={(link) => {
+          moves.onUnlink(thing, {
+            ref: link.ref,
+            identifier: link.identifier ?? "",
+            title: link.title,
+          });
+        }}
       />
       <InboxPaneFooter
         isOnTask={thing.task !== undefined}

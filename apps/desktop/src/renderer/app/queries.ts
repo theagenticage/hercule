@@ -6,6 +6,7 @@
  * uses.
  */
 import {
+  hashKey,
   infiniteQueryOptions,
   keepPreviousData,
   noop,
@@ -14,6 +15,7 @@ import {
   type EnsureInfiniteQueryDataOptions,
   type InfiniteData,
   type EnsureQueryDataOptions,
+  type Query,
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -22,6 +24,7 @@ import {
   collectRunningTurnRows,
   collectSenderSessionIds,
   classifyTranscriptPage,
+  collectLatestTurns,
   detectLocalRunner,
   findTranscriptAfterPosition,
   isNotFound,
@@ -33,11 +36,13 @@ import {
   queryKeys,
   readEveryPage,
   readSenderSession,
+  readUnseenNotificationCount,
   type BranchSearch,
   type HerculeClient,
   type MessagePage,
   type MessagePages,
   type ThreadCopy,
+  type TranscriptExtent,
   waitForOptionalReads,
 } from "@hercule/client-core";
 import { WALK_CATCH_UP_SECONDS } from "../office/engine/contracts";
@@ -144,6 +149,18 @@ export const macUserQuery = (bridge: Bridge) =>
   queryOptions({
     queryKey: ["mac-user"],
     queryFn: () => bridge.macUser.read(),
+    ...KEPT_BRIDGE_READ_OPTIONS,
+  });
+
+/**
+ * Reads whether this device notifies a Thread's turn that finishes or fails
+ * while the window is not focused. Only Settings > System changes it, and it
+ * writes the cached value after each save.
+ */
+export const turnResultNotificationsQuery = (bridge: Bridge) =>
+  queryOptions({
+    queryKey: ["turn-result-notifications"],
+    queryFn: () => bridge.turnResultNotifications.read(),
     ...KEPT_BRIDGE_READ_OPTIONS,
   });
 
@@ -281,7 +298,10 @@ export const liveAgentSessionsQuery = (client: HerculeClient) => {
  * this read (`useRunnerSessionCounts`). The read follows the cursor to the
  * last page, and its key sits under the `sessions` prefix, so a push on the
  * `session` topic, which the shell holds, reads it again while a Fleet screen
- * is open.
+ * is open. A push about one session the list holds, such as a turn that
+ * started or ended, reads that session alone and writes it into the list
+ * (`invalidateForSessionPush`), so a working agent costs one small read per
+ * change, not every open session.
  *
  * While no Fleet screen is open, a push only marks the read out of date and
  * sends no request (`invalidateWithoutCancelling` reads only active queries).
@@ -1036,6 +1056,27 @@ export const inboxCountQuery = (client: HerculeClient) =>
   });
 
 /**
+ * Counts the notifications created since `since`, the marker of the user's
+ * last visit to the Notifications screen, or all of them without it, up to
+ * the cap above which the sidebar reads "99+". The controller counts them
+ * without sending them. A push on `notification` reads it again, and a visit,
+ * which moves the marker, reads it under a new key.
+ *
+ * It is not shell data, though the sidebar draws it on every screen. The
+ * Notifications row reads it without suspending and draws no count until it
+ * answers, so the shell's first paint never waits on it and a failed read
+ * never fails the shell. It keeps Query's usual lifetime, so the count under
+ * a marker a visit has moved past leaves the cache five minutes later,
+ * instead of one entry piling up per visit in a window left open for days.
+ */
+export const unseenNotificationCountQuery = (client: HerculeClient, since: string | undefined) =>
+  queryOptions({
+    queryKey: queryKeys.unseenNotificationCount(since),
+    queryFn: () => readUnseenNotificationCount(client, since),
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
  * Reads what the Add to Work sheet lists before the user types: the things
  * that concern them and have no Task yet, under `contextRef` when the sheet
  * has a context chosen. A push on the `externalEntity` topic reads it again,
@@ -1237,6 +1278,18 @@ export const triggersQuery = (client: HerculeClient) =>
     queryKey: queryKeys.triggers(),
     queryFn: () => readEveryPage((page) => client.trigger.query({ query: page })),
     ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads the user's triage, with its last run (Settings > Triage). Its key
+ * sits under the `runs` prefix, so a push on the `run` topic reads it again
+ * while the section is open.
+ */
+export const triageQuery = (client: HerculeClient) =>
+  queryOptions({
+    queryKey: queryKeys.triage(),
+    queryFn: () => client.triage.read(),
+    ...READ_ON_OPEN_OPTIONS,
   });
 
 /** How many of a workflow's newest runs its strip in the workflow list shows. */
@@ -1997,6 +2050,43 @@ export const machineActivityQuery = (client: HerculeClient, runnerId: string) =>
   });
 
 /**
+ * Reads the decisions that wait on the user, newest first, a page at a time,
+ * for the top of the Notifications screen. The screen reads the next page
+ * only when the user asks for more, so a large backlog stays reachable
+ * without being read whole. A push on the `notification` topic reads the
+ * pages read so far again.
+ */
+export const openNotificationsQuery = (client: HerculeClient) =>
+  infiniteQueryOptions({
+    queryKey: queryKeys.notifications({ status: "open" }),
+    queryFn: ({ pageParam }) =>
+      client.notification.query({
+        query: pageParam === undefined ? { status: "open" } : { status: "open", cursor: pageParam },
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads every notification, newest first, a page at a time, for the
+ * Notifications screen. The screen reads the next page only when the user
+ * scrolls to the end of the last. A push on the `notification` topic reads
+ * the pages read so far again.
+ */
+export const notificationsQuery = (client: HerculeClient) =>
+  infiniteQueryOptions({
+    queryKey: queryKeys.notifications({}),
+    queryFn: ({ pageParam }) =>
+      client.notification.query({ query: pageParam === undefined ? {} : { cursor: pageParam } }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
  * Reads the Discussions, newest Post first, a page at a time, for the
  * Discussions list. The list reads the next page only when the user scrolls
  * to the end of the last. A push on the `discussion` topic, which the
@@ -2148,13 +2238,65 @@ export const senderSessionQuery = (client: HerculeClient, id: string) =>
   });
 
 /**
+ * How many rows the first page of a thread's first open reads, from the end
+ * of the transcript. It holds the latest few turns of a typical thread, so
+ * the page shows them after one small read. A turn longer than this costs
+ * one more page per this many rows, until its `turn.started` is read.
+ */
+const LATEST_TURNS_PAGE_LIMIT = 200;
+
+/**
+ * The transcript queries whose cached rows are only their latest turns
+ * (`TranscriptExtent`). `transcriptQuery` adds a query when it stores the
+ * latest turns, and takes it out in the same step as it stores the whole
+ * transcript, so a reader of the cache never sees the one without the other.
+ * Rows a stream or a send adds to the latest turns leave the query in the
+ * set. A query the cache dropped, such as at sign-out, leaves the set with it.
+ */
+const latestTurnsOnly = new WeakSet<Query>();
+
+/**
+ * Returns how much of the transcript of `sessionId`'s own agent, or of its
+ * subagent `subagentId`, the cache holds: `latestTurns` from the moment a
+ * first open has shown the latest turns until the whole transcript is
+ * committed, else `whole`. A saved thread copy must never be built from the
+ * latest turns alone, and the page tells the reader that the earlier turns
+ * are still being read, or could not be. It changes only with a write to
+ * the query, so a component follows it by subscribing to the query cache.
+ */
+export const readTranscriptExtent = (
+  queryClient: QueryClient,
+  sessionId: string,
+  subagentId?: string,
+): TranscriptExtent => {
+  const query = queryClient
+    .getQueryCache()
+    .get(hashKey(queryKeys.transcript(sessionId, subagentId)));
+  return query !== undefined && latestTurnsOnly.has(query) ? "latestTurns" : "whole";
+};
+
+/**
  * Reads one agent's transcript, oldest first, into a list of rows that holds
  * the whole transcript, because the thread screen draws every row. Without
  * `subagentId` it reads the session's own agent; with it, that subagent's
- * transcript. The read has two shapes:
+ * transcript. The read has three shapes:
  *
- * - When the cache holds no rows for the transcript, it reads the whole
- *   transcript, page by page until the last one.
+ * - When the cache holds no rows for the session's own agent, it reads from
+ *   the end of the transcript, newest first. Once the rows read hold the
+ *   latest whole turns, and nothing in them names an earlier turn
+ *   (`collectLatestTurns`), it stores them, so the page shows them at once,
+ *   and marks them (`readTranscriptExtent`), unless the query was cancelled
+ *   or dropped meanwhile. Then it reads on, newest first, to the start of
+ *   the transcript, and stores the whole transcript, unmarked, in the same
+ *   step, under the same condition. The query is fetching until then, so the page does not
+ *   follow the stream meanwhile and shows "Syncing…", as it does for a
+ *   saved copy. A transcript that fits in the first page is the result at
+ *   once and is never marked. A subagent's transcript, which is short, is
+ *   read whole, page by page, oldest first.
+ * - When the cache holds the latest turns only, because that read failed
+ *   after storing them, it reads the whole transcript again, oldest first,
+ *   merges what the cache holds into it, and stores it unmarked in the same
+ *   way.
  * - When the cache holds rows, such as the ones a thread's saved copy put
  *   there, it reads only the rows written since. The read starts at the last
  *   row held, not after it, and the first row it returns must be that row
@@ -2180,7 +2322,9 @@ export const senderSessionQuery = (client: HerculeClient, id: string) =>
  * fills the gap (see `useSessionLive`), so retrying would only hold the
  * stream back. The exception is `not_found`: the thread is gone, so the
  * query fails with it and the page shows that. A read of the whole transcript
- * is retried like the other reads of a thread.
+ * is retried like the other reads of a thread. When the read of the older
+ * rows fails for good, the latest turns stay in the cache, still marked, and
+ * the page says that the earlier turns did not load.
  *
  * Reading the query again, with `fetchQuery` and a `staleTime` of 0 or
  * `invalidateQueries`, is how a transcript is brought up to date. Nothing
@@ -2209,8 +2353,40 @@ export const transcriptQuery = (client: HerculeClient, sessionId: string, subage
           }),
         );
       const key = queryKeys.transcript(sessionId, subagentId);
-      const heldRows = queryClient.getQueryData<readonly TranscriptRow[]>(key) ?? [];
-      if (heldRows.length === 0) return readRows(undefined);
+      const readCached = (): readonly TranscriptRow[] =>
+        queryClient.getQueryData<readonly TranscriptRow[]>(key) ?? [];
+      const heldRows = readCached();
+      // The query this read runs for. The cache may drop it, or another
+      // query may take its key, while the read runs.
+      const query = queryClient.getQueryCache().get(hashKey(key));
+      // A read that no longer runs for its query, cancelled or dropped with
+      // the cache, writes nothing: the write would bring the query back.
+      const isRunning = (running: Query): boolean =>
+        queryClient.getQueryCache().get(running.queryHash) === running &&
+        running.state.fetchStatus === "fetching";
+      /** Stores `whole`, the whole transcript, in place of the latest turns, and unmarks them. */
+      const replaceLatestTurns = (whole: readonly TranscriptRow[]): readonly TranscriptRow[] => {
+        const rows = mergeTranscript(readCached(), whole);
+        if (query !== undefined && isRunning(query)) {
+          latestTurnsOnly.delete(query);
+          queryClient.setQueryData<readonly TranscriptRow[]>(key, rows);
+        }
+        return rows;
+      };
+      if (heldRows.length > 0 && query !== undefined && latestTurnsOnly.has(query)) {
+        return replaceLatestTurns(await readRows(undefined));
+      }
+      if (heldRows.length === 0) {
+        if (subagentId !== undefined || query === undefined) return readRows(undefined);
+        let shown = false;
+        const whole = await readLatestTurnsFirst(client, sessionId, (latestTurns) => {
+          if (!isRunning(query)) return;
+          shown = true;
+          latestTurnsOnly.add(query);
+          queryClient.setQueryData<readonly TranscriptRow[]>(key, latestTurns);
+        });
+        return shown ? replaceLatestTurns(whole) : whole;
+      }
       let page: readonly TranscriptRow[];
       try {
         page = await readRows(findTranscriptAfterPosition(heldRows));
@@ -2233,6 +2409,80 @@ export const transcriptQuery = (client: HerculeClient, sessionId: string, subage
     retry: isWorthRetrying,
     ...LIVE_KEPT_READ_OPTIONS,
   });
+
+/**
+ * Reads the whole transcript of `sessionId`'s own agent from its end, newest
+ * first, and returns it oldest first. As soon as the rows read hold the
+ * latest whole turns and nothing in them names an earlier turn, and older
+ * rows remain, it calls `showLatestTurns` with them (`collectLatestTurns`),
+ * once, before it reads the older rows. The first page is small
+ * (`LATEST_TURNS_PAGE_LIMIT`), so the latest turns arrive quickly; the older
+ * rows are read in pages of the largest size. Fails when a page fails.
+ */
+const readLatestTurnsFirst = async (
+  client: HerculeClient,
+  sessionId: string,
+  showLatestTurns: (rows: readonly TranscriptRow[]) => void,
+): Promise<readonly TranscriptRow[]> => {
+  const rowsNewestFirst: TranscriptRow[] = [];
+  let cursor: string | undefined;
+  let shown = false;
+  do {
+    const page = await client.transcript.read({
+      params: { id: sessionId },
+      query: {
+        sort: [{ field: "position", direction: "desc" }],
+        limit: shown || rowsNewestFirst.length > 0 ? MAX_PAGE_LIMIT : LATEST_TURNS_PAGE_LIMIT,
+        ...(cursor === undefined ? {} : { cursor }),
+      },
+    });
+    rowsNewestFirst.push(...page.items);
+    cursor = page.nextCursor;
+    if (!shown && cursor !== undefined) {
+      const latest = collectLatestTurns(rowsNewestFirst);
+      if (latest.length > 0) {
+        shown = true;
+        showLatestTurns(latest);
+      }
+    }
+  } while (cursor !== undefined);
+  return rowsNewestFirst.reverse();
+};
+
+/**
+ * Starts the read of the transcript of `sessionId`'s own agent, unless the
+ * cache holds it, and resolves with the rows as soon as the cache holds any:
+ * the latest turns of a long transcript (see `transcriptQuery`), or the
+ * whole of a short one. `whole` resolves with the whole transcript once it
+ * is read. Both fail when the read fails before any row is cached, such as
+ * with `not_found`; `whole` also fails when the older rows cannot be read.
+ */
+const ensureTranscriptShown = (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  sessionId: string,
+): {
+  readonly shown: Promise<readonly TranscriptRow[]>;
+  readonly whole: Promise<readonly TranscriptRow[]>;
+} => {
+  const options = transcriptQuery(client, sessionId);
+  const whole = queryClient.ensureQueryData(options);
+  const cached = queryClient.getQueryData(options.queryKey);
+  if (cached !== undefined) return { shown: Promise.resolve(cached), whole };
+  const queryHash = hashKey(options.queryKey);
+  let unsubscribe: () => void = noop;
+  const firstRows = new Promise<readonly TranscriptRow[]>((resolve) => {
+    unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.query.queryHash !== queryHash) return;
+      const rows = queryClient.getQueryData(options.queryKey);
+      if (rows === undefined) return;
+      unsubscribe();
+      resolve(rows);
+    });
+  });
+  whole.then(unsubscribe, unsubscribe);
+  return { shown: Promise.race([firstRows, whole]), whole };
+};
 
 /**
  * Handles a thread that the controller says no longer exists, such as when
@@ -2279,13 +2529,16 @@ export const subagentsQuery = (client: HerculeClient, sessionId: string) =>
 /**
  * Reads a thread's queued inputs, oldest first: the inputs the controller
  * still holds for delivery when the running turn ends. A push on the
- * `session` topic that names the thread reads them again.
+ * `session` topic that names the thread reads them again, unless it says
+ * only the thread's counts changed.
  *
- * `input.query` lists the session's whole input history and cannot filter by
- * status, so this reads one page of the newest inputs and keeps the queued
- * ones. A queue drains oldest first, so the queued inputs are always among
- * the newest; reading from the oldest end, as the web app does, would lose
- * them once a thread has had more inputs than fit on a page.
+ * It asks for the queued inputs alone, in one page of the newest. The whole
+ * history would be read again on every turn of a long thread, every message
+ * text included, to find what is usually nothing. A controller older than the
+ * `status` filter ignores it and answers with the newest inputs of any status,
+ * so the read keeps the queued ones itself: against such a controller it costs
+ * what it cost before the filter, one page, and never the whole history. A
+ * queue drains oldest first, so the queued inputs are always among the newest.
  */
 export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
   queryOptions({
@@ -2293,7 +2546,11 @@ export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
     queryFn: async (): Promise<readonly Input[]> => {
       const page = await client.input.query({
         params: { id: sessionId },
-        query: { limit: MAX_PAGE_LIMIT, sort: [{ field: "createdAt", direction: "desc" }] },
+        query: {
+          status: "queued",
+          limit: MAX_PAGE_LIMIT,
+          sort: [{ field: "createdAt", direction: "desc" }],
+        },
       });
       return page.items.filter((input) => input.status === "queued").reverse();
     },
@@ -2446,6 +2703,9 @@ const prefetchRunCrumbData = async (
  * a message into the transcript or queued one, once per sender. Resolves once
  * the thread's own four reads are cached, and fails with the first of them
  * that fails, such as a `not_found` `ApiError` when no such session exists.
+ * The transcript counts as cached as soon as its latest turns are: a long
+ * transcript's older rows are read after (see `transcriptQuery`), and the
+ * senders of the messages in them are read when they arrive.
  *
  * The senders' reads start as soon as the transcript and the queued inputs
  * have arrived, and the returned promise waits for them for at most
@@ -2474,11 +2734,16 @@ export const ensureThreadData = async (
   client: HerculeClient,
   sessionId: string,
 ): Promise<void> => {
-  const transcript = queryClient.ensureQueryData(transcriptQuery(client, sessionId));
+  const { shown: transcript, whole } = ensureTranscriptShown(queryClient, client, sessionId);
   const inputs = queryClient.ensureQueryData(queuedInputsQuery(client, sessionId));
   const senders = Promise.all([transcript, inputs]).then(
     ([rows, queued]) => readSenders(queryClient, client, collectSenderSessionIds(rows, queued)),
     // The thread's own reads fail through the promises awaited below.
+    () => {},
+  );
+  // The senders of the earlier turns, once a first open has read them.
+  void Promise.all([whole, inputs]).then(
+    ([rows, queued]) => readSenders(queryClient, client, collectSenderSessionIds(rows, queued)),
     () => {},
   );
   await Promise.all([

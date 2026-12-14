@@ -82,7 +82,7 @@ const buildController = (
   }),
   "GET /api/v1/triggers": { body: { items: triggers } },
   "GET /api/v1/workflows": { body: { items: workflows } },
-  "GET /api/v1/notifications": { body: { items: [] } },
+  "GET /api/v1/notifications/count": { body: { count: 0 } },
   ...Object.fromEntries(
     triggers.map((trigger) => [
       `POST ${buildResumePath(trigger)}`,
@@ -228,7 +228,7 @@ describe("Settings > Bounds", () => {
       expect(ids).toEqual(["new_issue", "on_push", "tick"]);
     });
 
-    it("resumes a trigger, keeps what it holds, and reads the notifications again", async () => {
+    it("resumes a trigger, keeps what it holds, and counts the notifications again", async () => {
       const user = userEvent.setup();
       const api = await openApp([ON_PUSH]);
 
@@ -242,11 +242,11 @@ describe("Settings > Bounds", () => {
       expect(resume?.path).toBe(buildResumePath(ON_PUSH));
       expect(resume?.body).toEqual({});
       // The resume answers the breaker's decision, so the sidebar's count of
-      // notifications is read again.
+      // notifications is counted again.
       const resumeIndex = api.calls.findIndex((call) => call === resume);
       await waitFor(() => {
         expect(
-          api.calls.slice(resumeIndex).some((call) => call.path === "/api/v1/notifications"),
+          api.calls.slice(resumeIndex).some((call) => call.path === "/api/v1/notifications/count"),
         ).toBe(true);
       });
     });

@@ -51,6 +51,24 @@ export type AccessMode = Schema.Schema.Type<typeof AccessMode>;
  */
 const PositiveMillis = Schema.Int.check(Schema.isGreaterThan(0));
 
+/**
+ * How long a runner and its controller may go without hearing from each other
+ * before the runner counts as lost and its sessions end. Both sides apply it,
+ * each with its own clock:
+ *
+ * - the controller ends every running session of a runner that is not
+ *   connected and was last seen longer ago than this, which also ends each
+ *   session's token;
+ * - a runner that has had no connection to its controller for this long stops
+ *   every session it hosts.
+ *
+ * So a lost runner holds no process, and its sessions hold no token, for long
+ * after the two last heard from each other. A connected session is never
+ * stopped for its age: only by an explicit stop, or by the inactivity and
+ * idle limits in its spec's `timeouts`.
+ */
+export const LOST_RUNNER_GRACE_MS = 8 * 60 * 60 * 1000;
+
 /** The harness's original report, retained without interpreting its payload. */
 export const HarnessReport = Schema.Struct({ source: Fact, payload: Schema.Json });
 
@@ -306,8 +324,16 @@ export const SessionSpec = Schema.Struct({
   ),
   /**
    * The time limits the runner supervisor enforces on this session (spec 03
-   * section 6.2). The two limits are required: a spec without them is a
+   * section 6.2). `inactivityMs` is required: a spec without it is a
    * controller bug, and the runner has no default of its own to fall back on.
+   *
+   * `absoluteMs` is read only by a runner from before #621, which stops a
+   * session that long after its process started. A newer runner ignores it:
+   * it never stops a session for its age. The key stays required so an older
+   * runner still decodes the start, and the controller sends the eight hours
+   * such a runner always enforced (`OLDER_RUNNER_AGE_LIMIT_MS` in the
+   * controller). So a session on an older runner is still stopped at eight
+   * hours; removing the limit takes upgrading the runner.
    *
    * `idleMs` is optional. With it, the supervisor stops a session that has
    * sat between turns that long, with the exit reason `idle_unload`, which

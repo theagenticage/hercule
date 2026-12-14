@@ -51,6 +51,63 @@ const PATCH = [
   " return;",
 ].join("\n");
 
+/**
+ * Runs `place` and returns its result with two counts of the work it did on
+ * text. Unlike a time, a count is the same on a busy machine.
+ *
+ * - `lineReads`: the items read from the arrays `String.prototype.split`
+ *   returned while `place` ran. Placing an excerpt compares its lines,
+ *   split from its text, with the patch's lines, so each comparison reads one.
+ * - `slicedLength`: the code units copied by `String.prototype.slice` while
+ *   `place` ran. Checking a candidate place for a cut excerpt copies the
+ *   candidate's text out of the patch.
+ *
+ * `place` runs synchronously, so no other code adds to the counts. Throws as
+ * soon as a count passes its `budget`, so a quadratic placement fails in
+ * milliseconds instead of running for seconds.
+ */
+const countTextWork = <Result>(
+  place: () => Result,
+  budget: { readonly lineReads: number; readonly slicedLength: number },
+): { readonly result: Result; readonly lineReads: number; readonly slicedLength: number } => {
+  let lineReads = 0;
+  let slicedLength = 0;
+  // oxlint-disable-next-line typescript/unbound-method -- each is called with `this` below
+  const { split, slice } = String.prototype;
+  const countReads = (lines: string[]): string[] =>
+    new Proxy(lines, {
+      get: (target, key, receiver) => {
+        if (typeof key === "string" && /^\d+$/.test(key) && ++lineReads > budget.lineReads) {
+          throw new Error(`read more than ${String(budget.lineReads)} lines`);
+        }
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+  const splitSpy = vi.spyOn(String.prototype, "split").mockImplementation(function (
+    this: string,
+    ...args: Parameters<typeof split>
+  ) {
+    return countReads(split.apply(this, args));
+  });
+  const sliceSpy = vi.spyOn(String.prototype, "slice").mockImplementation(function (
+    this: string,
+    ...args: Parameters<typeof slice>
+  ) {
+    const copied = slice.apply(this, args);
+    slicedLength += copied.length;
+    if (slicedLength > budget.slicedLength) {
+      throw new Error(`copied more than ${String(budget.slicedLength)} code units`);
+    }
+    return copied;
+  });
+  try {
+    return { result: place(), lineReads, slicedLength };
+  } finally {
+    splitSpy.mockRestore();
+    sliceSpy.mockRestore();
+  }
+};
+
 const QUOTE_ORIGIN = { entityId: "e-1", externalThreadId: "t-1" } as NonNullable<
   ReviewComment["origin"]
 >;
@@ -167,7 +224,7 @@ describe("placeReviewComment and placeFileComments", () => {
     });
   });
 
-  it("places an 1,800-line excerpt on a 300 KB patch of repeated short lines in linear time", () => {
+  it("places an 1,800-line excerpt on a 300 KB patch of repeated short lines with work linear in the patch", () => {
     const count = 100_000;
     const patch = [
       `@@ -0,0 +1,${String(count)} @@`,
@@ -176,24 +233,26 @@ describe("placeReviewComment and placeFileComments", () => {
     const excerpt = Array.from({ length: 1800 }, () => "a").join("\n");
     expect(excerpt.length).toBe(3599);
     const long = Array.from({ length: 3000 }, () => "a").join("\n");
-    const place = {
-      none: () => placeReviewComment(patch, "new", "b", { line: 1, span: 1 }),
-      whole: () => placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 }),
-      cut: () => placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 }),
-    };
-    const fastest = { none: Infinity, whole: Infinity, cut: Infinity };
-    const result = { whole: place.whole(), cut: place.cut() };
-    for (let round = 0; round < 5; round++) {
-      for (const name of ["none", "whole", "cut"] as const) {
-        const started = performance.now();
-        place[name]();
-        fastest[name] = Math.min(fastest[name], performance.now() - started);
-      }
-    }
-    expect(fastest.whole).toBeLessThan(12 * fastest.none);
-    expect(fastest.cut).toBeLessThan(12 * fastest.none);
-    expect(result.whole).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
-    expect(result.cut).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
+    // The budget is linear in the patch: 20 line reads per patch line, and as many code units
+    // copied as the patch holds. On this patch the placement reads 0.3 million lines for the
+    // whole excerpt and 0.8 million for the cut one, and copies 0.1 million code units for
+    // each. A scan that compares the excerpt at every start line reads 177 million lines, and
+    // one that cuts every candidate copies 979 million code units.
+    const budget = { lineReads: 20 * count, slicedLength: patch.length };
+    const whole = countTextWork(
+      () => placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 }),
+      budget,
+    );
+    const cut = countTextWork(
+      () => placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 }),
+      budget,
+    );
+    expect(whole.result).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
+    expect(cut.result).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
+    // Placing reads every line of the patch at least once. A smaller count means the placement
+    // no longer splits its text, and countTextWork must count what it uses instead.
+    expect(whole.lineReads).toBeGreaterThanOrEqual(count);
+    expect(cut.lineReads).toBeGreaterThanOrEqual(count);
 
     const repeated = Array.from({ length: 3000 }, () => `+${"z".repeat(45)}`);
     const repPatch = ["@@ -0,0 +1,3000 @@", ...repeated].join("\n");
