@@ -679,7 +679,7 @@ const InboxLimitField = {
 };
 
 /**
- * The query of `queryInbox`: one selection, read in one of five modes.
+ * The query of `queryInbox`: one selection, read in one of six modes.
  *
  * - `first` reads the first page of the selection, with the total and the
  *   facets of the whole result. `limit` (1 to `MAX_INBOX_PAGE`, default
@@ -700,11 +700,31 @@ const InboxLimitField = {
  *   `MAX_INBOX_PAGE`, default `MAX_INBOX_PAGE`) is the most things it holds,
  *   and the reply does not say whether more answered.
  *
+ * - `arrivals` reads the things that answer the selection in the order they
+ *   arrived on the Inbox, oldest first, flat, from after the position
+ *   `after` (`InboxArrivalPosition`) or from the first. `limit` is as for
+ *   `find`, and `more` says whether more answered after the last one. It is
+ *   how an agent reads what arrived since it last read, whatever the
+ *   thing's own change time says. A controller that predates the mode
+ *   refuses it, so a reader never gets another order in its place.
+ *
  * A field that does not belong to the mode is refused, so `after` with `first`
  * fails instead of silently reading the first page. A held ref that is missing
  * from the reply of `refresh` or `rows` is no longer on the list. A client that shows a list uses the two held modes; the
  * CLI uses `first` and `next`.
  */
+/**
+ * A place in the arrival order of the Inbox: a thing's `arrival` and its
+ * `ref`, joined by a colon, such as `513:github:pull-request:acme/web#6244`.
+ * A thing that arrived before arrivals were counted has arrival 0, so the
+ * ref keeps the order whole among those.
+ */
+export const InboxArrivalPosition = bounded(3, 600).check(
+  Schema.isPattern(/^\d+:\S+$/, {
+    message: "write a position as a thing's arrival and its ref, joined by a colon",
+  }),
+);
+
 export const InboxQuery = Schema.Union([
   closedStruct({ mode: Schema.Literal("first"), ...InboxSelectionFields, ...InboxLimitField }),
   closedStruct({ mode: Schema.Literal("next"), ...InboxSelectionFields, after: bounded(1, 512) }),
@@ -715,6 +735,12 @@ export const InboxQuery = Schema.Union([
   }),
   closedStruct({ mode: Schema.Literal("rows"), ...InboxSelectionFields, held: InboxHeldRefs }),
   closedStruct({ mode: Schema.Literal("find"), ...InboxSelectionFields, ...InboxLimitField }),
+  closedStruct({
+    mode: Schema.Literal("arrivals"),
+    ...InboxSelectionFields,
+    after: Schema.optionalKey(InboxArrivalPosition),
+    ...InboxLimitField,
+  }),
 ]);
 
 export type InboxQuery = Schema.Schema.Type<typeof InboxQuery>;
@@ -1121,6 +1147,20 @@ export const InboxFound = Schema.Struct({
 
 export type InboxFound = Schema.Schema.Type<typeof InboxFound>;
 
+/**
+ * The reply to `arrivals`: the things that answer the selection and arrived
+ * after the position asked, oldest arrival first, with the offers they name.
+ * `more` is true when more arrived after the last of them.
+ */
+export const InboxArrivals = Schema.Struct({
+  mode: Schema.Literal("arrivals"),
+  things: atMost(InboxThing, MAX_INBOX_PAGE),
+  offerSets: InboxOfferSets,
+  more: Schema.Boolean,
+});
+
+export type InboxArrivals = Schema.Schema.Type<typeof InboxArrivals>;
+
 /** The reply to `queryInbox`: the reply of the mode that was asked. */
 export const InboxReply = Schema.Union([
   InboxFirstPage,
@@ -1128,6 +1168,7 @@ export const InboxReply = Schema.Union([
   InboxRefresh,
   InboxRows,
   InboxFound,
+  InboxArrivals,
 ]);
 
 export type InboxReply = Schema.Schema.Type<typeof InboxReply>;

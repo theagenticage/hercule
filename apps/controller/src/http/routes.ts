@@ -135,6 +135,7 @@ import { SubscriptionService, SubscriptionServiceLayer } from "../subscriptions"
 import { SettingsOperations, SettingsOperationsLayer } from "../settings";
 import { LastTextGenerationFailureLayer, TextGenerationModelsLayer } from "../text-generation";
 import { InitiativeService, InitiativeServiceLayer } from "../initiatives";
+import { TriageService, TriageServiceLayer } from "../triage";
 import { ReviewCommentService, ReviewCommentServiceLayer } from "../review-comments";
 import { ArtifactService, ArtifactServiceLayer } from "../artifacts";
 import { ProjectService, ProjectServiceLayer } from "../projects";
@@ -296,6 +297,16 @@ const connectionRoutes = HttpApiBuilder.group(api, "connection", (handlers) =>
       .handle("pollDeviceFlow", ({ payload }) =>
         withApiErrors(connections.pollDeviceFlow(payload)),
       );
+  }),
+);
+
+const triageRoutes = HttpApiBuilder.group(api, "triage", (handlers) =>
+  Effect.gen(function* () {
+    const triage = yield* TriageService;
+    return handlers
+      .handle("read", () => withApiErrors(triage.read()))
+      .handle("setUp", ({ payload }) => withApiErrors(triage.setUp(payload)))
+      .handle("update", ({ payload }) => withApiErrors(triage.update(payload)));
   }),
 );
 
@@ -1232,6 +1243,12 @@ const operationServices = Layer.mergeAll(
   ProfileRemovalLayer.pipe(Layer.provideMerge(ProfilesLayer)),
   PermissionRequestsDomainLayer,
   AgentServiceLayer,
+  // Triage writes its workflow, Agent and profile through their own services,
+  // and reads its runs through the run service. Each layer is built once, so
+  // these are the instances every other group uses.
+  TriageServiceLayer.pipe(
+    Layer.provide(Layer.mergeAll(RunDomainLayer, ProfilesLayer, AgentServiceLayer)),
+  ),
   MemoryServiceLayer,
   WikiPageServiceLayer,
   ArtifactServiceLayer,
@@ -1429,6 +1446,7 @@ export const handlerLayers = Layer.mergeAll(
   controllerRoutes,
   taskRoutes,
   initiativeRoutes,
+  triageRoutes,
   externalEntityRoutes,
   notificationRoutes,
   signalRoutes,
