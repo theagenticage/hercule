@@ -23,6 +23,7 @@ import {
   Usage,
   UsageReport,
   StartingRevision,
+  TurnState,
 } from "@hercule/protocol";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -442,6 +443,14 @@ export const Session = Schema.Struct({
    * controller's clock, as is `seenThroughAt`, so the two compare.
    */
   lastTurnEndedAt: Schema.optionalKey(Timestamp),
+  /**
+   * How the turn that ended at `lastTurnEndedAt` ended: `completed`, `failed`,
+   * or `interrupted` when someone stopped it or an exit that is not a fault
+   * cut it off. A turn an exit cut off is `failed` when the harness crashed,
+   * went away unasked or fell silent. Absent until a turn has ended, and on a
+   * session whose last turn ended before the state was stored.
+   */
+  lastTurnState: Schema.optionalKey(TurnState),
   /**
    * How far the user has seen the session: the end of the latest turn they
    * saw, or the session's creation. Absent means the user has never seen it.

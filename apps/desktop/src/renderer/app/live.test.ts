@@ -4,13 +4,15 @@
  * controller's first push on the subscription names no session, so a list
  * cached before the topic was held does not stay out of date.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { buildQueryKeys, queryKeys, type Live } from "@hercule/client-core";
+import { keepPreviousData, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { buildQueryKeys, queryKeys, type HerculeClient, type Live } from "@hercule/client-core";
+import { entityQuery } from "./queries";
 import {
   invalidateForPush,
   listenForInboxPushes,
+  SHARED_READ_WINDOW_MS,
   useSubagentsLive,
   type InboxPushChange,
 } from "./live";
@@ -103,54 +105,102 @@ describe("useSubagentsLive", () => {
   });
 });
 
-describe("invalidateForPush for the Inbox's keys", () => {
-  it("cancels a read that is running and reads again, so the read starts after the push", async () => {
+describe("invalidateForPush for the shared reads, while a read is out", () => {
+  const push = { ids: ["e-1"], kind: "updated", derived: false } as const;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Returns the entity pane's read of `e-1`, with a screen reading it, over a
+   * client whose every read waits until the test answers it. A read answers
+   * with the version the controller had when it started. `isShown` false is
+   * a pane the user cannot see: its read is disabled.
+   */
+  const buildHeldEntityRead = (isShown = true) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const queryClient = new QueryClient();
-    let version = 0;
-    let holdReads = false;
-    const startedWith: number[] = [];
-    const observer = new QueryObserver(queryClient, {
-      queryKey: queryKeys.inbox(),
-      queryFn: ({ signal }) => {
-        const seen = version;
-        startedWith.push(seen);
-        // While reads are held, a read ends only when it is cancelled.
-        return holdReads
-          ? new Promise<number>((_resolve, reject) => {
-              signal.addEventListener("abort", () => reject(new Error("cancelled")));
-            })
-          : Promise.resolve(seen);
+    const controller = { version: 0 };
+    const reads: Array<{ readonly startedAt: number; readonly answer: () => void }> = [];
+    const client = {
+      externalEntity: {
+        read: () =>
+          new Promise((resolve) => {
+            const startedAt = controller.version;
+            reads.push({ startedAt, answer: () => resolve({ version: startedAt }) });
+          }),
       },
-    });
+    } as unknown as HerculeClient;
+    const options = { ...entityQuery(client, "e-1"), placeholderData: keepPreviousData };
+    const observer = new QueryObserver(queryClient, { ...options, enabled: isShown });
+    /** Shows the pane: its read is enabled. */
+    const show = () => {
+      observer.setOptions({ ...options, enabled: true });
+    };
     observers.push(observer.subscribe(() => {}));
-    await waitFor(() => {
-      expect(queryClient.getQueryData(queryKeys.inbox())).toBe(0);
-    });
+    /** Commits a change at the controller and delivers its push, then lets its window end. */
+    const change = async (): Promise<void> => {
+      controller.version += 1;
+      invalidateForPush(
+        queryClient,
+        "externalEntity",
+        buildQueryKeys("externalEntity", ["e-1"]),
+        push,
+      );
+      await vi.advanceTimersByTimeAsync(SHARED_READ_WINDOW_MS);
+    };
+    /** Answers read number `index` (from 0) and lets what follows it start. */
+    const answer = async (index: number): Promise<void> => {
+      reads[index]?.answer();
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const drawn = () =>
+      (observer.getCurrentResult().data as { version: number } | undefined)?.version;
+    return { queryClient, reads, change, answer, drawn, show };
+  };
 
-    // A push starts a read that does not answer.
-    holdReads = true;
-    invalidateForPush(queryClient, "signal", [queryKeys.inbox()], {
-      ids: ["s-1"],
-      kind: "updated",
-      derived: false,
-    });
-    await waitFor(() => {
-      expect(startedWith).toEqual([0, 0]);
-    });
+  it("reads again after a first read that was out when the push came, so the pane draws the change", async () => {
+    const { reads, change, answer, drawn } = buildHeldEntityRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.map((read) => read.startedAt)).toEqual([0]);
 
-    // A change is committed while that read runs, then its push arrives.
-    version = 1;
-    holdReads = false;
-    invalidateForPush(queryClient, "signal", [queryKeys.inbox()], {
-      ids: ["s-2"],
-      kind: "updated",
-      derived: false,
-    });
+    await change();
+    await answer(0);
 
-    await waitFor(() => {
-      expect(startedWith).toEqual([0, 0, 1]);
-      expect(queryClient.getQueryData(queryKeys.inbox())).toBe(1);
-    });
+    expect(reads.map((read) => read.startedAt)).toEqual([0, 1]);
+    await answer(1);
+    expect(drawn()).toBe(1);
+  });
+
+  it("ends a burst of pushes during a read with one more read, which starts after the last push", async () => {
+    const { reads, change, answer, drawn } = buildHeldEntityRead();
+    await vi.advanceTimersByTimeAsync(0);
+    await answer(0);
+
+    await change();
+    await change();
+    await change();
+    await answer(1);
+    await change();
+    await answer(2);
+    await answer(3);
+
+    expect(reads.map((read) => read.startedAt)).toEqual([0, 1, 3, 4]);
+    expect(drawn()).toBe(4);
+  });
+
+  it("reads nothing for a pane that is not shown, and reads it once when it shows", async () => {
+    const { queryClient, reads, change, show } = buildHeldEntityRead(false);
+
+    await change();
+    await change();
+    expect(queryClient.isFetching()).toBe(0);
+    expect(reads).toEqual([]);
+
+    show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.map((read) => read.startedAt)).toEqual([2]);
   });
 });
 

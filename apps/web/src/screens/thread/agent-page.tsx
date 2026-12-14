@@ -136,10 +136,9 @@ export function AgentPage({
   // `useAgentLive` above. Reading the same cache that `QueuedInputs` reads
   // costs nothing extra and needs no prop passed down. A subagent's page has
   // no queued list, so it reads nothing.
-  const queuedCount = (
-    useQuery({ ...inputsQuery(client, sessionId), enabled: subagent === undefined }).data?.items ??
-    []
-  ).filter((row) => row.status === "queued").length;
+  const queuedCount =
+    useQuery({ ...inputsQuery(client, sessionId), enabled: subagent === undefined }).data?.length ??
+    0;
 
   const assistantId = findAnsweredAssistantId(session);
   const openRequestIds = session.openRequests.map((request) => request.requestId).join(" ");

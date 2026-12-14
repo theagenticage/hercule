@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, redirect, useNavigate } from "@tanstack/react-router";
-import { appendToMessage, listUrgentSignals } from "@hercule/client-core";
+import { appendToMessage, listTurnResults, listUrgentSignals } from "@hercule/client-core";
 import { CleanupProvider } from "../../app/cleanup";
 import { DoneMovesProvider, useDoneMoves } from "../../app/done-moves";
 import { LOGIN_PATH } from "../../app/entry-guard";
@@ -9,7 +9,13 @@ import { useLiveConnection } from "../../app/live";
 import { buildProjectDraftKey } from "../../app/pending-submissions";
 import { useSendOnChange } from "../../app/send-on-change";
 import { SessionPresentationProvider } from "../../app/session-presentation";
-import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
+import {
+  ensureShellData,
+  openSignalsQuery,
+  pluginsQuery,
+  threadAndAgentSessionsQuery,
+  userQuery,
+} from "../../app/queries";
 import type { ThreadPassage } from "../../app/thread-search";
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
@@ -177,6 +183,20 @@ function ShellScreen(): JSX.Element {
     listUrgentSignals(signals, plugins),
     bridge.urgentSignals.set,
     "Could not update the urgent signal notifications:",
+  );
+
+  // Main notifies each Thread's turn that has just completed or failed, but
+  // only the page holds the Threads. The list is the one the sidebar reads,
+  // so this adds no read, and its selection keeps its identity until a
+  // Thread's turn end, title, seen point or snooze changes.
+  const turnResults = useSuspenseQuery({
+    ...threadAndAgentSessionsQuery(controller.client),
+    select: listTurnResults,
+  }).data;
+  useSendOnChange(
+    turnResults,
+    bridge.turnResults.set,
+    "Could not update the turn result notifications:",
   );
 
   // Only a signed-in user can start a thread, search, open the Office, Inbox,

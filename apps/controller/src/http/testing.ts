@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
 import type * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
@@ -87,7 +88,7 @@ import {
 } from "../daemon";
 import { CurrentActor, type Actor } from "../actor";
 import { ExpressionBudget } from "../expressions";
-import { AfterCommit, nowIso, withTransaction } from "../db";
+import { AfterCommit, nowIso, withTransaction, type Change } from "../db";
 import { TestDatabase } from "../db/testing";
 import {
   AuditLogLayer,
@@ -528,6 +529,12 @@ const TEST_USER: Actor = {
 /** Reads the subscriptions the controller holds for clients on its live socket. */
 export interface LiveReader {
   readonly subscriberCount: (topic: LiveTopic) => Promise<number>;
+  /**
+   * Publishes changes to the live subscriptions the way a commit does, and to
+   * nothing else: the in-process followers of record changes never hear them.
+   * A test uses it to send a marker push it can wait for.
+   */
+  readonly publish: (changes: ReadonlyArray<Change>) => Promise<void>;
 }
 
 /** What a test receives: the running controller, and helpers to inspect it. */
@@ -737,6 +744,7 @@ export const withServer = (
         const topics = yield* LiveTopics;
         const live: LiveReader = {
           subscriberCount: (topic) => Effect.runPromise(topics.subscriberCount(topic)),
+          publish: (changes) => Effect.runPromise(topics.publish(changes)),
         };
         const repository = yield* runnerRepository;
         // A runner row is not inserted with a cap override, so the override is
@@ -1123,10 +1131,24 @@ export const collectPushes = (
 /**
  * Runs `act` while a client holds a subscription to the `task` topic, and
  * returns the pushes the subscription received after its first one, in order.
- * It returns once the window in which record changes are collected has passed
- * after `act` finished, so a push that `act` caused is in the result. A test
- * about how often a Task was announced reads the result: a Task's `created`
- * and `updated` announcements are separate messages.
+ * A test about how often a Task was announced reads the result: a Task's
+ * `created` and `updated` announcements are separate messages.
+ *
+ * It returns once every push of the short window that `act` caused has
+ * arrived, however late that window closes, without waiting on the clock. To
+ * know when, it publishes two marker changes after `act`, each a deleted Task
+ * no one has:
+ *
+ * - The first marker is collected after every change `act` committed, so it
+ *   is sent in the same window as the last of them or in a later one.
+ * - A window sends one push per kind of change, so the first marker's push can
+ *   come before other pushes of its own window. The second marker is published
+ *   once the first marker's push has arrived, so it falls in a later window.
+ * - One subscription receives its pushes in the order they were sent, so once
+ *   the second marker's push arrives, every push `act` caused has arrived too.
+ *
+ * Pushes of the slow window (see `SLOW_COALESCE_WINDOW_MS`) are not waited
+ * for, and the markers are left out of the result.
  */
 export const collectTaskPushesDuring = async (
   harness: Pick<ServerHarness, "base" | "live">,
@@ -1134,21 +1156,52 @@ export const collectTaskPushesDuring = async (
   act: () => Promise<void>,
 ): Promise<ReadonlyArray<LiveMessage>> => {
   const ticket = await fetchTicket(harness.base, token);
-  const received: Array<LiveMessage> = [];
+  const firstMarker = Bun.randomUUIDv7();
+  const lastMarker = Bun.randomUUIDv7();
+  const isMarker = (id: string) => id === firstMarker || id === lastMarker;
+  const carries = (push: LiveMessage, id: string) =>
+    push._tag === "invalidate" && push.ids.includes(id);
+  const publishMarker = (id: string) =>
+    Effect.promise(() =>
+      harness.live.publish([{ _tag: "record", topic: "task", id, kind: "deleted" }]),
+    );
+  let received: ReadonlyArray<LiveMessage> = [];
   await onSocket(harness.base, (client) =>
     Effect.gen(function* () {
       yield* client.hello({ v: 1, ticket });
-      const pushes = yield* collectPushes(client, "task");
-      yield* Effect.promise(() => expectHeld(harness.live, 1, "task"));
-      yield* Effect.promise(async () => {
-        await act();
-        await waitForLiveToSettle();
-      });
-      yield* Fiber.interrupt(pushes.fiber);
-      received.push(...pushes.received);
+      const subscribed = yield* Deferred.make<void>();
+      const firstMarkerArrived = yield* Deferred.make<void>();
+      const collecting = yield* Effect.forkChild(
+        client.subscribe({ topic: "task" }).pipe(
+          // The controller queues the first message in the step that
+          // registers the subscription, so its arrival means the
+          // subscription is held and sees every later change.
+          Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+          Stream.drop(1),
+          Stream.tap((push) =>
+            carries(push, firstMarker)
+              ? Deferred.succeed(firstMarkerArrived, undefined)
+              : Effect.void,
+          ),
+          Stream.takeUntil((push) => carries(push, lastMarker)),
+          Stream.runCollect,
+        ),
+      );
+      yield* Deferred.await(subscribed);
+      yield* Effect.promise(act);
+      yield* publishMarker(firstMarker);
+      yield* Deferred.await(firstMarkerArrived);
+      yield* publishMarker(lastMarker);
+      received = yield* Fiber.join(collecting);
     }),
   );
-  return received;
+  // A Task `act` deleted could share a marker's push, so only the markers' ids
+  // are taken out.
+  return received.flatMap((push) => {
+    if (push._tag !== "invalidate" || !push.ids.some(isMarker)) return [push];
+    const ids = push.ids.filter((id) => !isMarker(id));
+    return ids.length === 0 ? [] : [{ ...push, ids }];
+  });
 };
 
 /** Runs a subscription's stream in the background and keeps every message it receives, in order. */

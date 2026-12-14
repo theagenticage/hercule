@@ -2,7 +2,8 @@
  * Tests linking and groups in the Inbox through the rendered app: Return on
  * an open group in a narrow window, dropping a row on another (the order of
  * the link, a drop on the row's own group, offline), Unlink from a group's
- * pane and its Undo, taking a group on into a Task that exists, a group too
+ * pane and its Undo, Not related on an agent's link in a lone thing's pane and
+ * its Undo, taking a group on into a Task that exists, a group too
  * large to move as a whole, a link that fails part way, and what a click on a
  * group's head and its buttons do.
  */
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { EntityPeer, InboxGroupDetail, InboxThing } from "@hercule/contract";
+import { buildFakeInboxDetail } from "@hercule/client-core/inbox/testing";
 import {
   buildErrorBody,
   setVisibility,
@@ -225,6 +227,55 @@ describe("Unlink in the pane of a group", () => {
 
     await waitForUndoLine("Linked again.");
     expect(callsTo(calls, LINK)[0]?.body).toEqual({ fromRef: SLOTS.ref, toRefs: [LOYALTY.ref] });
+  });
+});
+
+describe("Not related in the pane of a thing that stands alone", () => {
+  it("takes back the link an agent made to a thing outside the Inbox, and Undo restores it", async () => {
+    // The far end is not in the Inbox, so the open thing has no group and no group pane.
+    const outside: EntityPeer = {
+      ...buildPeer(BASKET),
+      id: "01a1b576-c999-7000-8000-000000000904",
+      ref: "acme:issue:outside-9",
+      identifier: "OPS-9",
+      title: "Slots time out at noon",
+    };
+    const { calls } = await openInbox(defaultInbox(), {
+      [`GET /api/v1/external-entities/${SLOTS.id}`]: () => ({
+        body: {
+          ...buildFakeInboxDetail(SLOTS),
+          links: [
+            {
+              fromRef: SLOTS.ref,
+              toRef: outside.ref,
+              claim: {
+                type: "agent",
+                actor: "session:01a1b576-c999-7000-8000-000000000905",
+                agentName: "Triage",
+              },
+              hasPersonClaim: false,
+            },
+          ],
+          peers: [outside],
+        },
+      }),
+      [`GET /api/v1/external-entities/${SLOTS.id}/blocks`]: { body: { blocks: [] } },
+      [UNLINK]: { body: { results: [{ toRef: outside.ref, removed: true }] } },
+      [LINK]: { body: { created: [outside.ref] } },
+    });
+    const user = userEvent.setup();
+    const pane = document.getElementById("inbox-pane")!;
+    expect(await within(pane).findByText("Triage linked this")).toBeTruthy();
+
+    await user.click(within(pane).getByRole("button", { name: "OPS-9 is not related" }));
+
+    await waitForUndoLine("Unlinked");
+    expect(callsTo(calls, UNLINK)[0]?.body).toEqual({ fromRef: SLOTS.ref, toRefs: [outside.ref] });
+
+    await pressUndo(user);
+
+    await waitForUndoLine("Linked again.");
+    expect(callsTo(calls, LINK)[0]?.body).toEqual({ fromRef: SLOTS.ref, toRefs: [outside.ref] });
   });
 });
 

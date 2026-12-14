@@ -120,7 +120,7 @@ const WITH_ADA = {
 /**
  * Starts the app signed in, at `path`, with the sidebar fixture and
  * `handlers` on top, and waits until the live connection holds the shell's
- * eleven subscriptions and every read has settled, including the reads the
+ * twelve subscriptions and every read has settled, including the reads the
  * first connection makes.
  */
 const startShell = async ({
@@ -134,13 +134,14 @@ const startShell = async ({
   return { calls, fake, ...app };
 };
 
-/** Waits until the live connection holds the shell's eleven subscriptions and no read is running. */
+/** Waits until the live connection holds the shell's twelve subscriptions and no read is running. */
 const waitForShellLive = async (live: LiveStub, queryClient: QueryClient): Promise<void> => {
   await waitFor(() => {
     expect([...live.readTopics()].sort()).toEqual([
       "assistant",
       "connection",
       "externalEntity",
+      "notification",
       "plugin",
       "provider",
       "run",
@@ -481,6 +482,61 @@ describe("File > New Thread and Go menu commands", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.backupsKey}`);
     });
+  });
+});
+
+describe("the Threads' turn ends", () => {
+  it("sends each Thread with its last turn end to main, and again only when a turn end changes", async () => {
+    let threads = SIDEBAR_FIXTURE.threads;
+    const { fake, live } = await startShell({
+      handlers: { "GET /api/v1/sessions": () => ({ body: { items: threads } }) },
+    });
+    const readFlaky = () =>
+      fake.turnResultLists.at(-1)?.find((each) => each.sessionId === FIXTURE_THREAD_IDS.flaky);
+    expect(fake.turnResultLists).toHaveLength(1);
+    expect(fake.turnResultLists[0]!.map((each) => each.sessionId)).toEqual(
+      SIDEBAR_FIXTURE.threads
+        .filter((thread) => thread.kind === "thread" && thread.archived === undefined)
+        .map((thread) => thread.id),
+    );
+
+    const update = (change: Partial<Session>): void => {
+      threads = threads.map((thread) =>
+        thread.id === FIXTURE_THREAD_IDS.flaky ? { ...thread, ...change } : thread,
+      );
+      act(() => {
+        live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
+      });
+    };
+    // A Request that opens ends no turn: the waiting list changes, this one does not.
+    const waitingSends = fake.waitingLists.length;
+    update({
+      openRequests: [
+        {
+          requestId: "req-turn",
+          itemId: "tool-turn",
+          kind: "command_approval",
+          decisions: ["allow", "deny"],
+          detail: { command: "pnpm test" },
+        },
+      ],
+    });
+    await waitFor(() => {
+      expect(fake.waitingLists.length).toBeGreaterThan(waitingSends);
+    });
+    expect(fake.turnResultLists).toHaveLength(1);
+
+    update({ lastTurnEndedAt: "2026-12-12T09:05:00.000Z", lastTurnState: "failed" });
+    await waitFor(() => {
+      expect(readFlaky()).toEqual({
+        sessionId: FIXTURE_THREAD_IDS.flaky,
+        title: "Fix flaky webhook tests",
+        lastTurn: { endedAt: "2026-12-12T09:05:00.000Z", state: "failed" },
+        seen: false,
+        snooze: null,
+      });
+    });
+    expect(fake.turnResultLists).toHaveLength(2);
   });
 });
 

@@ -440,18 +440,23 @@ export const queryKeys = {
       : ["conversation-messages", conversationId],
   runs: (filter?: RunFilter): LiveQueryKey => (filter === undefined ? ["runs"] : ["runs", filter]),
   run: (id?: string): LiveQueryKey => (id === undefined ? ["run"] : ["run", id]),
+  /**
+   * The user's triage, with its last run. It sits under the `runs` prefix, so
+   * a push on the `run` topic, such as its run ending, reads it again.
+   */
+  triage: (): LiveQueryKey => ["runs", "triage"],
   /** The notification center's pages, keyed on the filter. */
   notifications: (filter?: NotificationFilter): LiveQueryKey =>
     filter === undefined ? ["notifications"] : ["notifications", filter],
   /**
-   * The one page the sidebar reads to count the notifications created since
-   * `since`. It is a plain read, not pages, so its key must differ from the
-   * center's: the two would otherwise share a key when neither filters. It
-   * shares the `notifications` prefix, so an invalidation reaches both.
+   * The sidebar's count of the notifications created since `since`. Its key
+   * must differ from the center's pages, which it would otherwise share when
+   * neither filters. It shares the `notifications` prefix, so an invalidation
+   * reaches both.
    */
-  unseenNotifications: (since: string | undefined): LiveQueryKey => [
+  unseenNotificationCount: (since: string | undefined): LiveQueryKey => [
     "notifications",
-    "unseen",
+    "unseen-count",
     since ?? null,
   ],
   /**
@@ -627,6 +632,16 @@ const WORKFLOW_ENTITY_KEYS: ReadonlyArray<LiveQueryKey> = [
  * edge is announced as a derived push, and it decides the check. Those reads
  * have no screen watching them, so this costs no request.
  *
+ * `linksNothing` is the `task` push's flag of the same name: the named Tasks
+ * link no outside thing. Everything the Inbox, an entity pane or the Add
+ * sheet shows of a Task hangs off its links, so the push reads the Tasks'
+ * own reads (the board, the lists, the records, the failure dot) and the
+ * merge checks, and leaves out the Inbox's reads and `TASK_LINK_KEYS`. A new
+ * Thread's Task and a Task renamed, moved or reprioritised by hand cause
+ * this push, and an open Inbox would otherwise read its whole first page and
+ * every held row again for each one. A change that takes a link away also
+ * names the thing on the `externalEntity` topic, which reads all of them.
+ *
  * On a `workflow` push it means a trigger's counts, next fire time or health
  * changed, and no field of the definition did. Only the workflow screens draw
  * that, so the push reads the workflow lists, the named workflows and the
@@ -638,12 +653,12 @@ export const buildQueryKeys = (
   topic: MutableLiveTopic,
   ids: ReadonlyArray<string>,
   push: {
-    readonly [Field in "conversationIds" | "derived" | "kind" | "countsOnly"]?:
+    readonly [Field in "conversationIds" | "derived" | "kind" | "countsOnly" | "linksNothing"]?:
       | Invalidate[Field]
       | undefined;
   } = {},
 ): ReadonlyArray<LiveQueryKey> => {
-  const { conversationIds, derived, kind, countsOnly } = push;
+  const { conversationIds, derived, kind, countsOnly, linksNothing } = push;
   // A topic that no screen reads has no key to invalidate. Add a case here
   // when a screen starts reading a new topic.
   if (topic === "task") {
@@ -653,6 +668,9 @@ export const buildQueryKeys = (
         ...ids.map((id) => queryKeys.taskDetail(id)),
         queryKeys.mergeCheck(),
       ];
+    }
+    if (linksNothing === true) {
+      return [queryKeys.tasks(), ...ids.map((id) => queryKeys.task(id)), queryKeys.mergeCheck()];
     }
     return ids.length === 0
       ? [

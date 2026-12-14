@@ -318,6 +318,7 @@ export {
   type MarkdownInline,
   type MarkdownTableCell,
 } from "./markdown";
+export { extractPlainText } from "./markdown-text";
 export {
   listWaiting,
   listWaitingRunSessions,
@@ -409,16 +410,19 @@ export { queryKeys, buildQueryKeys, type LiveQueryKey } from "./live/keys";
 export { buildFetchIdentityProbe, detectLocalRunner } from "./local-runner";
 export {
   buildBoundActionRows,
+  chooseNotificationDestination,
   chooseNotificationMark,
   describeProducer,
   describeFailedBuildCount,
   describeResolution,
   formatDescribeLine,
   formatUnseenCount,
+  isAnsweredInThread,
   isNotificationMuted,
   parseMuteKind,
   toggleMuteKey,
   type BoundActionRow,
+  type NotificationDestination,
   type NotificationMark,
 } from "./notifications";
 export { parsePluginId } from "./plugin-id";
@@ -458,6 +462,7 @@ export {
   type SignalAnswerStyle,
 } from "./signal-answers";
 export { listUrgentSignals, type UrgentSignal } from "./urgent-signals";
+export { listTurnResults, type TurnResult } from "./turn-results";
 export { describeIgnoreRuleCatches, listPluginIgnoreRules } from "./ignore-rules";
 export { describeRefusalReason } from "./plugin-refusal";
 export { describeCapacity, listQueuedSessions, RUNNING_STATUSES } from "./runner-capacity";
@@ -1094,7 +1099,8 @@ export {
   type SenderReading,
   waitForOptionalReads,
 } from "./threads/sender";
-export { HELD_EVENT_PREVIEW_LIMIT, UNSEEN_COUNT_READ_LIMIT } from "./read-limits";
+export { HELD_EVENT_PREVIEW_LIMIT } from "./read-limits";
+export { readUnseenNotificationCount, type NotificationCountClient } from "./notification-count";
 export {
   resolveBrowserTimezone,
   resolveDisplayTimezone,

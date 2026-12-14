@@ -23,6 +23,9 @@
  *   screen, and the Inbox's count, which an open signal changes;
  * - `plugin`, for the plugins whose names label each signal's source.
  *
+ * It also holds `run` and `notification`, but only while the window is
+ * visible (see `VISIBLE_SHELL_TOPICS`).
+ *
  * Each push invalidates the query keys it lists, except that a push about one
  * updated workspace reads that workspace into the list instead of the whole
  * list (`invalidateForWorkspacePush`). The screens never deal with the socket.
@@ -77,10 +80,12 @@ const SHARED_READ_KEYS: ReadonlySet<string> = new Set([
  * its request again: a page reload read the Inbox six times.
  *
  * A change is always followed by a read that starts after its push arrived:
- * the read starts when the window ends, and a push that arrives after that
- * opens a window of its own, which ends in another read. A push never joins a
+ * the window ends in `invalidateWithoutCancelling`, which starts a read, or,
+ * when one is already running, reads again once it ends. A push never joins a
  * read that is already running, because that read may have been answered
- * before the change the push reports.
+ * before the change the push reports. Plain invalidation would join one: a
+ * query that holds no data yet, such as an entity pane's first read, is not
+ * cancelled by it.
  */
 export const SHARED_READ_WINDOW_MS = 50;
 
@@ -135,7 +140,7 @@ const queueSharedReads = (
         for (const listener of [...(inboxPushListeners.get(queryClient) ?? [])]) listener(change);
       }
       for (const queryKey of opened.keys.values()) {
-        void queryClient.invalidateQueries({ queryKey, refetchType: "active" });
+        invalidateWithoutCancelling(queryClient, queryKey);
       }
     }, SHARED_READ_WINDOW_MS);
   }
@@ -234,9 +239,9 @@ export const useLiveConnection = (
   client: HerculeClient,
 ): void => {
   const router = useRouter();
-  // The runs, while the window is visible. This is the only `run`
-  // subscription: the screens that read runs rely on it.
-  useScreenTopicsLive(live, queryClient, RUN_TOPICS);
+  // The runs and the notifications, while the window is visible. These are
+  // the only subscriptions on the two topics: the screens rely on them.
+  useScreenTopicsLive(live, queryClient, VISIBLE_SHELL_TOPICS);
 
   useEffect(() => {
     const unsubscribes = SHELL_TOPICS.map((topic) =>
@@ -297,19 +302,26 @@ export const useSubagentsLive = (
 
 /**
  * The topic the workflow pages hold: the workflows with their triggers. Not
- * the runs: the shell holds `run` (see `RUN_TOPICS`), and a push on it reads
+ * the runs: the shell holds `run` (see `VISIBLE_SHELL_TOPICS`), and a push on it reads
  * every run list and run again, whichever screen shows them.
  */
 export const WORKFLOW_TOPICS: readonly MutableLiveTopic[] = ["workflow"];
 
 /**
- * The topic the shell holds while the window is visible: the runs. The
- * Workflows pages, a run's page, Work and the Office read the runs. It is one
- * subscription, held by the shell, so a
- * push arrives once. It is dropped while the window is hidden and read again
- * when it shows, as `useScreenTopicsLive` does for every screen's topics.
+ * The topics the shell holds while the window is visible:
+ *
+ * - `run`: the Workflows pages, a run's page, Work and the Office read the
+ *   runs. It is one subscription, held by the shell, so a push arrives once.
+ * - `notification`: the count of new notifications beside the Notifications
+ *   row, and the Notifications screen's lists while it is open. A push reads
+ *   again the count and, when the screen is open, every page of its lists.
+ *
+ * Both are dropped while the window is hidden, as `useScreenTopicsLive` does
+ * for every screen's topics, so a hidden window reads neither, however many
+ * pushes it misses. When it shows, the controller's first push on each topic
+ * reads them again.
  */
-export const RUN_TOPICS: readonly MutableLiveTopic[] = ["run"];
+const VISIBLE_SHELL_TOPICS: readonly MutableLiveTopic[] = ["run", "notification"];
 
 /**
  * The topic a thread's pages hold, and the Office's drawer while it shows a
@@ -366,8 +378,8 @@ export const useAwaitingFirstPush = (live: Live, topic: MutableLiveTopic): boole
  * the window is visible, by subscribing to each of `topics`. A push on a
  * topic reads again every query it names.
  *
- * The shell holds none of these topics except `run` (see `RUN_TOPICS`, which
- * `useLiveConnection` holds this way too): the `workflow` topic is pushed at
+ * The shell holds none of these topics except `run` and `notification` (see
+ * `VISIBLE_SHELL_TOPICS`, which `useLiveConnection` holds this way too): the `workflow` topic is pushed at
  * every cron fire, and the Discussions, Wiki and Skills pages are read only
  * by their own screens. While the window is hidden nobody reads the screen,
  * so its topics are dropped (spec 17 §Rules, rule 3). When the window shows

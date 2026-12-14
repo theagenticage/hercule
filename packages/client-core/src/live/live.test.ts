@@ -562,6 +562,41 @@ describe("createLive", () => {
     assert.notProperty(pushes[0]?.push, "lastActivityAt");
   });
 
+  it("hands a links-nothing Task push and a counts-only session push each their own narrow reads", async () => {
+    const { fetch } = stubTicketServer();
+    const started = createSupervisor(fetch);
+
+    const taskKeys: Array<ReadonlyArray<LiveQueryKey>> = [];
+    const sessionKeys: Array<ReadonlyArray<LiveQueryKey>> = [];
+    started.subscribe("task", (keys) => taskKeys.push(keys));
+    started.subscribe("session", (keys) => sessionKeys.push(keys));
+    started.start();
+    await settleTimers();
+
+    const socket = readLastSocket();
+    const [taskCall, sessionCall] = socket.calls("subscribe");
+    socket.chunk(taskCall?.id, [
+      { _tag: "invalidate", ids: ["t1"], kind: "created", linksNothing: true },
+    ]);
+    socket.chunk(sessionCall?.id, [
+      {
+        _tag: "invalidate",
+        ids: ["s1"],
+        kind: "updated",
+        conversationIds: { s1: null },
+        countsOnly: true,
+        lastActivityAt: { s1: "2026-12-12T09:00:00.000Z" },
+      },
+    ]);
+    await settleTimers();
+    assert.deepStrictEqual(taskKeys[1], [
+      queryKeys.tasks(),
+      queryKeys.task("t1"),
+      queryKeys.mergeCheck(),
+    ]);
+    assert.deepStrictEqual(sessionKeys[1], [queryKeys.session("s1")]);
+  });
+
   it("invalidates everything for a subscriber that subscribed while the connection was down", async () => {
     const { fetch } = stubTicketServer();
     const { live: started, socket } = await startConnectedSupervisor(fetch);
