@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import { useInfiniteQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   formatTimeContext,
@@ -10,7 +10,6 @@ import {
 } from "@hercule/client-core";
 import type { Notification } from "@hercule/contract";
 import { ageClock } from "../../../app/age-clock";
-import { NOTIFICATION_TOPICS, useScreenTopicsLive } from "../../../app/live";
 import { notificationsQuery, openNotificationsQuery, settingsQuery } from "../../../app/queries";
 import { NextPageFailure, type NextPageRead } from "../../../screens/next-page-read";
 import {
@@ -32,7 +31,7 @@ import { useNotificationsVisit } from "./-notifications-visit";
  *
  * The screen reads nothing while it is closed. Its loader reads the first
  * page of the open decisions and the first page of every notification, and
- * the `notification` topic keeps both current while it is open. Each list
+ * the shell's `notification` topic keeps both current while it is open. Each list
  * reads its next page when the user asks. The visit reads the marker fresh
  * (see `useNotificationsVisit`); "New" and "Earlier" wait for it, so they
  * never split at a marker another app has already moved.
@@ -58,8 +57,6 @@ export const Route = createFileRoute("/_connected/_shell/notifications")({
 function NotificationsScreen(): JSX.Element {
   const { controller } = Route.useRouteContext();
   const { client } = controller;
-  const queryClient = useQueryClient();
-  useScreenTopicsLive(controller.live, queryClient, NOTIFICATION_TOPICS);
   const visit = useNotificationsVisit(client);
   const { data: settings } = useSuspenseQuery(settingsQuery(client));
   const open = useInfiniteQuery(openNotificationsQuery(client));
