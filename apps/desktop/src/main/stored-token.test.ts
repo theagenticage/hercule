@@ -12,6 +12,7 @@ import {
   makeTemporarySettingsFile,
   type TemporarySettingsFile,
 } from "./testing";
+import { TurnResultNotifications } from "./turn-result-notifications";
 import { UrgentSignalNotifications } from "./urgent-signal-notifications";
 import { WaitingNotifications } from "./waiting-notifications";
 
@@ -81,9 +82,9 @@ interface Seen {
  * the platform calls `keyStoreName`. Returns the
  * effect's exit and what the menu, the window and the notifications saw.
  *
- * Fails the test when the urgent signals' notifications were not told the
- * same signed-in states as the waiting notifications, so each test checks
- * both while it states one.
+ * Fails the test when the urgent signals' or the turn ends' notifications
+ * were not told the same signed-in states as the waiting notifications, so
+ * each test checks all three while it states one.
  */
 const runWithStoredToken = async <A, E>(
   effect: Effect.Effect<A, E, StoredToken>,
@@ -93,6 +94,7 @@ const runWithStoredToken = async <A, E>(
   const signedIn: Array<boolean> = [];
   const notificationsSignedIn: Array<boolean> = [];
   const urgentSignalNotificationsSignedIn: Array<boolean> = [];
+  const turnResultNotificationsSignedIn: Array<boolean> = [];
   const window = makeFakeMainWindow();
   const layer = StoredTokenLayer.pipe(
     Layer.provide(
@@ -121,11 +123,19 @@ const runWithStoredToken = async <A, E>(
             }),
           setUrgentSignals: () => Effect.void,
         }),
+        Layer.succeed(TurnResultNotifications)({
+          setSignedIn: (next) =>
+            Effect.sync(() => {
+              turnResultNotificationsSignedIn.push(next);
+            }),
+          setTurnResults: () => Effect.void,
+        }),
       ),
     ),
   );
   const exit = await Effect.runPromiseExit(Effect.provide(effect, layer));
   expect(urgentSignalNotificationsSignedIn).toEqual(notificationsSignedIn);
+  expect(turnResultNotificationsSignedIn).toEqual(notificationsSignedIn);
   return { exit, signedIn, notificationsSignedIn, window: window.calls };
 };
 

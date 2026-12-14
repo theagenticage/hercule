@@ -273,6 +273,7 @@ const createScriptedBridge = ({
     goMenu: { set: done },
     waiting: { set: done },
     urgentSignals: { set: done },
+    turnResults: { set: done },
     localController: { find, start },
     logsFolder: { show: done },
     setupToken: { read: () => Promise.resolve(setupToken) },
