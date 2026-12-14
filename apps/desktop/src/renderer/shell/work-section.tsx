@@ -6,6 +6,7 @@ import { readAcknowledgedInboxArrival, subscribeInboxArrival } from "../app/inbo
 import { readOverviewView, subscribeOverviewView } from "../app/overview-view";
 import { trackBody } from "../app/motion";
 import { inboxCountQuery, userQuery } from "../app/queries";
+import { BellIcon } from "../icons/bell";
 import { DiscussionsIcon } from "../icons/discussions";
 import { InboxIcon } from "../icons/inbox";
 import { OfficeIcon } from "../icons/office";
@@ -29,6 +30,9 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * - The Inbox, ending in a plain grey count of the cards with a clock on them,
  *   hidden at 0, and one small marigold dot while the Inbox holds an arrival
  *   this client has not shown the user yet (see `InboxRow`).
+ * - Notifications, with no count yet: the screen of what Hercule asked and
+ *   reported. A count waits for a read that counts without reading the
+ *   notifications themselves (#272).
  * - Workflows, with no count: a total of the user's workflows gives the user
  *   nothing to act on. What a run waits on the user for shows in Waiting on
  *   you instead. The row is also selected on a run's page, because a run
@@ -37,7 +41,7 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  *
  * Each row draws an icon of its own, so no two places look alike: a grid for
  * Overview, the house for The office (as the shared row's Office button) and
- * the tray for the Inbox.
+ * the tray for the Inbox and the bell for Notifications.
  *
  * The shell's loader reads the Inbox's counts and keeps them cached for the
  * life of the window, so nothing here waits in practice.
@@ -86,6 +90,10 @@ export function WorkSection(): JSX.Element {
         <span>The office</span>
       </Link>
       <InboxRow />
+      <Link to="/notifications" className="nav-row" activeProps={SELECTED_LINK_PROPS}>
+        <BellIcon />
+        <span>Notifications</span>
+      </Link>
       <Link
         to="/workflows"
         className={runOpen ? "nav-row is-on" : "nav-row"}

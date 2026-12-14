@@ -174,6 +174,8 @@ import {
   userQuery,
   wikiPageQuery,
   wikiPagesQuery,
+  notificationsQuery,
+  openNotificationsQuery,
   workflowActionsQuery,
   workflowDayRunsQuery,
   workflowQuery,
@@ -232,6 +234,7 @@ import { Route as DiscussionsRoute } from "../routes/_connected/_shell/discussio
 import { Route as OpenDiscussionRoute } from "../routes/_connected/_shell/discussions/$discussionId";
 import { Route as WikiRoute } from "../routes/_connected/_shell/wiki/route";
 import { Route as OpenWikiPageRoute } from "../routes/_connected/_shell/wiki/$pageId";
+import { Route as NotificationsRoute } from "../routes/_connected/_shell/notifications";
 import {
   buildWorkViewKey,
   EMPTY_WORK_VIEW,
@@ -243,6 +246,7 @@ import { applySheetAppearance, readSheetAppearance } from "./sheet-page";
 import type { DiscussionsRecords } from "./discussions-fixture";
 import type { RunRecords } from "./run-fixture";
 import type { WikiRecords } from "./wiki-fixture";
+import type { NotificationsRecords } from "./notifications-fixture";
 import { createCleanupSession } from "./fleet-cleanup-fixture";
 import type { FleetRecords } from "./fleet-fixture";
 import type { InboxRecords } from "./inbox-fixture";
@@ -530,6 +534,7 @@ interface OpenScreens {
   readonly run?: RunScreenRecords;
   readonly discussions?: DiscussionsRecords;
   readonly wiki?: WikiRecords;
+  readonly notifications?: NotificationsRecords;
 }
 
 /**
@@ -712,6 +717,7 @@ const seedQueryCache = (
     run,
     discussions,
     wiki,
+    notifications,
   }: OpenScreens,
 ): void => {
   queryClient.setQueryData(threadAndAgentSessionsQuery(client).queryKey, records.threads);
@@ -1009,6 +1015,23 @@ const seedQueryCache = (
     queryClient.setQueryData(settingsQuery(client).queryKey, {
       controller: {},
       user: { timezone: "UTC" },
+    });
+  }
+  if (notifications !== undefined) {
+    // Failed reads are answered by the page's fetch, so a failing screen holds no notification.
+    if (notifications.failure === undefined) {
+      queryClient.setQueryData(openNotificationsQuery(client).queryKey, {
+        pages: [{ items: [...notifications.open] }],
+        pageParams: [undefined],
+      });
+      queryClient.setQueryData(notificationsQuery(client).queryKey, {
+        pages: [{ items: [...notifications.listed] }],
+        pageParams: [undefined],
+      });
+    }
+    queryClient.setQueryData(settingsQuery(client).queryKey, {
+      controller: {},
+      user: { timezone: "UTC", "lastChecked.notifications": notifications.lastChecked },
     });
   }
   if (wiki !== undefined) {
@@ -1430,6 +1453,12 @@ const buildRouter = (
     getParentRoute: () => wikiRoute,
     loader: undefined,
   } as never);
+  const notificationsRoute = NotificationsRoute.update({
+    id: "/notifications",
+    path: "/notifications",
+    getParentRoute: () => shellRoute,
+    loader: undefined,
+  } as never);
   const routeTree = rootRoute.addChildren([
     connectedRoute.addChildren([
       shellRoute.addChildren([
@@ -1455,6 +1484,7 @@ const buildRouter = (
         machineActivityRoute,
         discussionsRoute.addChildren([openDiscussionRoute]),
         wikiRoute.addChildren([openWikiPageRoute]),
+        notificationsRoute,
         runRoute,
         settingsRoute.addChildren([
           appearanceSettingsRoute,
@@ -1539,6 +1569,14 @@ const OPEN_DISCUSSION_PART = ".open-pane .posts";
 
 /** The part the open wiki page draws last: its body. */
 const OPEN_WIKI_PAGE_PART = ".open-pane .page-body";
+
+/**
+ * What the Notifications screen draws once it has read and its visit has read
+ * the marker: the "Earlier" section, which the specimen's records always
+ * fill, the empty line or the failure.
+ */
+const NOTIFICATIONS_DRAWN_SELECTOR =
+  '.notif-col > .notif-sec[aria-label="Earlier"], .notif-col > .notif-empty';
 
 /**
  * Returns the selector of what a run's page at `path` draws last: the
@@ -1911,9 +1949,30 @@ async function mountShellSpecimen(
   const cleanupAnswers = screens.fleet?.cleanupAnswers;
   const cleanupSession =
     cleanupAnswers === undefined ? undefined : createCleanupSession(cleanupAnswers);
+  // The Notifications screen writes its visit's marker, and its reads fail on the failing screen.
+  const notifications = screens.notifications;
+  const fetchWithNotifications: FetchLike =
+    notifications === undefined
+      ? fetchWithEntities
+      : (url, init) => {
+          const address = new URL(url);
+          // The visit reads the marker, then writes its own; both answer the seeded settings.
+          if (address.pathname === "/api/v1/settings") {
+            return answerJson(queryClient.getQueryData(settingsQuery(client).queryKey));
+          }
+          if (notifications.failure !== undefined && address.pathname === "/api/v1/notifications") {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ error: { code: "internal", message: notifications.failure } }),
+                { status: 500, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }
+          return fetchWithEntities(url, init);
+        };
   const client = createClient({
     baseUrl: CONTROLLER_URL,
-    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithEntities(url, init),
+    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithNotifications(url, init),
   });
   const queryClient = createQueryClient();
   seedQueryCache(queryClient, client, records, screens);
@@ -1965,6 +2024,17 @@ async function mountShellSpecimen(
   }
   if (screens.wiki !== undefined) {
     await waitForElement(findListDrawnSelector(path, OPEN_WIKI_PAGE_PART));
+  }
+  if (screens.notifications !== undefined) {
+    await waitForElement(NOTIFICATIONS_DRAWN_SELECTOR);
+    // The empty screen draws before the visit's read of the marker ends.
+    const deadline = performance.now() + 5000;
+    while (
+      queryClient.isFetching({ queryKey: settingsQuery(client).queryKey }) > 0 &&
+      performance.now() < deadline
+    ) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
   }
   if (screens.run !== undefined) await waitForElement(findRunDrawnSelector(path));
   assertShellDrawn(queryClient, screens, path);
@@ -2310,4 +2380,18 @@ export async function mountWikiSpecimen(
       ? "/wiki"
       : `/wiki/${wiki.openPage.page.id}` + (search.size === 0 ? "" : `?${search.toString()}`);
   await mountShellSpecimen(records, path, { wiki });
+}
+
+/**
+ * Applies the URL's theme and draws the shell into `#root` from `records`,
+ * with Notifications open, built from `notifications`. Returns once a
+ * section, the empty line or the failure is in the document. Fails when the
+ * page has no `#root`, draws none of those, or tries to read a record the
+ * cache does not hold.
+ */
+export async function mountNotificationsSpecimen(
+  records: SidebarRecords,
+  notifications: NotificationsRecords,
+): Promise<void> {
+  await mountShellSpecimen(records, "/notifications", { notifications });
 }
