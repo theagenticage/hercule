@@ -324,6 +324,13 @@ const hasHarnessSetChanged = (before: RunnerFacts | null, after: RunnerFacts): b
  */
 const ARRIVALS_REPLAY = 16;
 
+/**
+ * How long one connection must last for the runner to count as recovered,
+ * which ends its spell of lost connections. While a spell is open, the runner
+ * raises one unreachable notification however often it drops and returns.
+ */
+export const STABLE_CONNECTION: Duration.Duration = Duration.minutes(30);
+
 interface FactsReported {
   readonly _tag: "factsReported";
 }
@@ -352,6 +359,8 @@ export interface Connected {
 interface Reachable extends Connected {
   readonly connection: Connection;
   readonly capabilities: ReadonlyArray<string>;
+  /** When the hello of this connection was recorded, in epoch milliseconds. */
+  readonly greetedAt: number;
   /**
    * The callers waiting for an answer, keyed by request id. It is kept per
    * connection, so closing the connection ends every wait on it, and an answer
@@ -672,7 +681,7 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<void, SqlError> =>
       membership.withPermit(
         Effect.gen(function* () {
-          yield* withTransaction(
+          const greetedAt = yield* withTransaction(
             sql,
             Effect.gen(function* () {
               const at = yield* nowIso;
@@ -691,6 +700,7 @@ const make = Effect.gen(function* () {
               // Likewise a folder report held for an earlier connection: the hello
               // cleared the list, and the new connection reports its own.
               heldFolderProblems.delete(id);
+              return Date.parse(at);
             }),
           );
           const previous = reachable.get(id);
@@ -698,6 +708,7 @@ const make = Effect.gen(function* () {
             connection,
             ...connected,
             capabilities: hello.negotiatedCapabilities,
+            greetedAt,
             pending: new Map(),
             reported: false,
           });
@@ -1005,7 +1016,10 @@ const make = Effect.gen(function* () {
 
     /**
      * Records a pong as the runner's last-seen time. A pong on a replaced
-     * connection still counts, because it still shows the runner is up.
+     * connection still counts, because it still shows the runner is up. Once
+     * the current connection has lasted `STABLE_CONNECTION`, the pong also
+     * ends the runner's spell of lost connections. A pong comes every few
+     * seconds, so this needs no timer of its own.
      *
      * Skipped while a promotion freezes the controller, and once it is
      * sealed. The socket keeps its own silence clock in memory, so a skipped
@@ -1016,7 +1030,13 @@ const make = Effect.gen(function* () {
       promotion.runIfServing(
         withTransaction(
           sql,
-          Effect.flatMap(nowIso, (at) => runners.touch(id, at)),
+          Effect.flatMap(nowIso, (at) => {
+            const current = reachable.get(id);
+            const stable =
+              current !== undefined &&
+              Date.parse(at) - current.greetedAt >= Duration.toMillis(STABLE_CONNECTION);
+            return runners.touch(id, at, stable);
+          }),
         ),
       ),
 
@@ -1191,10 +1211,15 @@ const make = Effect.gen(function* () {
     /**
      * Raises one `core.runner-unreachable` notification for each runner that
      * is unreachable and was last seen at or before `cutoff`, unless one was
-     * already raised about it since it was last seen. A runner that drops and
-     * comes back within the grace the caller's cutoff allows raises nothing;
-     * one that stays away raises one notification however long it stays away,
-     * and one more the next time it is lost after it came back.
+     * already raised about it since its spell of lost connections began. A
+     * runner that drops and comes back within the grace the caller's cutoff
+     * allows raises nothing. One that stays away raises one notification
+     * however long it stays away. One whose connection flaps raises one for
+     * the whole spell, and one more only the next time it is lost after a
+     * connection that lasted `STABLE_CONNECTION`.
+     *
+     * A runner with no spell recorded, unreachable since before the spell
+     * was stored, counts from when it was last seen, as before.
      */
     reportUnreachableRunners: (cutoff: string): Effect.Effect<void, SqlError> =>
       withTransaction(
@@ -1208,7 +1233,7 @@ const make = Effect.gen(function* () {
                 body: "Its connection dropped without a goodbye, and it has not reconnected. Work placed on it waits until it does.",
                 subject: [{ kind: "runner", id: runner.id }],
               },
-              { unlessRaised: { since: runner.lastSeenAt } },
+              { unlessRaised: { since: runner.unstableSince ?? runner.lastSeenAt } },
             );
           }
         }),
