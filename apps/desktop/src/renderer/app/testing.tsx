@@ -46,7 +46,7 @@ import type { Bridge } from "../../ipc/bridge";
 import type { DesktopPlatform } from "../../ipc/platform/desktop-platform";
 import type {
   Appearance,
-  AppearanceSaveOutcome,
+  SettingSaveOutcome,
   ControllerUrlSaveOutcome,
   EncodedIpcPayload,
   EncodedIpcRequest,
@@ -94,6 +94,8 @@ export interface FakeBridge {
   readonly waitingLists: readonly EncodedIpcRequest<"waiting.set">[];
   /** Each list of Now signals the app sent main for its notifications, oldest first. */
   readonly urgentSignalLists: readonly EncodedIpcRequest<"urgentSignals.set">[];
+  /** Each list of Threads and their last turn ends the app sent main for its notifications, oldest first. */
+  readonly turnResultLists: readonly EncodedIpcRequest<"turnResults.set">[];
   /**
    * Asks the app to open a thread or an assistant, as main does for a Go
    * menu item and a notification's click.
@@ -103,6 +105,8 @@ export interface FakeBridge {
   readonly firstRunWrites: readonly (FirstRunProgress | null)[];
   /** Each Appearance the app asked main to save, oldest first. */
   readonly appearanceWrites: readonly Appearance[];
+  /** Each choice of the turn end notifications switch the app asked main to save, oldest first. */
+  readonly turnResultNotificationsWrites: readonly boolean[];
   /** The URLs the app asked main to open in the browser, oldest first. */
   readonly openedLinks: readonly string[];
   /** The skills the app asked main to build an archive of, oldest first. */
@@ -159,6 +163,8 @@ export const createFakeBridge = ({
   firstRun = null,
   appearance = DEFAULT_APPEARANCE,
   saveAppearance = () => Promise.resolve({ _tag: "Saved" }),
+  turnResultNotifications = true,
+  saveTurnResultNotifications = () => Promise.resolve({ _tag: "Saved" }),
   signInReturn = {
     listen: () => Promise.resolve({ _tag: "unavailable" }),
     wait: () => Promise.resolve({ _tag: "cancelled" }),
@@ -179,7 +185,9 @@ export const createFakeBridge = ({
   readonly buildSkillArchive?: (name: string) => Promise<SkillArchiveBuildOutcome>;
   readonly firstRun?: FirstRunProgress | null;
   readonly appearance?: Appearance;
-  readonly saveAppearance?: (next: Appearance) => Promise<AppearanceSaveOutcome>;
+  readonly saveAppearance?: (next: Appearance) => Promise<SettingSaveOutcome>;
+  readonly turnResultNotifications?: boolean;
+  readonly saveTurnResultNotifications?: (on: boolean) => Promise<SettingSaveOutcome>;
   readonly signInReturn?: Bridge["signInReturn"];
   readonly openLink?: (url: string) => Promise<LinkOpenOutcome>;
   readonly platform?: DesktopPlatform;
@@ -188,10 +196,12 @@ export const createFakeBridge = ({
   const savedUrls: string[] = [];
   const firstRunWrites: (FirstRunProgress | null)[] = [];
   const appearanceWrites: Appearance[] = [];
+  const turnResultNotificationsWrites: boolean[] = [];
   const openedLinks: string[] = [];
   const skillArchiveBuilds: string[] = [];
   let keptFirstRun = firstRun;
   let keptAppearance = appearance;
+  let keptTurnResultNotifications = turnResultNotifications;
   let starts = 0;
   let logsFolderShows = 0;
   const menuListeners = new Set<(command: MenuCommand) => void>();
@@ -199,6 +209,7 @@ export const createFakeBridge = ({
   const goMenus: EncodedIpcRequest<"goMenu.set">[] = [];
   const waitingLists: EncodedIpcRequest<"waiting.set">[] = [];
   const urgentSignalLists: EncodedIpcRequest<"urgentSignals.set">[] = [];
+  const turnResultLists: EncodedIpcRequest<"turnResults.set">[] = [];
   return {
     bridge: {
       platform,
@@ -238,6 +249,12 @@ export const createFakeBridge = ({
       urgentSignals: {
         set: (signals) => {
           urgentSignalLists.push(signals);
+          return Promise.resolve(undefined);
+        },
+      },
+      turnResults: {
+        set: (results) => {
+          turnResultLists.push(results);
           return Promise.resolve(undefined);
         },
       },
@@ -289,6 +306,15 @@ export const createFakeBridge = ({
           return outcome;
         },
       },
+      turnResultNotifications: {
+        read: () => Promise.resolve(keptTurnResultNotifications),
+        save: async (on) => {
+          turnResultNotificationsWrites.push(on);
+          const outcome = await saveTurnResultNotifications(on);
+          if (outcome._tag === "Saved") keptTurnResultNotifications = on;
+          return outcome;
+        },
+      },
       link: {
         open: ({ url }) => {
           openedLinks.push(url);
@@ -314,8 +340,10 @@ export const createFakeBridge = ({
     goMenus,
     waitingLists,
     urgentSignalLists,
+    turnResultLists,
     firstRunWrites,
     appearanceWrites,
+    turnResultNotificationsWrites,
     openedLinks,
     skillArchiveBuilds,
     startCount: () => starts,

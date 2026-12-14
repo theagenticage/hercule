@@ -18,7 +18,7 @@ import {
 } from "@hercule/ui";
 import { useLiveInvalidation } from "../app/live-invalidation";
 import { settingsQuery } from "../app/queries";
-import { unseenNotificationsQuery } from "../app/screen-queries";
+import { unseenNotificationCountQuery } from "../app/screen-queries";
 import { ORCHESTRATION_NAV, SEPARATOR, chooseFaceForPath, type Face, type NavItem } from "./nav";
 import { Pulse } from "./pulse";
 import { ThreadsFace } from "./threads-face";
@@ -112,11 +112,10 @@ function OrchestrationFace({
   useLiveInvalidation(live, queryClient, "notification");
   const settings = useSuspenseQuery(settingsQuery(client)).data;
   const unseen = useQuery(
-    unseenNotificationsQuery(client, settings.user["lastChecked.notifications"]),
+    unseenNotificationCountQuery(client, settings.user["lastChecked.notifications"]),
   );
   const counts: Counts = {
-    notifications:
-      unseen.data === undefined ? undefined : formatUnseenCount(unseen.data.items.length),
+    notifications: unseen.data === undefined ? undefined : formatUnseenCount(unseen.data),
   };
 
   return (

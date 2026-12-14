@@ -131,6 +131,8 @@ export interface NewMatchedInput {
 
 export interface InputPageRequest {
   readonly sessionId: string;
+  /** Only the inputs in this status; every input when undefined. */
+  readonly status: InputStatus | undefined;
   readonly limit: number;
   readonly cursor: string | undefined;
   readonly direction: SortDirection;
@@ -179,11 +181,22 @@ const toInput = (row: InputRow, attachments: ReadonlyArray<AttachmentReference>)
 /**
  * Builds the cursor scope for one session's input list. The list is per
  * session, so the session id is part of the scope. Without it, a cursor from
- * one session's list would silently skip rows on another session's list.
+ * one session's list would silently skip rows on another session's list. A
+ * list of one status is a different listing, so its status is part of the
+ * scope too.
  */
-const buildCursorScope = (sessionId: string, direction: SortDirection): CursorScope => ({
+const buildCursorScope = (
+  sessionId: string,
+  status: InputStatus | undefined,
+  direction: SortDirection,
+): CursorScope => ({
   op: "input.query",
-  sort: [{ field: `createdAt:${sessionId}`, direction }],
+  sort: [
+    {
+      field: status === undefined ? `createdAt:${sessionId}` : `createdAt:${sessionId}:${status}`,
+      direction,
+    },
+  ],
 });
 
 /**
@@ -375,7 +388,7 @@ const make = Effect.gen(function* () {
 
     list: (request: InputPageRequest): Effect.Effect<Page<StoredInput>, CursorError | SqlError> =>
       Effect.gen(function* () {
-        const scope = buildCursorScope(request.sessionId, request.direction);
+        const scope = buildCursorScope(request.sessionId, request.status, request.direction);
         const after =
           request.cursor === undefined
             ? undefined
@@ -388,7 +401,11 @@ const make = Effect.gen(function* () {
         );
         const rows = yield* sql<InputRow>`
           SELECT ${sql.literal(COLUMNS)} FROM session_inputs
-          WHERE session_id = ${uuidFromString(request.sessionId)} AND ${keyset}
+          WHERE ${sql.and([
+            sql`session_id = ${uuidFromString(request.sessionId)}`,
+            ...(request.status === undefined ? [] : [sql`status = ${request.status}`]),
+            keyset,
+          ])}
           ${order} LIMIT ${request.limit + 1}
         `;
         return yield* buildPage(rows, request.limit, buildInputs, (last) =>

@@ -11,12 +11,6 @@
 export const MAX_SHOWN_COUNT = 99;
 
 /**
- * How many notifications the sidebar reads to count the new ones: one more
- * than the largest count it shows as a number, so it can tell 99 from more.
- */
-export const UNSEEN_COUNT_READ_LIMIT = MAX_SHOWN_COUNT + 1;
-
-/**
  * How many held events a trigger's row lists. The rest are counted in one
  * line, because the count, not the list, tells the user how many events wait,
  * and the oldest few show what the trigger matched.

@@ -58,6 +58,11 @@ export const GRANT_FAMILIES = {
   // `session.read`, because the comments are part of the session they are for.
   review: ["read", "write"],
   project: ["read", "write"],
+  // Moves on outside things that only the user made before triage (#1184):
+  // `link` joins two things into one group, or takes back a link an agent
+  // made. Only the user gives it, so a Thread on the unrestricted profile
+  // cannot link; the triage profile holds it when its switch is on.
+  entity: ["link"],
   resource: ["read", "write"],
   secret: ["read", "write"],
   credential: ["read", "write"],
@@ -91,6 +96,9 @@ export const GrantSchema = Schema.Literals(ALL_GRANTS);
  * - `mcp.manage` lets a session add an MCP Server or change which servers a
  *   thread has, and a server's tool descriptions steer every thread that has
  *   it.
+ * - `entity.link` lets a session join outside things into one group in the
+ *   Inbox. A session that read hostile text could otherwise regroup the
+ *   user's Inbox, so only a profile the user chose, such as triage's, holds it.
  *
  * The shipped `unrestricted` profile is the default profile of every Thread
  * and holds `permission.write`, so without this rule a Thread that read a
@@ -101,6 +109,7 @@ export const GRANTS_ONLY_THE_USER_GIVES: ReadonlyArray<Grant> = [
   "skill.write",
   "skill.apply",
   "mcp.manage",
+  "entity.link",
 ];
 
 /**
