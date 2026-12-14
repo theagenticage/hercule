@@ -160,6 +160,7 @@ import artifactFiles from "./0152-artifact-files";
 import agentClaims from "./0153-agent-claims";
 import connectionSourceWarning from "./0154-connection-source-warning";
 import sessionLastTurnState from "./0155-session-last-turn-state";
+import retiredAbsoluteTimeoutSetting from "./0156-retired-absolute-timeout-setting";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -314,6 +315,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [153, "agent-claims", Effect.succeed(agentClaims)],
   [154, "connection-source-warning", Effect.succeed(connectionSourceWarning)],
   [155, "session-last-turn-state", Effect.succeed(sessionLastTurnState)],
+  [156, "retired-absolute-timeout-setting", Effect.succeed(retiredAbsoluteTimeoutSetting)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

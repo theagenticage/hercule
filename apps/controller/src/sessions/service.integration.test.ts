@@ -1780,10 +1780,9 @@ describe("SessionService.inputFrame", () => {
 const HOUR_MS = 3_600_000;
 
 /**
- * Inserts a session started on this runner with a new token, last heard from
- * `heardAgoMs` ago. Its absolute timeout is one hour (`buildSpec`). A session
- * past `starting` has had the input its start carried delivered, so no input
- * of it is on the wire.
+ * Inserts a session started on this runner with a new token, last active
+ * `heardAgoMs` ago. A session past `starting` has had the input its start
+ * carried delivered, so no input of it is on the wire.
  */
 const insertRunningSession = (
   runnerId: string,
@@ -1834,11 +1833,11 @@ const aProfile = Effect.gen(function* () {
 });
 
 /** Calls `endOnLostRunners` the way the controller daemon does: inside the caller's transaction. */
-const runEndOnLostRunners = (connected: ReadonlyArray<string>) =>
+const runEndOnLostRunners = (heardFrom: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const sessions = yield* SessionService;
-    yield* withTransaction(sql, sessions.endOnLostRunners(connected));
+    yield* withTransaction(sql, sessions.endOnLostRunners(heardFrom));
   });
 
 describe("SessionService.requeue", () => {
@@ -1894,7 +1893,7 @@ describe("SessionService.requeue", () => {
 });
 
 describe("SessionService.endOnLostRunners", () => {
-  it("ends timed-out sessions on lost runners, withdraws requests/subscriptions, honors connected/within-timeout/8h-default", async () => {
+  it("ends the sessions of runners not heard from, withdraws their requests and subscriptions, and keeps every session of a runner heard from, however long idle", async () => {
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -1945,23 +1944,17 @@ describe("SessionService.endOnLostRunners", () => {
         const reqBusy = yield* ask(busy.sessionId);
         const reqIdle = yield* ask(idle.sessionId);
 
-        // Within-timeout on lost runner and past-timeout on connected runner stay running.
-        const recent = yield* insertRunningSession(mintId(), "busy", HOUR_MS / 2);
-        const connectedRunner = mintId();
-        const connected = yield* insertRunningSession(connectedRunner, "busy", 2 * HOUR_MS);
+        // A runner heard from keeps a busy session and one idle for three
+        // days: how long ago a session was active plays no part.
+        const heardFromRunner = mintId();
+        const busyHeardFrom = yield* insertRunningSession(heardFromRunner, "busy", 2 * HOUR_MS);
+        const idleForDays = yield* insertRunningSession(heardFromRunner, "idle", 72 * HOUR_MS);
+        // A session of a lost runner is ended however recently it was active.
+        const recentOnLost = yield* insertRunningSession(lostRunner, "busy", 0);
 
-        // Legacy specs without timeouts use the 8-hour default.
-        const withinDefault = yield* insertRunningSession(mintId(), "busy", 2 * HOUR_MS);
-        const pastDefault = yield* insertRunningSession(mintId(), "busy", 9 * HOUR_MS);
-        yield* withTransaction(
-          sql,
-          sql`UPDATE sessions SET spec = json_remove(spec, '$.timeouts')
-              WHERE id IN (${uuidFromString(withinDefault.sessionId)}, ${uuidFromString(pastDefault.sessionId)})`,
-        );
+        yield* runEndOnLostRunners([heardFromRunner]);
 
-        yield* runEndOnLostRunners([connectedRunner]);
-
-        const ended = [busy.sessionId, starting.sessionId, idle.sessionId];
+        const ended = [busy.sessionId, starting.sessionId, idle.sessionId, recentOnLost.sessionId];
         const readRequestStatus = (id: string) =>
           Effect.map(requests.read(id), (found) => Option.getOrThrow(found).status);
         return {
@@ -1981,19 +1974,21 @@ describe("SessionService.endOnLostRunners", () => {
             Option.isSome(yield* subscriptions.readLive(reqBusy.subscriptionId)),
             Option.isSome(yield* subscriptions.readLive(reqIdle.subscriptionId)),
           ],
-          recent: yield* readStatus(recent.sessionId),
-          recentToken: Option.isSome(yield* tokens.resolve(recent.tokenHash)),
-          connected: yield* readStatus(connected.sessionId),
-          connectedToken: Option.isSome(yield* tokens.resolve(connected.tokenHash)),
-          withinDefault: yield* readStatus(withinDefault.sessionId),
-          pastDefault: yield* readStatus(pastDefault.sessionId),
+          kept: [
+            yield* readStatus(busyHeardFrom.sessionId),
+            yield* readStatus(idleForDays.sessionId),
+          ],
+          keptTokens: [
+            Option.isSome(yield* tokens.resolve(busyHeardFrom.tokenHash)),
+            Option.isSome(yield* tokens.resolve(idleForDays.tokenHash)),
+          ],
         };
       }),
     );
 
     expect(Option.isSome(result.before)).toBe(true);
-    expect(result.statuses).toEqual(["exited", "exited", "exited"]);
-    expect(result.hashes).toEqual([null, null, null]);
+    expect(result.statuses).toEqual(["exited", "exited", "exited", "exited"]);
+    expect(result.hashes).toEqual([null, null, null, null]);
     expect(Option.isNone(result.after)).toBe(true);
     expect(result.input.status).toBe("cancelled");
     expect(result.input.reason).toMatch(/runner was not heard from/);
@@ -2009,12 +2004,8 @@ describe("SessionService.endOnLostRunners", () => {
     expect(result.audit).toHaveLength(4);
     expect(result.requests).toEqual(["withdrawn", "withdrawn"]);
     expect(result.liveSubscriptions).toEqual([false, false]);
-    expect(result.recent).toBe("busy");
-    expect(result.recentToken).toBe(true);
-    expect(result.connected).toBe("busy");
-    expect(result.connectedToken).toBe(true);
-    expect(result.withinDefault).toBe("busy");
-    expect(result.pastDefault).toBe("exited");
+    expect(result.kept).toEqual(["busy", "idle"]);
+    expect(result.keptTokens).toEqual([true, true]);
   });
 });
 

@@ -72,7 +72,6 @@ import type { NoGatewayReason } from "../mcp-servers";
 import { SessionLibrarySkill } from "../skills";
 import { buildReadyClause } from "../workspaces";
 import type { SessionEndReason } from "./observer";
-import { DEFAULT_ABSOLUTE_TIMEOUT_MS } from "./options";
 import { buildUnfinishedClause } from "./unfinished";
 import { attributeEvent, TOOL_CALL_KINDS, type StreamRow } from "./stream";
 import { StoredTokenUsage, type StoredUsage } from "./usage";
@@ -2485,33 +2484,21 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Ends every running session on a lost runner: the runner is not in
-     * `connected`, and nothing was heard about the session for longer than the
-     * session's own absolute timeout. Returns those rows as they were before.
-     * The caller runs it in a transaction.
+     * Ends every running session whose runner is not in `heardFrom`: the
+     * runners that are connected, or were seen within the lost-runner grace
+     * (`runnerRepository.listHeardFromSince`). Returns those rows as they were
+     * before. The caller runs it in a transaction.
      *
-     * The absolute timeout is the bound because a runner stops every session
-     * process at most that long after the process started, and
-     * `last_activity_at` is never earlier than the start. Past the bound the
-     * process is gone, or the runner is gone and can never report it. Before
-     * the bound, the session can still run on a runner that is only out of
-     * reach, and its token must keep working. One exception: a runner whose
-     * machine was suspended does not count the suspended time, so its process
-     * can outlive the bound. That runner lists the process in its report when
-     * it returns, and the controller then stops it (`listToStopAmong`).
-     *
-     * A spec stored before the timeouts were on it has no absolute timeout, so
-     * the default the runner applied to it at that time is the bound.
+     * How long ago the session itself was active does not matter: a Thread
+     * may sit idle for days on a runner that is connected.
      */
     endOnLostRunners: (
-      connected: ReadonlyArray<string>,
+      heardFrom: ReadonlyArray<string>,
       at: string,
     ): Effect.Effect<ReadonlyArray<StoredSession>, SqlError> =>
       endMatching(
         sql`status IN ('starting', 'idle', 'busy')
-            AND ${connected.length === 0 ? sql`1 = 1` : sql`runner_id NOT IN ${sql.in(connected.map(uuidFromString))}`}
-            AND (julianday(${at}) - julianday(last_activity_at)) * 86400000
-                > COALESCE(json_extract(spec, '$.timeouts.absoluteMs'), ${DEFAULT_ABSOLUTE_TIMEOUT_MS})`,
+            AND ${heardFrom.length === 0 ? sql`1 = 1` : sql`runner_id NOT IN ${sql.in(heardFrom.map(uuidFromString))}`}`,
         at,
       ),
 
