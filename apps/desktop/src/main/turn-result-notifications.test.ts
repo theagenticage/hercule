@@ -1,12 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import { TestClock } from "effect/testing";
 import type { TurnResult } from "../ipc/contract";
 import {
   type FakeMainWindow,
   type FakeNotification,
   makeFakeMainWindow,
   makeFakeNotificationClass,
+  makeTemporarySettingsFile,
+  type TemporarySettingsFile,
 } from "./testing";
 import {
   makeTurnResultNotificationsLayer,
@@ -21,12 +27,23 @@ interface Seen {
   readonly window: FakeMainWindow;
 }
 
+let settingsFile: TemporarySettingsFile;
+
+beforeEach(() => {
+  settingsFile = makeTemporarySettingsFile();
+  return settingsFile.remove;
+});
+
 /**
- * Runs `use` against the service built on a fake `Notification` class and a
- * fake window without the focus. Returns what the fakes saw.
+ * Runs `use` against the service built on a fake `Notification` class, a
+ * fake window without the focus, and a settings file of its own, which `use`
+ * can change. Returns what the fakes saw.
  */
 const runWithNotifications = async (
-  use: (notifications: TurnResultNotifications["Service"], seen: Seen) => Effect.Effect<unknown>,
+  use: (
+    notifications: TurnResultNotifications["Service"],
+    seen: Seen,
+  ) => Effect.Effect<unknown, unknown>,
 ): Promise<Seen> => {
   const window = makeFakeMainWindow();
   window.focused = false;
@@ -34,6 +51,7 @@ const runWithNotifications = async (
   const seen: Seen = { notifications, window };
   const layer = makeTurnResultNotificationsLayer({ Notification }).pipe(
     Layer.provide(window.layer),
+    Layer.provide(settingsFile.layer),
   );
   await Effect.runPromise(
     Effect.provide(
@@ -250,6 +268,72 @@ describe("TurnResultNotifications", () => {
     );
     expect(seen.window.calls).toEqual([
       `showAndSend destination.open ${JSON.stringify({ kind: "thread", sessionId: "s-upload" })}`,
+    ]);
+  });
+
+  it("shows nothing while the user has turned these notifications off, nothing for the turns that ended meanwhile once they turn them on again, and the next turn that ends after that", async () => {
+    const third = "2026-12-12T09:40:00.000Z";
+    const seen = await runWithNotifications((notifications) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(FIRST_END));
+        yield* notifications.setSignedIn(true);
+        yield* notifications.setTurnResults([UPLOAD, EFFECT]);
+        yield* notifications.saveEnabled(false);
+        yield* notifications.setTurnResults([endTurn(UPLOAD, "completed"), EFFECT]);
+        yield* TestClock.setTime(Date.parse("2026-12-12T09:30:00.000Z"));
+        yield* notifications.saveEnabled(true);
+        // Sent again after the switch, as a reload would.
+        yield* notifications.setTurnResults([endTurn(UPLOAD, "completed"), EFFECT]);
+        yield* notifications.setTurnResults([
+          endTurn(UPLOAD, "completed"),
+          { ...EFFECT, lastTurn: { endedAt: third, state: "failed" }, seen: false },
+        ]);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(describeNotifications(seen)).toEqual([["Upgrade Effect", "Failed", "shown"]]);
+  });
+
+  it("shows nothing for a turn that ended while these notifications were off, when its list arrives only after they are on again", async () => {
+    const seen = await runWithNotifications((notifications) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(FIRST_END));
+        yield* notifications.setSignedIn(true);
+        yield* notifications.setTurnResults([UPLOAD, EFFECT]);
+        yield* notifications.saveEnabled(false);
+        // The Effect Thread's turn ends at 09:20 while the app is offline, so
+        // no list carries it until after the user turns them on at 09:30.
+        yield* TestClock.setTime(Date.parse("2026-12-12T09:30:00.000Z"));
+        yield* notifications.saveEnabled(true);
+        yield* notifications.setTurnResults([UPLOAD, endTurn(EFFECT, "failed")]);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(seen.notifications).toEqual([]);
+  });
+
+  it("keeps the choice saved before when saving the switch fails", async () => {
+    const third = "2026-12-12T09:40:00.000Z";
+    const seen = await runWithNotifications((notifications) =>
+      Effect.gen(function* () {
+        yield* notifications.setSignedIn(true);
+        yield* notifications.setTurnResults([UPLOAD, EFFECT]);
+        // A folder where the settings file goes makes every save fail.
+        mkdirSync(join(settingsFile.path, "in-the-way"), { recursive: true });
+        const turnedOff = yield* Effect.exit(notifications.saveEnabled(false));
+        yield* notifications.setTurnResults([endTurn(UPLOAD, "completed"), EFFECT]);
+        rmSync(settingsFile.path, { recursive: true });
+        yield* notifications.saveEnabled(false);
+        rmSync(settingsFile.path);
+        mkdirSync(join(settingsFile.path, "in-the-way"), { recursive: true });
+        const turnedOn = yield* Effect.exit(notifications.saveEnabled(true));
+        yield* notifications.setTurnResults([
+          endTurn(UPLOAD, "completed"),
+          { ...EFFECT, lastTurn: { endedAt: third, state: "failed" }, seen: false },
+        ]);
+        expect([Exit.isFailure(turnedOff), Exit.isFailure(turnedOn)]).toEqual([true, true]);
+      }),
+    );
+    expect(describeNotifications(seen)).toEqual([
+      ["Fix the flaky upload test", "Finished", "shown"],
     ]);
   });
 

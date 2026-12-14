@@ -85,18 +85,19 @@ export const LinkOpenOutcome = Schema.TaggedUnion({
 export type LinkOpenOutcome = typeof LinkOpenOutcome.Type;
 
 /**
- * The outcomes of saving the Appearance in main's settings file.
+ * The outcomes of saving a setting of this device in main's settings file,
+ * such as the Appearance.
  *
- * - `Saved`: the file holds the new Appearance.
+ * - `Saved`: the file holds the new value.
  * - `NotSaved`: the file could not be written, for example because the disk
  *   is full. `reason` is a sentence for the user. The file still holds the
- *   Appearance saved before.
+ *   value saved before.
  */
-export const AppearanceSaveOutcome = Schema.TaggedUnion({
+export const SettingSaveOutcome = Schema.TaggedUnion({
   Saved: {},
   NotSaved: { reason: Schema.String },
 });
-export type AppearanceSaveOutcome = typeof AppearanceSaveOutcome.Type;
+export type SettingSaveOutcome = typeof SettingSaveOutcome.Type;
 
 /**
  * What happened when main was asked to save the controller URL the user
@@ -737,7 +738,24 @@ export const RENDERER_TO_MAIN_IPC_CHANNELS = {
    */
   "appearance.save": {
     request: Appearance,
-    response: AppearanceSaveOutcome,
+    response: SettingSaveOutcome,
+  },
+  /**
+   * Reads whether this device notifies a Thread's turn that finishes or
+   * fails while the window is not focused (see `TurnResultNotifications`):
+   * on unless the user turned it off.
+   */
+  "turnResultNotifications.read": {
+    request: Schema.Undefined,
+    response: Schema.Boolean,
+  },
+  /**
+   * Saves whether this device notifies a Thread's turn that finishes or
+   * fails. It changes no other notification.
+   */
+  "turnResultNotifications.save": {
+    request: Schema.Boolean,
+    response: SettingSaveOutcome,
   },
   /**
    * Opens an `http:` or `https:` URL in the default browser. Refuses any other

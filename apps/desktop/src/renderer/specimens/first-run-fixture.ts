@@ -292,6 +292,10 @@ const createScriptedBridge = ({
       read: () => DEFAULT_APPEARANCE,
       save: () => Promise.resolve({ _tag: "Saved" }),
     },
+    turnResultNotifications: {
+      read: () => Promise.resolve(true),
+      save: () => Promise.resolve({ _tag: "Saved" }),
+    },
     link: { open: () => Promise.resolve({ _tag: "Opened" }) },
     signInReturn: {
       listen: () => Promise.resolve({ _tag: "unavailable" }),

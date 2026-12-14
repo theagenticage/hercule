@@ -148,6 +148,18 @@ export const macUserQuery = (bridge: Bridge) =>
   });
 
 /**
+ * Reads whether this device notifies a Thread's turn that finishes or fails
+ * while the window is not focused. Only Settings > System changes it, and it
+ * writes the cached value after each save.
+ */
+export const turnResultNotificationsQuery = (bridge: Bridge) =>
+  queryOptions({
+    queryKey: ["turn-result-notifications"],
+    queryFn: () => bridge.turnResultNotifications.read(),
+    ...KEPT_BRIDGE_READ_OPTIONS,
+  });
+
+/**
  * The options of every read the live connection keeps current: the sidebar's
  * and the open thread's. Such a read is never fetched again because time
  * passed, the window got focus or the network came back. It is fetched again
