@@ -2867,7 +2867,7 @@ describe("the notice that a session runs in another access mode than it asked fo
 });
 
 describe("a report that starts a tool call", () => {
-  it("counts the call and announces the session at the slow pace", async () => {
+  it("counts the call and announces the session at the slow pace, with its last activity", async () => {
     const published: Array<Change> = [];
     const listener = Layer.succeed(AfterCommit, {
       publish: (changes: ReadonlyArray<Change>) =>
@@ -2909,6 +2909,7 @@ describe("a report that starts a tool call", () => {
         topic: "session",
         id: result.sessionId,
         countsOnly: true,
+        lastActivityAt: result.session.lastActivityAt,
       }),
     );
   });

@@ -86,6 +86,7 @@ import {
   PassageFilter,
   type ContextReference,
   type Input,
+  InputStatus,
   type Passage,
   type Session,
   type SessionIdsInput,
@@ -257,7 +258,11 @@ const SubagentQueryInput = Schema.Struct({
 
 export type SubagentQueryInput = Schema.Schema.Type<typeof SubagentQueryInput>;
 
-const InputQueryInput = Schema.Struct({ id: Id, ...buildPageInputFields(INPUT_SORT_FIELDS) });
+const InputQueryInput = Schema.Struct({
+  id: Id,
+  status: Schema.optionalKey(InputStatus),
+  ...buildPageInputFields(INPUT_SORT_FIELDS),
+});
 
 export type InputQueryInput = Schema.Schema.Type<typeof InputQueryInput>;
 
@@ -4861,7 +4866,9 @@ const make = Effect.gen(function* () {
           //   a seen one by `lastTurnEndedAt`;
           // - the session's own Token Usage or its tool call count changing
           //   is announced at the slow pace, because one of them changes
-          //   with almost every turn.
+          //   with almost every turn. The push carries the last activity
+          //   written here, so a client keeps it current in its lists
+          //   without reading them again.
           yield* sessions.touched(id, at);
           if (requestsChanged || ownTurnEnded) {
             yield* announceSessionChange(session);
@@ -4873,6 +4880,7 @@ const make = Effect.gen(function* () {
               conversationId: session.conversationId,
               kind: "updated",
               countsOnly: true,
+              lastActivityAt: at,
             });
           }
         }
@@ -4904,7 +4912,7 @@ const make = Effect.gen(function* () {
     queryInputs: (input: InputQueryInput): Effect.Effect<InputPage, ReadError | NotFound> =>
       Effect.gen(function* () {
         yield* requireGrant("input.query");
-        const { id, limit, cursor, sort } = yield* Effect.mapError(
+        const { id, status, limit, cursor, sort } = yield* Effect.mapError(
           decodeInputQuery(input),
           createDecodeValidationError,
         );
@@ -4912,6 +4920,7 @@ const make = Effect.gen(function* () {
         const listing = yield* refuseCursor(
           inputs.list({
             sessionId: id,
+            status,
             limit: limit ?? DEFAULT_PAGE_LIMIT,
             cursor,
             direction: resolveSortDirection(sort, INPUT_DIRECTION),

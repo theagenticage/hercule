@@ -8,7 +8,9 @@
  * socket.
  *
  * A push never cancels a read that is already running:
- * `invalidateWithoutCancelling` explains why.
+ * `invalidateWithoutCancelling` explains why. A counts-only `session` push
+ * carries the named sessions' last activity, which is written into the cached
+ * sessions rather than read again (`writeSessionActivity`).
  */
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
@@ -17,6 +19,7 @@ import {
   isAwaitingFirstPush,
   onAwaitingFirstPushChange,
   subscribeAwaitingFirstPush,
+  writeSessionActivity,
   type Live,
 } from "@hercule/client-core";
 import type { MutableLiveTopic } from "@hercule/contract";
@@ -38,7 +41,8 @@ export const useLiveInvalidation = (
   // again before the screen is painted, and never shows the time between.
   useLayoutEffect(() => {
     if (!enabled) return undefined;
-    return subscribeAwaitingFirstPush(live, topic, (keys) => {
+    return subscribeAwaitingFirstPush(live, topic, (keys, push) => {
+      if (push.lastActivityAt !== undefined) writeSessionActivity(queryClient, push.lastActivityAt);
       for (const queryKey of keys) invalidateWithoutCancelling(queryClient, queryKey);
     });
   }, [live, queryClient, topic, enabled]);
