@@ -12,10 +12,10 @@
  *   links that pair again: the user's act wins over the agent's judgment.
  *
  * SQLite cannot change a CHECK, so the table is rebuilt with every old column
- * in its old order and `agent_id` after them. No table references it. Its
- * ids are kept, and so is its `AUTOINCREMENT` counter, so an id is never
- * handed out twice. No existing row is rewritten: every row keeps its type
- * and its state.
+ * in its old order and `agent_id` after them. No table references it. Every
+ * row is copied into the new table unchanged, with its id, its type, its
+ * state and every value, and a null `agent_id`. The `AUTOINCREMENT` counter is
+ * kept too, so an id is never handed out twice.
  */
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";

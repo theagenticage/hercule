@@ -46,7 +46,7 @@ import type { Bridge } from "../../ipc/bridge";
 import type { DesktopPlatform } from "../../ipc/platform/desktop-platform";
 import type {
   Appearance,
-  AppearanceSaveOutcome,
+  SettingSaveOutcome,
   ControllerUrlSaveOutcome,
   EncodedIpcPayload,
   EncodedIpcRequest,
@@ -104,6 +104,8 @@ export interface FakeBridge {
   readonly firstRunWrites: readonly (FirstRunProgress | null)[];
   /** Each Appearance the app asked main to save, oldest first. */
   readonly appearanceWrites: readonly Appearance[];
+  /** Each choice of the turn end notifications switch the app asked main to save, oldest first. */
+  readonly turnResultNotificationsWrites: readonly boolean[];
   /** The URLs the app asked main to open in the browser, oldest first. */
   readonly openedLinks: readonly string[];
   /** The skills the app asked main to build an archive of, oldest first. */
@@ -160,6 +162,8 @@ export const createFakeBridge = ({
   firstRun = null,
   appearance = DEFAULT_APPEARANCE,
   saveAppearance = () => Promise.resolve({ _tag: "Saved" }),
+  turnResultNotifications = true,
+  saveTurnResultNotifications = () => Promise.resolve({ _tag: "Saved" }),
   signInReturn = {
     listen: () => Promise.resolve({ _tag: "unavailable" }),
     wait: () => Promise.resolve({ _tag: "cancelled" }),
@@ -180,7 +184,9 @@ export const createFakeBridge = ({
   readonly buildSkillArchive?: (name: string) => Promise<SkillArchiveBuildOutcome>;
   readonly firstRun?: FirstRunProgress | null;
   readonly appearance?: Appearance;
-  readonly saveAppearance?: (next: Appearance) => Promise<AppearanceSaveOutcome>;
+  readonly saveAppearance?: (next: Appearance) => Promise<SettingSaveOutcome>;
+  readonly turnResultNotifications?: boolean;
+  readonly saveTurnResultNotifications?: (on: boolean) => Promise<SettingSaveOutcome>;
   readonly signInReturn?: Bridge["signInReturn"];
   readonly openLink?: (url: string) => Promise<LinkOpenOutcome>;
   readonly platform?: DesktopPlatform;
@@ -189,10 +195,12 @@ export const createFakeBridge = ({
   const savedUrls: string[] = [];
   const firstRunWrites: (FirstRunProgress | null)[] = [];
   const appearanceWrites: Appearance[] = [];
+  const turnResultNotificationsWrites: boolean[] = [];
   const openedLinks: string[] = [];
   const skillArchiveBuilds: string[] = [];
   let keptFirstRun = firstRun;
   let keptAppearance = appearance;
+  let keptTurnResultNotifications = turnResultNotifications;
   let starts = 0;
   let logsFolderShows = 0;
   const menuListeners = new Set<(command: MenuCommand) => void>();
@@ -297,6 +305,15 @@ export const createFakeBridge = ({
           return outcome;
         },
       },
+      turnResultNotifications: {
+        read: () => Promise.resolve(keptTurnResultNotifications),
+        save: async (on) => {
+          turnResultNotificationsWrites.push(on);
+          const outcome = await saveTurnResultNotifications(on);
+          if (outcome._tag === "Saved") keptTurnResultNotifications = on;
+          return outcome;
+        },
+      },
       link: {
         open: ({ url }) => {
           openedLinks.push(url);
@@ -325,6 +342,7 @@ export const createFakeBridge = ({
     turnResultLists,
     firstRunWrites,
     appearanceWrites,
+    turnResultNotificationsWrites,
     openedLinks,
     skillArchiveBuilds,
     startCount: () => starts,
@@ -461,6 +479,33 @@ export const setVisibility = (state: DocumentVisibilityState): void => {
     Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
   });
+};
+
+/**
+ * Does what Chromium's light dismiss does to an open `popover="auto"` menu
+ * at a pointer release outside it, which jsdom does not: at every
+ * `pointerup` until the test ends, before the page's own handlers see it,
+ * the menu `selector` finds is hidden and fires its `toggle`. Returns the
+ * dismiss, for a test that closes the menu without a release.
+ *
+ * A menu that a right press opens on macOS or Linux, where `contextmenu`
+ * fires on the press, is closed by the release that follows unless it waits
+ * for that release. Only a test with this stub in place sees that.
+ */
+export const stubLightDismiss = (selector: string): (() => void) => {
+  const dismiss = (): void => {
+    const menu = document.querySelector<HTMLElement>(selector);
+    if (menu === null) return;
+    menu.hidePopover();
+    menu.dispatchEvent(
+      Object.assign(new Event("toggle"), { oldState: "open", newState: "closed" }),
+    );
+  };
+  window.addEventListener("pointerup", dismiss, true);
+  onTestFinished(() => {
+    window.removeEventListener("pointerup", dismiss, true);
+  });
+  return dismiss;
 };
 
 /**

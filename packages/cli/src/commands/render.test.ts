@@ -8,7 +8,7 @@
  * no text reaches the terminal with characters the terminal would act on.
  */
 import { describe, expect, it } from "vitest";
-import type { Skill } from "@hercule/contract";
+import type { McpServerTool, Skill } from "@hercule/contract";
 import { formatActor, renderHuman } from "./render";
 import { findCommandByWords, type Command } from "./tree";
 
@@ -67,6 +67,29 @@ describe("hercule entity link", () => {
       );
       expect(lines, JSON.stringify(created)).toEqual([line]);
     }
+  });
+
+  it("tells a target the user called Not related apart from one linked already", () => {
+    const render = (value: unknown) =>
+      renderHuman({ kind: "value", value }, lookUpCommand("entity", "link"), CONTROLLER_URL);
+
+    // A session's link of one pair the user called Not related.
+    expect(render({ created: [], refused: ["github:issue:acme/web#78"] })).toEqual([
+      "Nothing was linked.",
+      "Refused 1, which the user called Not related: github:issue:acme/web#78. Never link them again.",
+    ]);
+    // One target linked, one refused.
+    expect(
+      render({
+        created: ["github:pull-request:acme/web#1412"],
+        refused: ["github:issue:acme/web#78"],
+      }),
+    ).toEqual([
+      "Linked 1: github:pull-request:acme/web#1412.",
+      "Refused 1, which the user called Not related: github:issue:acme/web#78. Never link them again.",
+    ]);
+    // Nothing written and nothing refused: every target was linked already.
+    expect(render({ created: [] })).toEqual(["Already linked. Nothing changed."]);
   });
 });
 
@@ -363,6 +386,52 @@ describe("hercule session list", () => {
       `${SESSION.slice(-8)}  busy      2             14         2900`,
       `${SESSION.slice(-8)}  starting  0             0`,
     ]);
+  });
+});
+
+describe("hercule entity list --mode arrivals", () => {
+  const thing = (arrival: number, ref: string, noun: string, title: string) => ({
+    ref,
+    noun,
+    title,
+    arrival,
+  });
+
+  it("prints each thing by the position --after takes, and says when more arrived", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          mode: "arrivals",
+          things: [
+            thing(5, "github:pull-request:acme/web#1412", "Pull request", "Fix slot lookup"),
+            thing(100, "github:issue:acme/web#78", "Issue", "Slot cache shows stale slots"),
+          ],
+          offerSets: {},
+          more: true,
+        },
+      },
+      lookUpCommand("entity", "list"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "position                             noun          title",
+      "5:github:pull-request:acme/web#1412  Pull request  Fix slot lookup",
+      "100:github:issue:acme/web#78         Issue         Slot cache shows stale slots",
+      "",
+      "more arrived after these: --after the last position",
+    ]);
+  });
+
+  it("says when nothing arrived after the position", () => {
+    expect(
+      renderHuman(
+        { kind: "value", value: { mode: "arrivals", things: [], offerSets: {}, more: false } },
+        lookUpCommand("entity", "list"),
+        CONTROLLER_URL,
+      ),
+    ).toEqual(["nothing arrived after this position"]);
   });
 });
 
@@ -1935,6 +2004,80 @@ describe("hercule runner list", () => {
     );
 
     expect(lines).toEqual(["name     problems", "beelink  1", "nuc      0"]);
+  });
+});
+
+describe("hercule mcp-server list", () => {
+  it("shows how many tools a server offers, not the tools themselves", () => {
+    const at = "2026-12-12T09:00:00.000Z";
+    const server = (id: string, name: string, tools: ReadonlyArray<McpServerTool>) => ({
+      id,
+      name,
+      source: {
+        kind: "url",
+        url: `https://mcp.${name}.example/mcp`,
+        signIn: "none",
+        signInOffered: null,
+      },
+      enabled: true,
+      status: "ready",
+      statusDetail: null,
+      tools,
+      checkedAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const lines = renderHuman(
+      {
+        kind: "items",
+        items: [
+          server("0199e0e7-1111-7000-8000-0000000000a1", "docs", [
+            { name: "search", title: "Search", description: "Finds pages.\nLong text follows." },
+            { name: "fetch", description: "Reads one page." },
+          ]),
+          server("0199e0e7-1111-7000-8000-0000000000a2", "tickets", []),
+        ],
+      },
+      lookUpCommand("mcp-server", "list"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.map((line) => line.split(/ {2,}/))).toEqual([
+      [
+        "id",
+        "name",
+        "source",
+        "enabled",
+        "status",
+        "statusDetail",
+        "tools",
+        "checkedAt",
+        "createdAt",
+        "updatedAt",
+      ],
+      [
+        "000000a1",
+        "docs",
+        '{"kind":"url","url":"https://mcp.docs.example/mcp","signIn":"none","signInOffered":null}',
+        "true",
+        "ready",
+        "2",
+        at,
+        at,
+        at,
+      ],
+      [
+        "000000a2",
+        "tickets",
+        '{"kind":"url","url":"https://mcp.tickets.example/mcp","signIn":"none","signInOffered":null}',
+        "true",
+        "ready",
+        "0",
+        at,
+        at,
+        at,
+      ],
+    ]);
   });
 });
 

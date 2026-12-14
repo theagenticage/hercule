@@ -201,6 +201,13 @@ const listProfileRows = (): HTMLElement[] =>
     .getAllByRole("link")
     .filter((link) => link.getAttribute("href")?.startsWith(`${LIST_PATH}/`));
 
+/** Returns the list's row of the profile named `name`; the Settings list has a Triage row too. */
+const getProfileRow = (name: string): HTMLElement => {
+  const row = listProfileRows().find((link) => link.textContent?.startsWith(name));
+  if (row === undefined) throw new Error(`No row for the profile ${name}`);
+  return row;
+};
+
 describe("Settings > Permission profiles, the list", () => {
   it("lists profiles shipped-first, opens a profile page, and returns via breadcrumb or Settings menu", async () => {
     const { fake, router } = await openList();
@@ -217,7 +224,7 @@ describe("Settings > Permission profiles, the list", () => {
     );
     expect(navRow.classList.contains("is-on")).toBe(true);
 
-    await userEvent.click(screen.getByRole("link", { name: /Triage/ }));
+    await userEvent.click(getProfileRow("Triage"));
     expect(await screen.findByRole("heading", { level: 1, name: "Triage" })).toBeTruthy();
     expect(router.state.location.pathname).toBe(`${LIST_PATH}/${TRIAGE.id}`);
     expect(navRow.classList.contains("is-on")).toBe(true);
@@ -231,7 +238,7 @@ describe("Settings > Permission profiles, the list", () => {
     });
 
     // Leaving a profile page for a thread and reopening Settings lands on the list.
-    await userEvent.click(screen.getByRole("link", { name: /Triage/ }));
+    await userEvent.click(getProfileRow("Triage"));
     await screen.findByRole("heading", { level: 1, name: "Triage" });
     await userEvent.click(screen.getByRole("link", { name: "Bump the Bun pin, idle" }));
     await waitFor(() => {
@@ -432,7 +439,7 @@ describe("Settings > Permission profiles, a profile's page", () => {
     await userEvent.click(
       within(screen.getByRole("banner")).getByRole("link", { name: "Permission profiles" }),
     );
-    await userEvent.click(await screen.findByRole("link", { name: /Triage/ }));
+    await userEvent.click(await waitFor(() => getProfileRow("Triage")));
     await screen.findByRole("heading", { level: 1, name: "Triage" });
     expect(screen.getByText("No agent or assistant uses Triage.")).toBeTruthy();
   });
@@ -484,7 +491,7 @@ describe("Settings > Permission profiles, the unrestricted profile", () => {
     await userEvent.click(
       within(screen.getByRole("banner")).getByRole("link", { name: "Permission profiles" }),
     );
-    await userEvent.click(await screen.findByRole("link", { name: /Triage/ }));
+    await userEvent.click(await waitFor(() => getProfileRow("Triage")));
     await screen.findByRole("heading", { level: 1, name: "Triage" });
     expect(screen.queryByText(/Unrestricted is meant to hold every grant/)).toBeNull();
   });

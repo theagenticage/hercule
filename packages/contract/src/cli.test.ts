@@ -379,6 +379,9 @@ const COMMANDS: Record<string, string> = {
   "reviewComment.delete": "review-comment delete",
 
   "transcript.read": "transcript read",
+  "triage.read": "triage read",
+  "triage.setUp": "triage set-up",
+  "triage.update": "triage update",
   "transcript.query": "transcript list",
 
   "controller.read": "controller read",

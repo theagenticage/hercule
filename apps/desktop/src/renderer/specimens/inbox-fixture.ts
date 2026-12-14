@@ -503,6 +503,8 @@ const replyInMode = (query: InboxQuery, first: InboxFirstPage): InboxReply => {
       };
     case "find":
       return { mode: "find", things: first.things.slice(0, query.limit), offerSets };
+    case "arrivals":
+      return { mode: "arrivals", things: [], offerSets, more: false };
   }
 };
 

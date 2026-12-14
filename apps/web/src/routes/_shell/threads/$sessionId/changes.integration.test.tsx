@@ -15,6 +15,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { queryKeys } from "@hercule/client-core";
 import { buildFileDiffHandler, buildFileDiffsHandler } from "@hercule/client-core/testing";
 import type {
   FileDiff,
@@ -294,12 +295,14 @@ const openThread = async ({
   transcript = [],
   inputs = [],
   handlers = {},
+  withholdFirstPush,
 }: {
   readonly comments?: readonly ReviewComment[];
   readonly session?: Session;
   readonly transcript?: readonly TranscriptRow[];
   readonly inputs?: readonly Input[];
   readonly handlers?: Readonly<Record<string, Handler>>;
+  readonly withholdFirstPush?: readonly string[];
 } = {}) => {
   const held = [...comments];
   const api = stubApi(
@@ -346,7 +349,12 @@ const openThread = async ({
       },
     ),
   );
-  const app = await renderApp({ path: `/threads/${SESSION_ID}`, api: api.fetch, token: "held" });
+  const app = await renderApp({
+    path: `/threads/${SESSION_ID}`,
+    api: api.fetch,
+    token: "held",
+    ...(withholdFirstPush === undefined ? {} : { withholdFirstPush }),
+  });
   return { ...app, api, held };
 };
 
@@ -602,7 +610,7 @@ describe("Changes: Send and the thread's comments", () => {
     const user = userEvent.setup();
     const handlers = buildCommentHandlers([]);
     let fails = true;
-    await openThread({
+    const { api } = await openThread({
       handlers: {
         ...handlers,
         [`GET ${COMMENTS_PATH}`]: (call) =>
@@ -614,6 +622,11 @@ describe("Changes: Send and the thread's comments", () => {
             : (handlers[`GET ${COMMENTS_PATH}`] as (c: Call) => Answer)(call),
       },
     });
+    // The controller's first push reads the comments again, and the alert shows again once
+    // that read fails too.
+    await waitFor(() => {
+      expect(readBodies(api.calls, "GET", COMMENTS_PATH)).toHaveLength(2);
+    });
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not read this thread's review comments");
     await user.type(screen.getByRole("textbox"), "Look again");
@@ -623,6 +636,117 @@ describe("Changes: Send and the thread's comments", () => {
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /send/i })).toHaveProperty("disabled", false);
+    });
+  });
+});
+
+describe("Changes: Send and comments changed elsewhere", () => {
+  /** Returns the composer's Send button. */
+  const readSend = (): HTMLButtonElement => screen.getByRole("button", { name: /send/i });
+
+  /**
+   * Records Send's state each time the page finishes drawing a change to it,
+   * from now on: what the user sees, and what a press of Enter finds.
+   */
+  const watchSend = (): { readonly seen: string[]; readonly stop: () => void } => {
+    const seen: string[] = [];
+    const watch = new MutationObserver(() => {
+      const button = screen.queryByRole<HTMLButtonElement>("button", { name: /send/i });
+      if (button === null) return;
+      const shown = button.disabled ? "shut" : "open";
+      if (seen.at(-1) !== shown) seen.push(shown);
+    });
+    watch.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
+    return { seen, stop: () => watch.disconnect() };
+  };
+
+  it("waits for the controller's first push and the read after it, so a comment included meanwhile goes with the message", async () => {
+    const user = userEvent.setup();
+    const { api, held, live, queryClient } = await openThread({
+      comments: [FINDING],
+      withholdFirstPush: ["reviewComment"],
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryState(queryKeys.reviewComments(SESSION_ID))?.status).toBe(
+        "success",
+      );
+      expect(live.topics()).toContain("reviewComment");
+    });
+    const send = watchSend();
+    await user.type(screen.getByRole("textbox"), "Look again");
+
+    // Another client includes the comment between the thread's read and the push about it.
+    held[0] = { ...FINDING, state: "included" };
+    expect(readSend().disabled).toBe(true);
+
+    live.push("reviewComment", { _tag: "invalidate", ids: [SESSION_ID], kind: "updated" });
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+    await waitFor(() => {
+      expect(readSend().disabled).toBe(false);
+    });
+    send.stop();
+    expect(send.seen).toEqual(["shut", "open"]);
+
+    await user.click(readSend());
+    await waitFor(() => {
+      expect(readBodies(api.calls, "POST", INPUT_PATH)).toEqual([
+        { text: "Look again", context: [{ kind: "reviewComment", commentId: FINDING.id }] },
+      ]);
+    });
+  });
+
+  it("shuts Send when a later push marks the comments stale, until the read after it answers", async () => {
+    const user = userEvent.setup();
+    const comments: ReviewComment[] = [OUTDATED];
+    const readComments = buildCommentHandlers(comments)[`GET ${COMMENTS_PATH}`] as (
+      call: Call,
+    ) => Answer;
+    // Each read of the comments answers once `released` resolves.
+    let released: Promise<void> = Promise.resolve();
+    const { api, live } = await openThread({
+      handlers: {
+        [`GET ${COMMENTS_PATH}`]: async (call) => {
+          await released;
+          return readComments(call);
+        },
+      },
+    });
+    await user.type(screen.getByRole("textbox"), "Look again");
+    await waitFor(() => {
+      expect(readSend().disabled).toBe(false);
+    });
+
+    // Another client includes a second comment, and the read its push starts waits.
+    let release = (): void => {};
+    released = new Promise((resolve) => {
+      release = resolve;
+    });
+    comments.push({ ...FINDING, state: "included" });
+    live.push("reviewComment", { _tag: "invalidate", ids: [SESSION_ID], kind: "updated" });
+    await waitFor(() => {
+      expect(readSend().disabled).toBe(true);
+    });
+
+    release();
+    await waitFor(() => {
+      expect(readSend().disabled).toBe(false);
+    });
+    await user.click(readSend());
+    await waitFor(() => {
+      expect(readBodies(api.calls, "POST", INPUT_PATH)).toEqual([
+        {
+          text: "Look again",
+          context: [OUTDATED, FINDING].map((each) => ({
+            kind: "reviewComment",
+            commentId: each.id,
+          })),
+        },
+      ]);
     });
   });
 });

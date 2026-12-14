@@ -128,6 +128,7 @@ const runWithStoredToken = async <A, E>(
             Effect.sync(() => {
               turnResultNotificationsSignedIn.push(next);
             }),
+          saveEnabled: () => Effect.void,
           setTurnResults: () => Effect.void,
         }),
       ),

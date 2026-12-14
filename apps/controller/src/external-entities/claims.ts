@@ -64,14 +64,17 @@ export type LinkChange =
   /**
    * Takes back claims between `fromRef` and each of `toRefs`, in either
    * direction. A `person` takes back every person claim, and refuses every
-   * current agent claim, so no agent links the pair again. An `agent` takes
-   * back the current agent claims alone.
+   * current agent claim, so no agent links the pair again. With `undoesLink`
+   * a person who had a claim of their own takes back only that, and leaves
+   * the agent's claim current. An `agent` takes back the current agent claims
+   * alone.
    */
   | {
       readonly change: "unlink";
       readonly fromRef: string;
       readonly toRefs: ReadonlyArray<string>;
       readonly by: LinkMaker["type"];
+      readonly undoesLink?: boolean;
     };
 
 /** What `changeLink` did for one target. */
@@ -182,6 +185,7 @@ const make = Effect.gen(function* () {
     fromRef: string,
     toRef: string,
     by: LinkMaker["type"],
+    undoesLink: boolean,
   ): Effect.Effect<Pick<LinkPair, "changed" | "remaining">, SqlError> =>
     Effect.gen(function* () {
       const removed =
@@ -191,14 +195,17 @@ const make = Effect.gen(function* () {
               WHERE claim_type = 'person' AND relation = 'linked' AND ${betweenSql(fromRef, toRef)}
               RETURNING id`
           : [];
-      const refused =
-        by === "person"
-          ? yield* sql<{ readonly id: number }>`
+      // Undoing the user's own link takes back only that link, never an agent's.
+      const keepsAgentClaims = by === "person" && undoesLink && removed.length > 0;
+      const refused = keepsAgentClaims
+        ? []
+        : yield* by === "person"
+            ? sql<{ readonly id: number }>`
               UPDATE external_entity_relation_claims SET state = 'refused'
               WHERE claim_type = 'agent' AND relation = 'linked' AND state = 'current'
                 AND ${betweenSql(fromRef, toRef)}
               RETURNING id`
-          : yield* sql<{ readonly id: number }>`
+            : sql<{ readonly id: number }>`
               DELETE FROM external_entity_relation_claims
               WHERE claim_type = 'agent' AND relation = 'linked' AND state = 'current'
                 AND ${betweenSql(fromRef, toRef)}
@@ -241,7 +248,11 @@ const make = Effect.gen(function* () {
                 ...(yield* writeLink(fromRef, toRef, change.maker, change.now)),
                 remaining: undefined,
               }
-            : { toRef, refused: false, ...(yield* takeBackLinks(fromRef, toRef, change.by)) },
+            : {
+                toRef,
+                refused: false,
+                ...(yield* takeBackLinks(fromRef, toRef, change.by, change.undoesLink === true)),
+              },
         );
       }
       // A person's or an agent's link is not news from outside, so it is no new link.

@@ -5,14 +5,14 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "../../ipc/appearance";
-import type { Appearance, AppearanceSaveOutcome } from "../../ipc/contract";
+import type { Appearance, SettingSaveOutcome } from "../../ipc/contract";
 import { createAppearanceStore } from "./appearance";
 
 /** The Appearance main keeps in these tests: Nile, not following the system. */
 const SAVED: Appearance = { ...DEFAULT_APPEARANCE, followSystem: false, theme: "nile" };
 
 /** The answer main gives when the settings file could not be written. */
-const NOT_SAVED: AppearanceSaveOutcome = {
+const NOT_SAVED: SettingSaveOutcome = {
   _tag: "NotSaved",
   reason: "the settings file could not be written",
 };
@@ -21,7 +21,7 @@ const NOT_SAVED: AppearanceSaveOutcome = {
 const createAppearanceBridge = () => ({
   appearance: {
     read: vi.fn(() => SAVED),
-    save: vi.fn<(next: Appearance) => Promise<AppearanceSaveOutcome>>(() =>
+    save: vi.fn<(next: Appearance) => Promise<SettingSaveOutcome>>(() =>
       Promise.resolve({ _tag: "Saved" }),
     ),
   },

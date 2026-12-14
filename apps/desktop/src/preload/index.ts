@@ -126,6 +126,10 @@ const bridge: Bridge = {
     read: () => readChannelSynchronously("appearance.read"),
     save: (appearance) => invokeChannel("appearance.save", appearance),
   },
+  turnResultNotifications: {
+    read: () => invokeChannel("turnResultNotifications.read"),
+    save: (on) => invokeChannel("turnResultNotifications.save", on),
+  },
   link: {
     open: (request) => invokeChannel("link.open", request),
   },
