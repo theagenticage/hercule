@@ -51,6 +51,7 @@ import {
   type TaskLinkedEntities,
   type TaskLinkedEntity,
   type EntityLinkInput,
+  type EntityUnlinkInput,
   type EntityProjectMatchInput,
   type EntityLinkResult,
   type EntityPlace,
@@ -2100,7 +2101,9 @@ const make = Effect.gen(function* () {
      *
      * - The user takes back their own claims, and every agent's: an agent's
      *   claim is kept as refused ("Not related"), so no agent links the pair
-     *   again.
+     *   again. With `undoesLink`, the Undo of the user's link, a pair the user
+     *   had their own claim to loses only that claim, and an agent's claim
+     *   stays current, made before the link or after it.
      * - A session takes back only agent claims, never the user's own word or a
      *   source's.
      *
@@ -2110,7 +2113,7 @@ const make = Effect.gen(function* () {
      * when a target is given twice. A workflow step is refused.
      */
     unlink: (
-      input: EntityLinkInput,
+      input: EntityUnlinkInput,
     ): Effect.Effect<EntityUnlinkResult, Unauthenticated | Forbidden | InvalidState | SqlError> =>
       Effect.gen(function* () {
         const maker = yield* requireLinkMaker("externalEntity.unlink");
@@ -2130,6 +2133,7 @@ const make = Effect.gen(function* () {
               fromRef: input.fromRef,
               toRefs: input.toRefs,
               by: maker.type,
+              undoesLink: input.undoesLink === true,
             });
             yield* entities.applyClaimChanges(changes, now);
             return {

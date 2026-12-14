@@ -10,7 +10,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import type { Input, Run, Session } from "@hercule/contract";
+import { MAX_PROMPT_LENGTH, type Input, type Run, type Session } from "@hercule/contract";
 import {
   AdapterFailed,
   buildWorkspaceActionCapability,
@@ -24,7 +24,7 @@ import {
   type WorkspaceStepOutcome,
 } from "@hercule/protocol";
 import { nowIso, withTransaction } from "../../db";
-import { send } from "../../http/testing";
+import { get, send } from "../../http/testing";
 import { inputRepository } from "../../sessions";
 import { Live } from "../sessions";
 import { WORKSPACE_ACTION_IDS } from "../../plugins";
@@ -138,6 +138,14 @@ const buildImplementDefinition = (agentId: string, extra: Record<string, unknown
     },
   ],
   edges: [{ from: IMPLEMENT, to: "file" }],
+});
+
+/** A workflow whose agent step's prompt is the run's input `note` and nothing else. */
+const buildNoteDefinition = (agentId: string) => ({
+  name: "Act on a note",
+  inputs: [{ name: "note", schema: { type: "string" }, required: true }],
+  steps: [{ id: IMPLEMENT, kind: "agent", agent: agentId, prompt: "{{ inputs.note }}" }],
+  edges: [],
 });
 
 /**
@@ -559,6 +567,76 @@ describe("agent steps over the runner socket", () => {
         expect(input.input.text).toBe(
           "$review this pull request:\nShip it. \\$webshop:release now, then \\$review.",
         );
+      });
+    },
+    WAIT_DEADLINE_MS * 2,
+  );
+
+  it.each([
+    {
+      renders: "empty text",
+      note: "",
+      failureReason: "expression-error",
+      error: {
+        code: "expression_error",
+        message:
+          "The prompt of this step rendered to empty text, and a session needs a prompt with text. Check the values its templates insert, such as an input left empty.",
+      },
+    },
+    {
+      renders: "one character more than MAX_PROMPT_LENGTH",
+      note: "x".repeat(MAX_PROMPT_LENGTH + 1),
+      failureReason: "step-failed",
+      error: {
+        code: "input_too_large",
+        message:
+          "The prompt of this step renders to 65537 characters, more than the 65536 a prompt may hold. Shorten it, for example by passing only the part of a step's output the Agent needs.",
+      },
+    },
+  ] as const)(
+    "fails the run with $failureReason when the step's prompt renders to $renders, and opens no session",
+    async ({ note, failureReason, error }) => {
+      await withAgentStepFleet(async (arranged) => {
+        const { base } = arranged.harness;
+        const agentId = await createAgent(base, arranged.token);
+        const runId = await startSentWorkflow(base, arranged.token, {
+          definition: buildNoteDefinition(agentId),
+          inputs: { note },
+        });
+
+        const ended = await waitForRunEnded(arranged, runId, "failed");
+        expect(ended).toMatchObject({ failureReason, failedStepId: IMPLEMENT });
+        // The step failed before the run was pinned to a runner.
+        expect(ended).not.toHaveProperty("runnerId");
+        expect(findStepRecords(ended, IMPLEMENT)).toEqual([
+          expect.objectContaining({ status: "failed", error }),
+        ]);
+        expect(listRunSessionIds(ended)).toEqual([undefined]);
+        const sessions = await get(base, `/api/v1/sessions?runId=${runId}`, arranged.token);
+        expect(sessions.status, await sessions.clone().text()).toBe(200);
+        expect(((await sessions.json()) as { items: ReadonlyArray<unknown> }).items).toEqual([]);
+        expect(listFrames(arranged.wire, "sessionStart")).toEqual([]);
+      });
+    },
+    WAIT_DEADLINE_MS * 2,
+  );
+
+  it(
+    "sends a prompt of exactly MAX_PROMPT_LENGTH characters whole",
+    async () => {
+      await withAgentStepFleet(async (arranged) => {
+        const agentId = await createAgent(arranged.harness.base, arranged.token);
+        const note = "x".repeat(MAX_PROMPT_LENGTH);
+        const runId = await startSentWorkflow(arranged.harness.base, arranged.token, {
+          definition: buildNoteDefinition(agentId),
+          inputs: { note },
+        });
+        const key = buildStepKey(runId);
+        const sessionId = await waitForStepSessionId(arranged, key);
+        createSessionPlayer().reportStarted(arranged.wire, sessionId);
+
+        const input = await waitForStepInput(arranged.wire, key);
+        expect(input.input.text).toBe(note);
       });
     },
     WAIT_DEADLINE_MS * 2,

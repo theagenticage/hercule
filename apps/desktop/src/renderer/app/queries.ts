@@ -1239,6 +1239,18 @@ export const triggersQuery = (client: HerculeClient) =>
     ...LIVE_KEPT_READ_OPTIONS,
   });
 
+/**
+ * Reads the user's triage, with its last run (Settings > Triage). Its key
+ * sits under the `runs` prefix, so a push on the `run` topic reads it again
+ * while the section is open.
+ */
+export const triageQuery = (client: HerculeClient) =>
+  queryOptions({
+    queryKey: queryKeys.triage(),
+    queryFn: () => client.triage.read(),
+    ...READ_ON_OPEN_OPTIONS,
+  });
+
 /** How many of a workflow's newest runs its strip in the workflow list shows. */
 export const STRIP_RUN_LIMIT = 20;
 

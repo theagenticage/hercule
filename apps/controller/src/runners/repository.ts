@@ -170,6 +170,7 @@ const buildDocumentDecoder = <S extends Schema.ConstraintDecoder<unknown>>(
 };
 
 const decodeFacts = buildDocumentDecoder(RunnerFacts, "facts");
+const decodeAdapters = buildDocumentDecoder(RunnerFacts.fields.adapters, "adapters");
 const decodeMetrics = buildDocumentDecoder(RunnerMetrics, "metrics");
 const decodeCapabilities = buildDocumentDecoder(RunnerCapabilities, "negotiated capabilities");
 
@@ -343,22 +344,40 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Returns the id and name of every runner that can receive frames now:
-     * online and not draining or retired (`buildOnlineClause`). A reserved
-     * runner is included, because it still runs work that names it. Sorted by
-     * name.
+     * Returns the id, the name and the adapters of every runner that can
+     * receive frames now: online and not draining or retired
+     * (`buildOnlineClause`). A reserved runner is included, because it still
+     * runs work that names it. `adapters` is the list from the runner's facts,
+     * or null for a runner that has not said hello; only that list is read
+     * out of the facts. Sorted by name.
      */
     listOnline: (): Effect.Effect<
-      ReadonlyArray<{ readonly id: string; readonly name: string }>,
+      ReadonlyArray<{
+        readonly id: string;
+        readonly name: string;
+        readonly adapters: ReadonlyArray<string> | null;
+      }>,
       SqlError
     > =>
-      Effect.map(
-        sql<{ readonly id: Uint8Array; readonly name: string }>`
-          SELECT id, name FROM runners WHERE ${sql.literal(buildOnlineClause("runners"))}
+      Effect.gen(function* () {
+        const rows = yield* sql<{
+          readonly id: Uint8Array;
+          readonly name: string;
+          readonly adapters: string | null;
+        }>`
+          SELECT id, name, json_extract(facts, '$.adapters') AS adapters
+          FROM runners WHERE ${sql.literal(buildOnlineClause("runners"))}
           ORDER BY name, id
-        `,
-        (rows) => rows.map((row) => ({ id: uuidToString(row.id), name: row.name })),
-      ),
+        `;
+        return yield* Effect.forEach(rows, (row) => {
+          const id = uuidToString(row.id);
+          return Effect.map(decodeAdapters(id, row.adapters), (adapters) => ({
+            id,
+            name: row.name,
+            adapters,
+          }));
+        });
+      }),
 
     /**
      * Returns the runners a placement that names no runner may choose: online,

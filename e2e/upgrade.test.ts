@@ -99,6 +99,13 @@
  * whose session lease is still active. After the upgrade both workspaces read
  * with the same holders and kept-until time, so the rebuild lost no lease.
  *
+ * Migration 153 rebuilds `external_entity_relation_claims` so a claim can be an
+ * agent's. When the edge database has not run it yet, and has the claims table,
+ * the fixture writes a current person claim, then writes a second claim and
+ * deletes it. After the upgrade the first claim reads with its id and every
+ * value it had, with no Agent, and the table's counter still sits at the
+ * deleted claim's id, so that id is never handed out again.
+ *
  * Migration 130 rebuilds `mcp_servers` so a server can come from an address,
  * and `project_mcp_servers` and `session_mcp_servers` are emptied and filled
  * again around that rebuild. When the edge database has not run it yet, and
@@ -383,6 +390,24 @@ const SEEDED_ACTIVE_LEASE_HOLDER_ID = "0199e0e7-0000-7000-8000-0000000009c2";
 
 /** When the seeded released lease keeps its workspace until: far enough that the sweep never collects it. */
 const SEEDED_LEASE_KEPT_UNTIL = "2099-01-01T00:00:00.000Z";
+
+/** The migration that rebuilds `external_entity_relation_claims` so a claim can be an agent's. */
+const AGENT_CLAIMS_MIGRATION = 153;
+
+/** The person claim the fixture writes, as the edge binary would store it. */
+const SEEDED_PERSON_CLAIM = {
+  from_ref: "github:issue:invented/upgrade#1",
+  relation: "linked",
+  to_ref: "github:issue:invented/upgrade#2",
+  claim_type: "person",
+  connection_id: null,
+  actor: "user",
+  evidence_key: "seeded-evidence",
+  observed_revision: "seeded-revision",
+  state: "current",
+  conflict_reason: null,
+  observed_at: "2026-11-01T08:00:00.000Z",
+} as const;
 
 /** The migration that gives `mcp_servers` a source that may be an address, and `secrets` the `mcp-server` owner kind. */
 const MCP_SERVER_URL_SOURCE_MIGRATION = 130;
@@ -1717,6 +1742,46 @@ function persistWorkspaceLeases(home: string): boolean {
       null,
     );
     return true;
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * Writes a current person claim into the database the edge binary created,
+ * then writes a second claim and deletes it, so the table's counter is past
+ * every id it still holds. Returns the two ids when it wrote them.
+ *
+ * The rows go straight into the database because a person claim is made by
+ * linking two outside things, which needs a source that observed them. A
+ * database that already ran the migration is skipped because its table would
+ * not be in the old shape, and one without the table has nothing to rebuild.
+ */
+function persistPersonClaims(
+  home: string,
+): { readonly keptId: number; readonly deletedId: number } | undefined {
+  if (readMigrationVersion(home) >= AGENT_CLAIMS_MIGRATION) return undefined;
+  const database = new Database(join(home, "data", "hercule.db"));
+  try {
+    const table = database
+      .query("SELECT name FROM sqlite_master WHERE name = 'external_entity_relation_claims'")
+      .get();
+    if (table === null) return undefined;
+    const insertClaim = database.query(
+      `INSERT INTO external_entity_relation_claims
+         (from_ref, relation, to_ref, claim_type, connection_id, actor, evidence_key,
+          observed_revision, state, conflict_reason, observed_at)
+       VALUES ($from_ref, $relation, $to_ref, $claim_type, $connection_id, $actor, $evidence_key,
+               $observed_revision, $state, $conflict_reason, $observed_at)
+       RETURNING id`,
+    );
+    const kept = insertClaim.get(SEEDED_PERSON_CLAIM) as { id: number };
+    const deleted = insertClaim.get({
+      ...SEEDED_PERSON_CLAIM,
+      to_ref: "github:issue:invented/upgrade#3",
+    }) as { id: number };
+    database.query("DELETE FROM external_entity_relation_claims WHERE id = ?").run(deleted.id);
+    return { keptId: kept.id, deletedId: deleted.id };
   } finally {
     database.close();
   }
@@ -3316,6 +3381,7 @@ describe("upgrading from the previous edge release", () => {
         withoutLedger: piAccount.id,
       });
       const workspaceLeasesSeeded = persistWorkspaceLeases(home);
+      const personClaimsSeeded = persistPersonClaims(home);
       const accountUsageSeeded = persistAccountUsageReadings(home, codexAccount.id);
       const mcpServerRowsSeeded = persistMcpServerRows(home, {
         projectId: project.id,
@@ -3736,6 +3802,33 @@ describe("upgrading from the previous edge release", () => {
       } else {
         console.log(
           `Skipping the workspace leases fixture: the edge database already ran migration ${String(ARCHIVED_SESSIONS_MIGRATION)}.`,
+        );
+      }
+
+      // The rebuilt claims table kept the person claim with its id and every
+      // value, owned by no Agent, and its counter past the deleted claim.
+      if (personClaimsSeeded !== undefined) {
+        const reader = new Database(join(home, "data", "hercule.db"), { readonly: true });
+        try {
+          expect(
+            reader
+              .query(
+                `SELECT id, from_ref, relation, to_ref, claim_type, connection_id, actor, evidence_key,
+                        observed_revision, state, conflict_reason, observed_at, agent_id
+                 FROM external_entity_relation_claims WHERE id IN (?, ?)`,
+              )
+              .all(personClaimsSeeded.keptId, personClaimsSeeded.deletedId),
+          ).toEqual([{ id: personClaimsSeeded.keptId, ...SEEDED_PERSON_CLAIM, agent_id: null }]);
+          const { seq } = reader
+            .query("SELECT seq FROM sqlite_sequence WHERE name = 'external_entity_relation_claims'")
+            .get() as { seq: number };
+          expect(seq).toBeGreaterThanOrEqual(personClaimsSeeded.deletedId);
+        } finally {
+          reader.close();
+        }
+      } else {
+        console.log(
+          `Skipping the person claims fixture: the edge database already ran migration ${String(AGENT_CLAIMS_MIGRATION)}, or has no claims table.`,
         );
       }
 
