@@ -33,6 +33,7 @@ import {
   queryKeys,
   readEveryPage,
   readSenderSession,
+  readUnseenNotificationCount,
   type BranchSearch,
   type HerculeClient,
   type MessagePage,
@@ -144,6 +145,18 @@ export const macUserQuery = (bridge: Bridge) =>
   queryOptions({
     queryKey: ["mac-user"],
     queryFn: () => bridge.macUser.read(),
+    ...KEPT_BRIDGE_READ_OPTIONS,
+  });
+
+/**
+ * Reads whether this device notifies a Thread's turn that finishes or fails
+ * while the window is not focused. Only Settings > System changes it, and it
+ * writes the cached value after each save.
+ */
+export const turnResultNotificationsQuery = (bridge: Bridge) =>
+  queryOptions({
+    queryKey: ["turn-result-notifications"],
+    queryFn: () => bridge.turnResultNotifications.read(),
     ...KEPT_BRIDGE_READ_OPTIONS,
   });
 
@@ -281,7 +294,10 @@ export const liveAgentSessionsQuery = (client: HerculeClient) => {
  * this read (`useRunnerSessionCounts`). The read follows the cursor to the
  * last page, and its key sits under the `sessions` prefix, so a push on the
  * `session` topic, which the shell holds, reads it again while a Fleet screen
- * is open.
+ * is open. A push about one session the list holds, such as a turn that
+ * started or ended, reads that session alone and writes it into the list
+ * (`invalidateForSessionPush`), so a working agent costs one small read per
+ * change, not every open session.
  *
  * While no Fleet screen is open, a push only marks the read out of date and
  * sends no request (`invalidateWithoutCancelling` reads only active queries).
@@ -1036,6 +1052,27 @@ export const inboxCountQuery = (client: HerculeClient) =>
   });
 
 /**
+ * Counts the notifications created since `since`, the marker of the user's
+ * last visit to the Notifications screen, or all of them without it, up to
+ * the cap above which the sidebar reads "99+". The controller counts them
+ * without sending them. A push on `notification` reads it again, and a visit,
+ * which moves the marker, reads it under a new key.
+ *
+ * It is not shell data, though the sidebar draws it on every screen. The
+ * Notifications row reads it without suspending and draws no count until it
+ * answers, so the shell's first paint never waits on it and a failed read
+ * never fails the shell. It keeps Query's usual lifetime, so the count under
+ * a marker a visit has moved past leaves the cache five minutes later,
+ * instead of one entry piling up per visit in a window left open for days.
+ */
+export const unseenNotificationCountQuery = (client: HerculeClient, since: string | undefined) =>
+  queryOptions({
+    queryKey: queryKeys.unseenNotificationCount(since),
+    queryFn: () => readUnseenNotificationCount(client, since),
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
  * Reads what the Add to Work sheet lists before the user types: the things
  * that concern them and have no Task yet, under `contextRef` when the sheet
  * has a context chosen. A push on the `externalEntity` topic reads it again,
@@ -1237,6 +1274,18 @@ export const triggersQuery = (client: HerculeClient) =>
     queryKey: queryKeys.triggers(),
     queryFn: () => readEveryPage((page) => client.trigger.query({ query: page })),
     ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads the user's triage, with its last run (Settings > Triage). Its key
+ * sits under the `runs` prefix, so a push on the `run` topic reads it again
+ * while the section is open.
+ */
+export const triageQuery = (client: HerculeClient) =>
+  queryOptions({
+    queryKey: queryKeys.triage(),
+    queryFn: () => client.triage.read(),
+    ...READ_ON_OPEN_OPTIONS,
   });
 
 /** How many of a workflow's newest runs its strip in the workflow list shows. */
@@ -1994,6 +2043,43 @@ export const machineActivityQuery = (client: HerculeClient, runnerId: string) =>
     getNextPageParam: (page) => page.nextCursor,
     retry: isWorthRetrying,
     ...READ_ON_OPEN_OPTIONS,
+  });
+
+/**
+ * Reads the decisions that wait on the user, newest first, a page at a time,
+ * for the top of the Notifications screen. The screen reads the next page
+ * only when the user asks for more, so a large backlog stays reachable
+ * without being read whole. A push on the `notification` topic reads the
+ * pages read so far again.
+ */
+export const openNotificationsQuery = (client: HerculeClient) =>
+  infiniteQueryOptions({
+    queryKey: queryKeys.notifications({ status: "open" }),
+    queryFn: ({ pageParam }) =>
+      client.notification.query({
+        query: pageParam === undefined ? { status: "open" } : { status: "open", cursor: pageParam },
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads every notification, newest first, a page at a time, for the
+ * Notifications screen. The screen reads the next page only when the user
+ * scrolls to the end of the last. A push on the `notification` topic reads
+ * the pages read so far again.
+ */
+export const notificationsQuery = (client: HerculeClient) =>
+  infiniteQueryOptions({
+    queryKey: queryKeys.notifications({}),
+    queryFn: ({ pageParam }) =>
+      client.notification.query({ query: pageParam === undefined ? {} : { cursor: pageParam } }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
   });
 
 /**

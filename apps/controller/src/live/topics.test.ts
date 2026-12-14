@@ -15,7 +15,14 @@ import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import type { Delta, LiveMessage, TranscriptRow } from "@hercule/contract";
-import { announce, mintUuid, RecordChanges, uuidFromString, uuidToString } from "../db";
+import {
+  announce,
+  mintUuid,
+  RecordChanges,
+  uuidFromString,
+  uuidToString,
+  type Change,
+} from "../db";
 import { inTransaction, TestDatabase } from "../db/testing";
 import { sessionRepository } from "../sessions";
 import { subscribeSkippingFirstPush } from "./testing";
@@ -227,6 +234,112 @@ describe("the pace of a change to a Task's card", () => {
     expect(firstAfterReconnect).toEqual([{ _tag: "invalidate", ids: [], kind: "updated" }]);
     // The change made while the client was away is still pushed, after the first push.
     expect(later).toEqual([{ _tag: "invalidate", ids: [TASK], kind: "updated", derived: true }]);
+  });
+});
+
+describe("a change to a Task that links nothing", () => {
+  const TASK = "0199e0e7-0000-7000-8000-0000000000a1";
+  const OTHER = "0199e0e7-0000-7000-8000-0000000000a2";
+  const linksNothing = (id: string) =>
+    ({ _tag: "record", topic: "task", id, kind: "updated", linksNothing: true }) as const;
+  const plain = (id: string) => ({ _tag: "record", topic: "task", id, kind: "updated" }) as const;
+
+  /** Publishes each batch as one committed transaction, then returns what the short window sent. */
+  const sendInOneWindow = (batches: ReadonlyArray<ReadonlyArray<Change>>) =>
+    run(
+      Effect.gen(function* () {
+        const topics = yield* LiveTopics;
+        const queue = yield* subscribeSkippingFirstPush("task");
+        for (const batch of batches) yield* topics.publish(batch);
+        yield* advance(COALESCE_WINDOW_MS);
+        return yield* Queue.clear(queue);
+      }),
+    );
+
+  it("is pushed marked linksNothing when every change in the window said so", async () => {
+    expect(
+      await sendInOneWindow([[linksNothing(TASK)], [linksNothing(OTHER), linksNothing(TASK)]]),
+    ).toEqual([{ _tag: "invalidate", ids: [TASK, OTHER], kind: "updated", linksNothing: true }]);
+  });
+
+  it("is pushed unmarked when any change in the window, to any Task it names, did not say so", async () => {
+    expect(await sendInOneWindow([[linksNothing(TASK)], [plain(TASK)]])).toEqual([
+      { _tag: "invalidate", ids: [TASK], kind: "updated" },
+    ]);
+    expect(await sendInOneWindow([[linksNothing(TASK)], [plain(OTHER)]])).toEqual([
+      { _tag: "invalidate", ids: [TASK, OTHER], kind: "updated" },
+    ]);
+  });
+});
+
+describe("a links-nothing Task change and a counts-only session change in one commit", () => {
+  const TASK = "0199e0e7-0000-7000-8000-0000000000a1";
+  const CARD = "0199e0e7-0000-7000-8000-0000000000a3";
+
+  it("sends each topic's short and slow window with only its own marker", async () => {
+    const pushed = await run(
+      Effect.gen(function* () {
+        const topics = yield* LiveTopics;
+        const tasks = yield* subscribeSkippingFirstPush("task");
+        const sessions = yield* subscribeSkippingFirstPush("session");
+        yield* topics.publish([
+          { _tag: "record", topic: "task", id: TASK, kind: "created", linksNothing: true },
+          {
+            _tag: "record",
+            topic: "task",
+            id: CARD,
+            kind: "updated",
+            derived: true,
+            linksNothing: true,
+          },
+          {
+            _tag: "record",
+            topic: "session",
+            id: "usage",
+            conversationId: null,
+            kind: "updated",
+            countsOnly: true,
+            lastActivityAt: "2026-12-12T09:00:00.000Z",
+          },
+          { _tag: "record", topic: "session", id: "status", conversationId: null, kind: "updated" },
+        ]);
+        yield* advance(COALESCE_WINDOW_MS);
+        const short = { task: yield* Queue.clear(tasks), session: yield* Queue.clear(sessions) };
+        yield* advance(SLOW_COALESCE_WINDOW_MS);
+        return {
+          short,
+          slow: { task: yield* Queue.clear(tasks), session: yield* Queue.clear(sessions) },
+        };
+      }),
+    );
+
+    expect(pushed).toEqual({
+      short: {
+        task: [{ _tag: "invalidate", ids: [TASK], kind: "created", linksNothing: true }],
+        session: [
+          {
+            _tag: "invalidate",
+            ids: ["status"],
+            kind: "updated",
+            conversationIds: { status: null },
+          },
+        ],
+      },
+      slow: {
+        // The slow window marks derived alone: a derived push reads no Inbox anyway.
+        task: [{ _tag: "invalidate", ids: [CARD], kind: "updated", derived: true }],
+        session: [
+          {
+            _tag: "invalidate",
+            ids: ["usage"],
+            kind: "updated",
+            conversationIds: { usage: null },
+            countsOnly: true,
+            lastActivityAt: { usage: "2026-12-12T09:00:00.000Z" },
+          },
+        ],
+      },
+    });
   });
 });
 

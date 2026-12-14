@@ -15,11 +15,13 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  invalidateForWorkspacePush,
   invalidateWithoutCancelling,
   isAwaitingFirstPush,
   onAwaitingFirstPushChange,
   subscribeAwaitingFirstPush,
   writeSessionActivity,
+  type HerculeClient,
   type Live,
 } from "@hercule/client-core";
 import type { MutableLiveTopic } from "@hercule/contract";
@@ -46,6 +48,27 @@ export const useLiveInvalidation = (
       for (const queryKey of keys) invalidateWithoutCancelling(queryClient, queryKey);
     });
   }, [live, queryClient, topic, enabled]);
+};
+
+/**
+ * Subscribes to the `workspace` topic while the calling component is
+ * mounted, as `useLiveInvalidation` does, except that a push about one
+ * updated workspace reads that workspace into the list instead of the whole
+ * list (`invalidateForWorkspacePush`). A runner reports its workspace at
+ * every turn a session completes.
+ */
+export const useWorkspaceLiveInvalidation = (
+  live: Live,
+  queryClient: QueryClient,
+  client: HerculeClient,
+): void => {
+  useLayoutEffect(
+    () =>
+      subscribeAwaitingFirstPush(live, "workspace", (keys, push) => {
+        invalidateForWorkspacePush(queryClient, client, keys, push);
+      }),
+    [live, queryClient, client],
+  );
 };
 
 /**

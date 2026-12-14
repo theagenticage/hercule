@@ -131,6 +131,14 @@ export const Connection = Schema.Struct({
    * when there is nothing to warn about.
    */
   warning: Schema.optionalKey(Schema.String),
+  /**
+   * One sentence the Connection's event source returned from a poll about
+   * what it may have missed and the user should check by hand, such as "Hercule
+   * was not connected to Slack from 09:12 to 10:05 UTC, so some mentions may be
+   * missing". It stays until the source replaces or clears it. Absent when the
+   * source has nothing to say.
+   */
+  sourceWarning: Schema.optionalKey(Schema.String),
   labels: Schema.Array(Label),
   config: Config,
   /** The user's own poll interval per feed. Empty when every feed polls at its default. */

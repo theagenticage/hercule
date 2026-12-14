@@ -328,3 +328,26 @@ describe("the Appearance", () => {
     expect(readFileObject()).toEqual({ controllerUrl: "http://127.0.0.1:4937", appearance: nile });
   });
 });
+
+describe("the turn end notifications switch", () => {
+  const read = AppSettings.use((settings) => settings.readTurnResultNotifications);
+  const save = (on: boolean) =>
+    AppSettings.use((settings) => settings.saveTurnResultNotifications(on));
+
+  it("is on when missing or invalid, and saves beside other keys", async () => {
+    expect(await runWithAppSettings(read)).toBe(true);
+
+    writeFileSync(
+      file,
+      JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", notifyTurnResults: "off" }),
+    );
+    expect(await runWithAppSettings(read)).toBe(true);
+
+    expect(await runWithAppSettings(Effect.andThen(save(false), read))).toBe(false);
+    expect(readFileObject()).toEqual({
+      controllerUrl: "http://127.0.0.1:4937",
+      notifyTurnResults: false,
+    });
+    expect(await runWithAppSettings(read)).toBe(false);
+  });
+});

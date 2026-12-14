@@ -258,6 +258,22 @@ export const useViewMotion = (
   scrollRef: RefObject<HTMLElement | null>,
   arrangement: Pick<ArrangedBoard, "findLane">,
 ): WorkView => {
+  // The compiler compiles a function named like a hook only when it calls a hook, and this one
+  // calls none, so it opts in. Each function below reads only the parts of `view` it uses: a call
+  // such as `view.toggleCell()` would tie it to the whole view, which changes with the current card.
+  // So a walk with J keeps them all, and the lanes, cells and toolbar menus that take them stay drawn.
+  "use memo";
+  const { folds, isFiltering, openedCellIds, openedStackIds } = view;
+  const {
+    toggleFold: commitToggleFold,
+    foldEverything: commitFoldEverything,
+    toggleInitiativeBlock: commitToggleInitiativeBlock,
+    toggleCell: commitToggleCell,
+    toggleStack: commitToggleStack,
+    setGroupBy: commitGroupBy,
+    setFilter: commitFilter,
+    setFindText: commitFindText,
+  } = view;
   /** Returns the elements of the rows the arrangement draws under the lane `laneId`, as the page has them now. */
   const readRowsUnder =
     (scroller: HTMLElement) =>
@@ -271,31 +287,31 @@ export const useViewMotion = (
     const scroller = scrollRef.current;
     const element = scroller === null ? null : findLane(scroller, target.id);
     if (scroller === null || element === null) {
-      view.toggleFold(target);
+      commitToggleFold(target);
       return;
     }
     const request = {
       lanes: [element],
       readRowsUnder: readRowsUnder(scroller),
       commit: () => {
-        view.toggleFold(target);
+        commitToggleFold(target);
       },
       anchor: element,
     };
     playChange(
       scroller,
-      isFolded(view.folds, target)
+      isFolded(folds, target)
         ? buildUnfold(scroller, request)
-        : buildFold(scroller, { ...request, hasFlights: !view.isFiltering }),
+        : buildFold(scroller, { ...request, hasFlights: !isFiltering }),
     );
   };
 
   const foldEverything = (targets: readonly FoldTarget[]): void => {
     const scroller = scrollRef.current;
     const commit = (): void => {
-      view.foldEverything(targets);
+      commitFoldEverything(targets);
     };
-    const plan = planFoldEverything(view.folds, targets);
+    const plan = planFoldEverything(folds, targets);
     const changing =
       scroller === null
         ? []
@@ -332,7 +348,7 @@ export const useViewMotion = (
     const heading = scroller?.querySelector<HTMLElement>(".initiative-block-button") ?? null;
     playChange(scroller, {
       commit: () => {
-        view.toggleInitiativeBlock();
+        commitToggleInitiativeBlock();
       },
       anchor: heading ?? "none",
       prepare: () => (born) => {
@@ -346,10 +362,10 @@ export const useViewMotion = (
     const cell =
       scroller?.querySelector<HTMLElement>(`[data-cell-id="${CSS.escape(cellId)}"]`) ?? null;
     if (scroller === null || cell === null) {
-      view.toggleCell(cellId);
+      commitToggleCell(cellId);
       return;
     }
-    const isClosing = view.openedCellIds.has(cellId);
+    const isClosing = openedCellIds.has(cellId);
     // The page keeps the pressed button still, so the pointer stays on it. Anchoring the lane
     // instead would leave the button far off screen after "Show fewer" in a deep cell.
     const button = scroller.querySelector<HTMLElement>(
@@ -357,7 +373,7 @@ export const useViewMotion = (
     );
     playChange(scroller, {
       commit: () => {
-        view.toggleCell(cellId);
+        commitToggleCell(cellId);
       },
       anchor: button ?? "none",
       prepare: () => {
@@ -392,14 +408,14 @@ export const useViewMotion = (
     const bar = findBar();
     const stack = bar === null ? null : findStack(bar);
     if (scroller === null || bar === null || stack === null) {
-      view.toggleStack(stackId);
+      commitToggleStack(stackId);
       return;
     }
-    const isClosing = view.openedStackIds.has(stackId);
+    const isClosing = openedStackIds.has(stackId);
     // The page keeps the pressed bar still, so the pointer stays on it.
     playChange(scroller, {
       commit: () => {
-        view.toggleStack(stackId);
+        commitToggleStack(stackId);
       },
       anchor: bar,
       prepare: () => {
@@ -448,7 +464,7 @@ export const useViewMotion = (
     const scroller = scrollRef.current;
     playChange(scroller, {
       commit: () => {
-        view.setGroupBy(groupBy);
+        commitGroupBy(groupBy);
         if (scroller !== null) scroller.scrollTop = 0;
       },
       anchor: "none",
@@ -471,12 +487,12 @@ export const useViewMotion = (
     toggleStack,
     setFilter: (filter) => {
       playFilterChange(() => {
-        view.setFilter(filter);
+        commitFilter(filter);
       });
     },
     setFindText: (text) => {
       playFilterChange(() => {
-        view.setFindText(text);
+        commitFindText(text);
       });
     },
   };

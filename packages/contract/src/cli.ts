@@ -20,6 +20,7 @@ import { OWN_SESSION_ALIAS } from "./ids";
 import type { ErrorCode } from "./errors";
 import { GRANTS_ONLY_THE_USER_GIVES_TEXT } from "./grants";
 import { INITIATIVE_HUES } from "./groups/initiative";
+import { NOTIFICATION_COUNT_CAP } from "./groups/notification";
 import { ONLY_A_SESSION_PROPOSES_SKILLS, ONLY_THE_USER_IMPORTS_SKILLS } from "./groups/skill";
 import {
   MEMORY_CORE_CAP,
@@ -287,6 +288,10 @@ export interface NounRow {
  * controller refuses a session token for it with 403 even when the session's
  * profile holds the grant, so requesting the grant would not help.
  */
+/** The forbidden line of `entity link` and `entity unlink`. */
+const ENTITY_LINK_FORBIDDEN =
+  "the session's profile does not hold `entity.link`, which only the user gives, or a workflow step called it; ask the user to link the things instead";
+
 const USER_ONLY_FORBIDDEN =
   "only the user may make this call: a session token is refused whatever grants its profile holds, so a Permission Request cannot help; ask the user to run the command instead";
 
@@ -1241,6 +1246,17 @@ export const CLI = {
       },
     },
   },
+  "notification.count": {
+    command: "notification count",
+    help: `Counts notifications without reading them, up to ${String(NOTIFICATION_COUNT_CAP)}: a count of ${String(NOTIFICATION_COUNT_CAP)} means that many or more. Use it for a badge or a check; list them with \`hercule notification list\`.`,
+    examples: [{ args: [] }, { args: ["--since", "2026-09-15T00:00:00.000Z"] }],
+    fields: {
+      since: {
+        flag: "since",
+        help: "Only notifications created at or after this UTC instant, with milliseconds: 2026-09-15T00:00:00.000Z.",
+      },
+    },
+  },
   "notification.read": {
     command: "notification read",
     help: "Reads one notification in full: its body, what it is about, its answers, and how it was resolved. Each answer of an open decision shows what taking it does; take one with `hercule notification act`.",
@@ -1505,6 +1521,7 @@ export const CLI = {
       { args: ["--list", "github/review-requests", "--clause", "team=Checkout"] },
       { args: ["--list", "everything", "--clause", "waiting>2d", "--text", "login flaky"] },
       { args: ["--list", "waits", "--mode", "next", "--after", "eyJoIjoi"] },
+      { args: ["--mode", "arrivals", "--after", "513:github:pull-request:acme/web#6244"] },
     ],
     fields: {
       list: {
@@ -1523,11 +1540,11 @@ export const CLI = {
       mode: {
         flag: "mode",
         default: "first",
-        help: "What to read. `first` (the default) reads the first page; `next` reads the page after --after. `find` reads only the things that answer, flat (no groups, total, facets or cursor), at most 200; it is for an app's search box. `refresh` and `rows` are for an app that keeps a list on screen: they need the refs it holds, which the command line cannot send, so they fail here.",
+        help: "What to read. `first` (the default) reads the first page; `next` reads the page after --after. `find` reads only the things that answer, flat (no groups, total, facets or cursor), at most 200; it is for an app's search box. `arrivals` reads the things that answer in the order they arrived on the Inbox, oldest first, flat, at most 200, after the position --after names (or from the first); `more` says whether more arrived after the last one. A thing's position is its `arrival` and its `ref` joined by a colon. `refresh` and `rows` are for an app that keeps a list on screen: they need the refs it holds, which the command line cannot send, so they fail here.",
       },
       after: {
         flag: "after",
-        help: "With --mode next: the nextCursor of the previous page of this same list and search. A cursor of another query is refused, and so is --after with any other mode.",
+        help: "With --mode next: the nextCursor of the previous page of this same list and search; a cursor of another query is refused. With --mode arrivals: a position, such as 513:github:pull-request:acme/web#6244, to read what arrived after it. Refused with any other mode.",
       },
       // A smaller first page for the search box of the desktop app's Link to...
       // dialog. A command line pages with --mode next, and `--limit` is a
@@ -1538,7 +1555,7 @@ export const CLI = {
     },
     errors: {
       validation:
-        "the list is not a saved query that exists, a clause is not valid for its key, the cursor belongs to another list or search, or a flag does not fit the mode (--after needs --mode next); read the message, and start again from the first page",
+        "the list is not a saved query that exists, a clause is not valid for its key, the cursor belongs to another list or search, the position is not an arrival and a ref joined by a colon, or a flag does not fit the mode (--after needs --mode next or arrivals); read the message, and start again from the first page",
     },
   },
   // Exists only for the sidebar: it reads the one number on every screen. A
@@ -1853,7 +1870,7 @@ export const CLI = {
 
   "externalEntity.link": {
     command: "entity link",
-    help: "Links one thing from another system to one or more others, as your own claims, in one call. Linked tickets and pull requests show together on the Inbox and on Work. A thing may be one Hercule has not read yet; it is read on the next refresh. Nothing is written on any source. All or none: if one target is not a ref, is the thing itself or is given twice, nothing is linked. Returns `created`, the targets this call linked; one you had linked already is left out and nothing changed for it. Remove links with `hercule entity unlink`. At most 1000 targets.",
+    help: "Links one thing from another system to one or more others, in one call. Linked tickets and pull requests show together on the Inbox and on Work. Run by the user, the links are the user's own. Run by a session whose profile holds `entity.link`, such as triage, they are an agent's: the Inbox says which Agent linked them, and the user can call them Not related. The user linking such a pair again takes Not related back and restores the agent's link. A thing may be one Hercule has not read yet; it is read on the next refresh. Nothing is written on any source. All or none: if one target is not a ref, is the thing itself or is given twice, nothing is linked. Returns `created`, the targets this call linked; one you had linked already is left out and nothing changed for it. For a session, `refused` lists the targets the user called Not related: an agent never links those again. Remove links with `hercule entity unlink`. At most 1000 targets.",
     examples: [
       {
         args: [
@@ -1884,14 +1901,14 @@ export const CLI = {
       },
     },
     errors: {
-      forbidden: USER_ONLY_FORBIDDEN,
+      forbidden: ENTITY_LINK_FORBIDDEN,
       invalid_state:
         "a target is the thing itself, is given twice, or is not a ref; the message says which. Nothing was linked",
     },
   },
   "externalEntity.unlink": {
     command: "entity unlink",
-    help: "Removes your own links between one thing and one or more others, in either direction, in one call. Returns one entry per target: whether a link was removed, and the firmest claim that still joins the two, if a source or a mention is left. Only your own link can be removed here. Nothing is written on any source. At most 1000 targets.",
+    help: "Removes links between one thing and one or more others, in either direction, in one call. Run by the user, it removes the user's own links and marks every agent's link Not related, so no agent links the pair again. Run by a session whose profile holds `entity.link`, it removes only agents' links. Returns one entry per target: whether a link was removed, and the firmest claim that still joins the two, if one is left. A source's link and a mention stay. Nothing is written on any source. At most 1000 targets.",
     examples: [
       {
         args: [
@@ -1911,9 +1928,11 @@ export const CLI = {
         flag: "to",
         help: "The external ref of a thing to unlink it from; repeat the flag for several.",
       },
+      // Only the desktop app's Undo after Link to… sets it; a person at a terminal has no use for it.
+      undoesLink: { hidden: true },
     },
     errors: {
-      forbidden: USER_ONLY_FORBIDDEN,
+      forbidden: ENTITY_LINK_FORBIDDEN,
       invalid_state: "a target is given twice. Nothing was unlinked",
     },
   },
@@ -2954,6 +2973,72 @@ export const CLI = {
     },
   },
 
+  "triage.read": {
+    command: "triage read",
+    help: "Shows the user's triage, with its newest run and one line per decision. It says whether it is set up; its workflow, Agent and profile; whether its schedule is on, and the schedule; the Playbook; whether it may link things; and whether its instructions are this release's. `changed` means some of it is gone or changed (its workflow, schedule, agent step, Agent or profile), and `rebuilds` lists what `hercule triage set-up` would make anew; the rest it keeps. A failed run says why it failed, and a run whose output is no record says what is wrong with it (`rejected`). Only the user reads it.",
+    examples: [{ args: [] }, { args: ["--json"] }],
+    fields: {},
+    errors: { forbidden: USER_ONLY_FORBIDDEN },
+  },
+  "triage.setUp": {
+    command: "triage set-up",
+    help: "Sets triage up: its own profile, an Agent and a workflow, each named Triage. The profile holds `task.read`, `signal.read`, `workflow.read`, `run.read` and `connection.read`. With them a run can read every Task, Signal, workflow, run and Connection in the account, not only the Inbox and its own runs; only its instructions ask it to read no more than those. A new profile also holds `entity.link`, so linking starts on; `hercule triage update --linking false` takes it away. The Agent runs on the account, harness and model you name, and asks to go without file edits, file writes and web tools; that holds only where its harness enforces it, and `hercule agent read` lists what is not enforced under `unenforced`. It keeps a shell on the runner, where only its instructions keep it from using logins such as `gh`. The workflow has a schedule (every two hours from 8:00 to 18:00 on weekdays, in your time zone) and one agent step. The schedule starts off; turn it on with `hercule triage update --enabled true`, or start one run now with `hercule run start --workflow <id>`. Run again, it keeps whatever survived: the Agent with your Playbook, the profile with your linking choice, and the schedule. It makes anew what is gone (an Agent with the starting Playbook, a profile with linking off) and brings the instructions to this release's text. Repairing a changed triage turns its schedule off. Only the user sets it up. Fails with validation when an Agent must be made and --account is left off, or the account or harness cannot run it.",
+    examples: [
+      { args: ["--account", "4f2c9a1e"] },
+      { args: ["--account", "4f2c9a1e", "--model", "claude-sonnet-5-5"] },
+      { args: [] },
+    ],
+    fields: {
+      providerAccountId: {
+        flag: "account",
+        help: "The Provider Account a new Agent runs on, by its id or a tail of eight or more characters; find it with `hercule provider-account list`. Needed only when an Agent must be made: the first time, or when the Agent was deleted. Ignored when the Agent is kept.",
+        resolves: "providerAccount.query",
+      },
+      harnessId: {
+        flag: "harness",
+        help: "The harness a new Agent runs in, by its qualified harness id; leave it off, or `null`, for the account's default harness.",
+      },
+      model: {
+        flag: "model",
+        help: "The model a new Agent runs on, by its slug; leave it off, or `null`, for the account's default model.",
+      },
+    },
+    errors: { forbidden: USER_ONLY_FORBIDDEN },
+  },
+  "triage.update": {
+    command: "triage update",
+    help: "Changes the user's triage. A field you leave out is not changed, and at least one must be set. Only the user changes it. Fails with validation when triage is not set up, or is changed (run `hercule triage set-up` first), or the schedule is not a valid cron schedule.",
+    examples: [
+      { args: ["--enabled", "true"] },
+      { args: ["--schedule", "0 9,13,17 * * 1-5"] },
+      { args: ["--linking", "false"] },
+      {
+        args: [
+          "--playbook",
+          "Link Sentry errors in the checkout service to the ticket that names them. Leave anything about payments to me.",
+        ],
+      },
+    ],
+    fields: {
+      enabled: {
+        flag: "enabled",
+        help: "`true` lets the schedule start runs, `false` stops it. A run already going is not stopped.",
+      },
+      schedule: {
+        flag: "schedule",
+        help: "When runs start, as a cron schedule of five fields, such as `0 8-18/2 * * 1-5`. It is read in your time zone, or in the time zone the schedule trigger names, which it keeps.",
+      },
+      playbook: {
+        flag: "playbook",
+        help: "Your own rules for triage, in words. It replaces the whole Playbook, and the next run reads it.",
+      },
+      linking: {
+        flag: "linking",
+        help: "`true` lets a run link things in your Inbox (the profile holds `entity.link`), `false` lets it only report what it would link. `false` reaches every run on the Triage profile at once, one already going too; a run started on another profile keeps that profile's grants.",
+      },
+    },
+    errors: { forbidden: USER_ONLY_FORBIDDEN },
+  },
   "trigger.query": {
     command: "trigger list",
     help: "Lists the triggers of every workflow, newest first. Each row shows what the trigger fires on, an event kind or a schedule, and whether a start trigger is active or paused. A start trigger also shows its spawn bound, how much of it the current window used (the runs started in it plus the matches about to start one), and the events it holds after its bound tripped. Triggers are defined in their workflow's source, so change one with `hercule workflow update`.",
@@ -4840,7 +4925,7 @@ export const CLI = {
   },
   "mcpServer.query": {
     command: "mcp-server list",
-    help: "Lists the MCP servers, with their status and the tools they offer. Each row has the server's id, name, source, whether it is switched on, its status and its tools. Read one with `hercule mcp-server read`.",
+    help: "Lists the MCP servers, with their status and how many tools each offers. Each row has the server's id, name, source, whether it is switched on, its status and its number of tools. `hercule mcp-server read` lists one server's tools, and `--json` gives every server's tools.",
     examples: [{ args: [] }],
     fields: {},
   },
@@ -6444,6 +6529,11 @@ export const NOUNS = {
     summary:
       "Workflows: automations written as YAML - what starts them, the steps they run, and where those steps run.",
     flow: "hercule workflow validate checks a source from stdin, hercule workflow create stores one, hercule workflow read prints its source, hercule workflow update replaces the source or enables the workflow, hercule run start runs it, hercule workflow delete removes it.",
+  },
+  triage: {
+    summary:
+      "Triage: a scheduled agent run that reads what arrived in your Inbox and links the things that belong together, under your Playbook.",
+    flow: "hercule triage set-up once, hercule triage update --enabled true to start the schedule, hercule triage read to see the newest run's decisions.",
   },
   trigger: {
     summary:

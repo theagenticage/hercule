@@ -502,6 +502,7 @@ describe("what a task subscription receives", () => {
             _tag: "invalidate",
             ids: [task.id],
             kind: "created",
+            linksNothing: true,
           });
 
           yield* Fiber.interrupt(tasks.fiber);
@@ -531,6 +532,7 @@ describe("what a task subscription receives", () => {
             _tag: "invalidate",
             ids: [task.id],
             kind: "created",
+            linksNothing: true,
           });
 
           yield* Effect.promise(() => updateTask(base, token, task.id));
@@ -541,6 +543,7 @@ describe("what a task subscription receives", () => {
             _tag: "invalidate",
             ids: [task.id],
             kind: "updated",
+            linksNothing: true,
           });
 
           yield* Effect.promise(() => deleteTask(base, token, task.id));
@@ -1230,6 +1233,7 @@ describe("saying hello twice on one connection", () => {
             _tag: "invalidate",
             ids: [task.id],
             kind: "created",
+            linksNothing: true,
           });
 
           yield* Fiber.interrupt(tasks.fiber);
