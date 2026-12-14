@@ -173,6 +173,51 @@ describe("reading a turn's assistant text", () => {
     expect(texts).toEqual([{ itemId: "a", text: "before after" }]);
   });
 
+  it("reads an earlier turn's text when its late end follows the next turn's start, without the next turn's text", async () => {
+    const texts = await readTexts(
+      [
+        { _tag: "turn.started", turnId: "t1" },
+        { _tag: "item.started", turnId: "t1", itemId: "a" },
+        { _tag: "content.delta", turnId: "t1", itemId: "a", delta: "hi" },
+        { _tag: "turn.started", turnId: "t2" },
+        { _tag: "item.started", turnId: "t2", itemId: "b" },
+        { _tag: "content.delta", turnId: "t2", itemId: "b", delta: "not t1's" },
+        { _tag: "turn.completed", turnId: "t1" },
+      ],
+      "t1",
+    );
+
+    expect(texts).toEqual([{ itemId: "a", text: "hi" }]);
+  });
+
+  it("reads an earlier turn's text that was stored after the next turn's start", async () => {
+    const texts = await readTexts(
+      [
+        { _tag: "turn.started", turnId: "t1" },
+        { _tag: "item.started", turnId: "t1", itemId: "a" },
+        { _tag: "content.delta", turnId: "t1", itemId: "a", delta: "hello " },
+        { _tag: "turn.started", turnId: "t2" },
+        { _tag: "content.delta", turnId: "t1", itemId: "a", delta: "there" },
+        { _tag: "turn.completed", turnId: "t1" },
+      ],
+      "t1",
+    );
+
+    expect(texts).toEqual([{ itemId: "a", text: "hello there" }]);
+  });
+
+  it("reads nothing for a turn whose only turn.started row belongs to an earlier process", async () => {
+    // A harness may number its turns again in a new process. The text the
+    // earlier process stored under the same turn id is another turn's.
+    const texts = await readStoredRows(
+      [...FIRST_TURN, { _tag: "content.delta", turnId: "t1", itemId: "i1", delta: "new" }],
+      (sql, sessionId) => readAssistantTexts(sql, { sessionId, turnId: "t1" }),
+      FIRST_TURN.length,
+    );
+
+    expect(texts).toEqual([]);
+  });
+
   it("reads nothing for a turn whose turn.started row is missing, not the rows before it", async () => {
     const texts = await readTexts(
       [...FIRST_TURN, { _tag: "content.delta", turnId: "t2", itemId: "a", delta: "orphan" }],
@@ -204,6 +249,21 @@ describe("reading one item's assistant text", () => {
     );
 
     expect(texts).toEqual([{ itemId: "b", text: "second" }]);
+  });
+
+  it("reads an item of an earlier turn that completes after the next turn's start", async () => {
+    const texts = await readTexts(
+      [
+        { _tag: "turn.started", turnId: "t1" },
+        { _tag: "item.started", turnId: "t1", itemId: "a" },
+        { _tag: "content.delta", turnId: "t1", itemId: "a", delta: "late" },
+        { _tag: "turn.started", turnId: "t2" },
+      ],
+      "t1",
+      "a",
+    );
+
+    expect(texts).toEqual([{ itemId: "a", text: "late" }]);
   });
 
   it("reads nothing for an item whose item.started row is missing, not the whole turn", async () => {

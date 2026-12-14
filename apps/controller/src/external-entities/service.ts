@@ -26,6 +26,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import {
   createConflictError,
+  createForbiddenError,
   createInvalidStateError,
   createNotFoundError,
   EntityBlocks,
@@ -50,6 +51,7 @@ import {
   type TaskLinkedEntities,
   type TaskLinkedEntity,
   type EntityLinkInput,
+  type EntityUnlinkInput,
   type EntityProjectMatchInput,
   type EntityLinkResult,
   type EntityPlace,
@@ -91,7 +93,7 @@ import {
   type EntityMissing,
   type QualifiedEntityKindDeclaration,
 } from "@hercule/plugin-host";
-import { currentStamp, requireGrant, requireUserActor } from "../actor";
+import { currentStamp, requireActor, requireGrant, requireUserActor } from "../actor";
 import { nowIso, withReadSnapshot, withTransaction } from "../db";
 import {
   EntityLookups,
@@ -123,7 +125,7 @@ import { listEntityKindSources, type EntityKindSource } from "./workflow-offers"
 import { isPendingTarget } from "./pending-target";
 import { findProjectOfRemote } from "./project-of-remote";
 import { makeProjectMatcher } from "./project-match";
-import { claimRepository } from "./claims";
+import { claimRepository, type LinkMaker } from "./claims";
 import { ExternalEntityIngest, ExternalEntityIngestLayer, prepareObservations } from "./ingest";
 import { externalEntityInbox, type InboxEnvironment, type InboxRailSettings } from "./inbox-query";
 import {
@@ -190,8 +192,30 @@ const buildSearchReply = (
   incomplete = false,
 ): EntitySearchReply => ({ source, outcome, results, incomplete, linkSources });
 
-const ONLY_THE_USER_LINKS =
-  "only the user may link two things or take a link back: a person's link is the user's own word, so a session or a workflow step may not; ask the user instead";
+const NO_RUN_LINKS =
+  "a workflow step may not link two things or take a link back: only the user, or a session whose profile holds `entity.link`, may";
+
+/**
+ * Returns who makes a link for the current caller: the user links as a
+ * person, a session as an agent, stamped with the session and the Agent it
+ * runs as. A run is refused: its steps act as the user would, and a link must
+ * say whether a person or an agent judged it.
+ */
+const requireLinkMaker = (
+  id: "externalEntity.link" | "externalEntity.unlink",
+): Effect.Effect<LinkMaker, Forbidden> =>
+  Effect.flatMap(requireActor(id), (actor) =>
+    Effect.flatMap(currentStamp, (stamp): Effect.Effect<LinkMaker, Forbidden> => {
+      switch (actor._tag) {
+        case "user":
+          return Effect.succeed({ type: "person", actor: stamp });
+        case "session":
+          return Effect.succeed({ type: "agent", actor: stamp, agentId: actor.agentId });
+        case "run":
+          return Effect.fail(createForbiddenError("entity.link", NO_RUN_LINKS));
+      }
+    }),
+  );
 
 const ONLY_THE_USER_SEARCHES =
   "only the user may search a source: the search reads through the user's own accounts, so a session or a workflow step may not; ask the user instead";
@@ -1995,18 +2019,23 @@ const make = Effect.gen(function* () {
       }),
 
     /**
-     * Links one thing to each of several as the user's own claims (`person`
-     * claims, stamped with the user), in one transaction, and announces the
-     * changed things once. A target may be a ref nobody has read: the next
-     * refresh reads it. The source is never told. Returns `created`, the
-     * targets whose claim this call wrote, in the order of `toRefs`. A target
-     * the user already linked to `fromRef`, in either direction, changes
-     * nothing and is left out.
+     * Links one thing to each of several, in one transaction, and announces
+     * the changed things once. The user's links are `person` claims stamped
+     * with the user. A session's are `agent` claims stamped with the session
+     * and the Agent it runs as: it needs `entity.link`, which only the user
+     * gives. A target may be a ref nobody has read: the next refresh reads it.
+     * The source is never told.
+     *
+     * Returns `created`, the targets whose claim this call wrote, in the order
+     * of `toRefs`. A target the caller already linked to `fromRef`, in either
+     * direction, changes nothing and is left out. For a session, `refused`
+     * lists the targets the user called "Not related" to `fromRef`: an agent
+     * never links them again, so nothing is written for them.
      *
      * The whole input is checked before anything is written. Fails with
      * `InvalidState` when a target is `fromRef` itself, is given twice, or
      * when a ref is not a ref, and with `NotFound` when Hercule holds no
-     * record of `fromRef`. Then nothing changes. User only.
+     * record of `fromRef`. Then nothing changes. A workflow step is refused.
      */
     link: (
       input: EntityLinkInput,
@@ -2015,7 +2044,7 @@ const make = Effect.gen(function* () {
       Unauthenticated | Forbidden | NotFound | InvalidState | SqlError
     > =>
       Effect.gen(function* () {
-        yield* requireUserActor("task.update", ONLY_THE_USER_LINKS);
+        const maker = yield* requireLinkMaker("externalEntity.link");
         const { fromRef, toRefs } = input;
         const notARef = [fromRef, ...toRefs].find(isPendingTarget);
         if (notARef !== undefined) {
@@ -2037,16 +2066,15 @@ const make = Effect.gen(function* () {
             createInvalidStateError("the same thing is named twice; name each thing once to link"),
           );
         }
-        const actor = yield* currentStamp;
         const now = yield* nowIso;
         return yield* withTransaction(
           sql,
           Effect.gen(function* () {
-            const changes = yield* claims.changePersonLink({
+            const changes = yield* claims.changeLink({
               change: "link",
               fromRef,
               toRefs,
-              actor,
+              maker,
               now,
             });
             if (!changes.fromRefKnown) {
@@ -2057,26 +2085,38 @@ const make = Effect.gen(function* () {
               );
             }
             yield* entities.applyClaimChanges(changes, now);
+            const refused = changes.pairs.filter((pair) => pair.refused).map((pair) => pair.toRef);
             return {
               created: changes.pairs.filter((pair) => pair.changed).map((pair) => pair.toRef),
+              ...(refused.length === 0 ? {} : { refused }),
             };
           }),
         );
       }),
 
     /**
-     * Removes the user's own claims between one thing and each of several, in
-     * either direction, in one transaction, and returns one entry per target
-     * in the order of `toRefs`: `removed` is false when the user made no link
-     * between the two, and `remaining` is the firmest claim still joining
-     * them. A claim a source made, and a hint found in text, stay. Fails with
-     * `InvalidState` when a target is given twice. User only.
+     * Takes back links between one thing and each of several, in either
+     * direction, in one transaction, and returns one entry per target in the
+     * order of `toRefs`.
+     *
+     * - The user takes back their own claims, and every agent's: an agent's
+     *   claim is kept as refused ("Not related"), so no agent links the pair
+     *   again. With `undoesLink`, the Undo of the user's link, a pair the user
+     *   had their own claim to loses only that claim, and an agent's claim
+     *   stays current, made before the link or after it.
+     * - A session takes back only agent claims, never the user's own word or a
+     *   source's.
+     *
+     * `removed` is false when the caller had no claim it may take back between
+     * the two, and `remaining` is the firmest claim still joining them. A claim
+     * a source made, and a hint found in text, stay. Fails with `InvalidState`
+     * when a target is given twice. A workflow step is refused.
      */
     unlink: (
-      input: EntityLinkInput,
+      input: EntityUnlinkInput,
     ): Effect.Effect<EntityUnlinkResult, Unauthenticated | Forbidden | InvalidState | SqlError> =>
       Effect.gen(function* () {
-        yield* requireUserActor("task.update", ONLY_THE_USER_LINKS);
+        const maker = yield* requireLinkMaker("externalEntity.unlink");
         if (new Set(input.toRefs).size !== input.toRefs.length) {
           return yield* Effect.fail(
             createInvalidStateError(
@@ -2088,10 +2128,12 @@ const make = Effect.gen(function* () {
         return yield* withTransaction(
           sql,
           Effect.gen(function* () {
-            const changes = yield* claims.changePersonLink({
+            const changes = yield* claims.changeLink({
               change: "unlink",
               fromRef: input.fromRef,
               toRefs: input.toRefs,
+              by: maker.type,
+              undoesLink: input.undoesLink === true,
             });
             yield* entities.applyClaimChanges(changes, now);
             return {

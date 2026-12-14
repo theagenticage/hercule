@@ -5,14 +5,16 @@
  * pane showing the current thing's detail, a next page, and the empty states.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildInboxOutline } from "@hercule/client-core/inbox/testing";
 import {
+  buildErrorBody,
   neverAnswer,
   setVisibility,
   stubElementSize,
   stubIntersectionObserver,
+  type Call,
 } from "../../../app/testing";
 import {
   BASKET,
@@ -25,6 +27,7 @@ import {
   readRowTitles,
   request,
   QUERY_PATH,
+  answerQuery,
   waitForUndoLine,
 } from "./-inbox.testing";
 
@@ -262,6 +265,57 @@ describe("the Inbox screen", () => {
     expect(readQueries(calls).some((query) => query.mode === "next" && query.after === "2")).toBe(
       true,
     );
+  });
+
+  it("keeps the rows of a next page that failed, says why, reads it again only from Retry", async () => {
+    const inbox = defaultInbox();
+    inbox.lists.everything = Array.from({ length: 60 }, (_, index) =>
+      request(index + 1, `Thing ${String(index + 1)}`, "Mei", { arrival: 60 - index }),
+    );
+    inbox.pageSize = 40;
+    let isFailing = true;
+    const { calls, live } = await openInbox(
+      inbox,
+      {
+        [QUERY_PATH]: (call: Call) =>
+          isFailing && (call.body as { mode: string }).mode === "next"
+            ? { status: 500, body: buildErrorBody("internal", "The database is locked.") }
+            : answerQuery(inbox, call),
+      },
+      "/inbox?list=everything",
+    );
+    const countNextReads = (): number =>
+      readQueries(calls).filter((query) => query.mode === "next").length;
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Could not read the next page: The database is locked.Retry");
+    expect(screen.getAllByRole("treeitem")[0]!.getAttribute("aria-setsize")).toBe("40");
+
+    // Scrolling away and near the end again, and a push, read nothing more.
+    const scroll = document.querySelector<HTMLElement>(".ib-scroll")!;
+    for (const top of [0, 2000, 0, 2000]) {
+      scroll.scrollTop = top;
+      fireEvent.scroll(scroll);
+    }
+    const countRefreshes = (): number =>
+      readQueries(calls).filter((query) => query.mode === "refresh").length;
+    const refreshesBefore = countRefreshes();
+    act(() => {
+      live.pushInvalidation("externalEntity", []);
+    });
+    await waitFor(() => {
+      expect(countRefreshes()).toBe(refreshesBefore + 1);
+    });
+    expect(countNextReads()).toBe(1);
+    expect(screen.getByRole("alert")).toBe(alert);
+
+    isFailing = false;
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("treeitem")[0]!.getAttribute("aria-setsize")).toBe("60");
+    });
+    expect(countNextReads()).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says nobody waits when the list is empty, and all is clear when nothing is anywhere", async () => {

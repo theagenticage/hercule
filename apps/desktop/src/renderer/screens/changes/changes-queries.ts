@@ -78,7 +78,10 @@ export const workspaceChangesQuery = (
  * without being sent. Its key holds the path, not the file's revision: when
  * a newer list says the file changed, the file reads it again under the same
  * key (`isFileDiffBehind`), so a read that fails leaves the last diff in
- * place.
+ * place. A read that failed is not sent again when a file is drawn again or
+ * read ahead again, or when the window shows again: only a drawn file reads
+ * it again, once per list (`shouldReadFileDiffAgain`), so scrolling never
+ * sends a failing read again and again.
  */
 export const workspaceFileDiffQuery = (
   client: HerculeClient,
@@ -93,6 +96,7 @@ export const workspaceFileDiffQuery = (
     queryFn: ({ signal }): Promise<ReadFileDiff> =>
       getFileDiffBatcher(client).read({ workspaceId, checkoutId, scope }, path, signal, kind),
     ...CHANGES_READ_OPTIONS,
+    retryOnMount: false,
   });
 
 /**

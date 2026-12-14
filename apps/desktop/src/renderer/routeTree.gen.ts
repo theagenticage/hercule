@@ -38,6 +38,7 @@ import { Route as ConnectedShellSettingsSignalsRouteImport } from './routes/_con
 import { Route as ConnectedShellSettingsSkillsRouteRouteImport } from './routes/_connected/_shell/settings/skills/route'
 import { Route as ConnectedShellSettingsSystemRouteImport } from './routes/_connected/_shell/settings/system'
 import { Route as ConnectedShellSettingsThreadCardRouteImport } from './routes/_connected/_shell/settings/thread-card'
+import { Route as ConnectedShellSettingsTriageRouteImport } from './routes/_connected/_shell/settings/triage'
 import { Route as ConnectedShellThreadsSessionIdRouteRouteImport } from './routes/_connected/_shell/threads/$sessionId/route'
 import { Route as ConnectedShellWikiPageIdRouteImport } from './routes/_connected/_shell/wiki/$pageId'
 import { Route as ConnectedShellWorkflowsWorkflowIdRouteImport } from './routes/_connected/_shell/workflows/$workflowId'
@@ -214,6 +215,12 @@ const ConnectedShellSettingsThreadCardRoute =
     path: '/thread-card',
     getParentRoute: () => ConnectedShellSettingsRouteRoute,
   } as any)
+const ConnectedShellSettingsTriageRoute =
+  ConnectedShellSettingsTriageRouteImport.update({
+    id: '/triage',
+    path: '/triage',
+    getParentRoute: () => ConnectedShellSettingsRouteRoute,
+  } as any)
 const ConnectedShellThreadsSessionIdRouteRoute =
   ConnectedShellThreadsSessionIdRouteRouteImport.update({
     id: '/threads/$sessionId',
@@ -326,6 +333,7 @@ export interface FileRoutesByFullPath {
   '/settings/signals': typeof ConnectedShellSettingsSignalsRoute
   '/settings/system': typeof ConnectedShellSettingsSystemRoute
   '/settings/thread-card': typeof ConnectedShellSettingsThreadCardRoute
+  '/settings/triage': typeof ConnectedShellSettingsTriageRoute
   '/wiki/$pageId': typeof ConnectedShellWikiPageIdRoute
   '/workflows/$workflowId': typeof ConnectedShellWorkflowsWorkflowIdRoute
   '/fleet/': typeof ConnectedShellFleetIndexRoute
@@ -365,6 +373,7 @@ export interface FileRoutesByTo {
   '/settings/signals': typeof ConnectedShellSettingsSignalsRoute
   '/settings/system': typeof ConnectedShellSettingsSystemRoute
   '/settings/thread-card': typeof ConnectedShellSettingsThreadCardRoute
+  '/settings/triage': typeof ConnectedShellSettingsTriageRoute
   '/wiki/$pageId': typeof ConnectedShellWikiPageIdRoute
   '/workflows/$workflowId': typeof ConnectedShellWorkflowsWorkflowIdRoute
   '/fleet': typeof ConnectedShellFleetIndexRoute
@@ -411,6 +420,7 @@ export interface FileRoutesById {
   '/_connected/_shell/settings/signals': typeof ConnectedShellSettingsSignalsRoute
   '/_connected/_shell/settings/system': typeof ConnectedShellSettingsSystemRoute
   '/_connected/_shell/settings/thread-card': typeof ConnectedShellSettingsThreadCardRoute
+  '/_connected/_shell/settings/triage': typeof ConnectedShellSettingsTriageRoute
   '/_connected/_shell/wiki/$pageId': typeof ConnectedShellWikiPageIdRoute
   '/_connected/_shell/workflows/$workflowId': typeof ConnectedShellWorkflowsWorkflowIdRoute
   '/_connected/_shell/fleet/': typeof ConnectedShellFleetIndexRoute
@@ -456,6 +466,7 @@ export interface FileRouteTypes {
     | '/settings/signals'
     | '/settings/system'
     | '/settings/thread-card'
+    | '/settings/triage'
     | '/wiki/$pageId'
     | '/workflows/$workflowId'
     | '/fleet/'
@@ -495,6 +506,7 @@ export interface FileRouteTypes {
     | '/settings/signals'
     | '/settings/system'
     | '/settings/thread-card'
+    | '/settings/triage'
     | '/wiki/$pageId'
     | '/workflows/$workflowId'
     | '/fleet'
@@ -540,6 +552,7 @@ export interface FileRouteTypes {
     | '/_connected/_shell/settings/signals'
     | '/_connected/_shell/settings/system'
     | '/_connected/_shell/settings/thread-card'
+    | '/_connected/_shell/settings/triage'
     | '/_connected/_shell/wiki/$pageId'
     | '/_connected/_shell/workflows/$workflowId'
     | '/_connected/_shell/fleet/'
@@ -768,6 +781,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConnectedShellSettingsThreadCardRouteImport
       parentRoute: typeof ConnectedShellSettingsRouteRoute
     }
+    '/_connected/_shell/settings/triage': {
+      id: '/_connected/_shell/settings/triage'
+      path: '/triage'
+      fullPath: '/settings/triage'
+      preLoaderRoute: typeof ConnectedShellSettingsTriageRouteImport
+      parentRoute: typeof ConnectedShellSettingsRouteRoute
+    }
     '/_connected/_shell/threads/$sessionId': {
       id: '/_connected/_shell/threads/$sessionId'
       path: '/threads/$sessionId'
@@ -930,6 +950,7 @@ interface ConnectedShellSettingsRouteRouteChildren {
   ConnectedShellSettingsSignalsRoute: typeof ConnectedShellSettingsSignalsRoute
   ConnectedShellSettingsSystemRoute: typeof ConnectedShellSettingsSystemRoute
   ConnectedShellSettingsThreadCardRoute: typeof ConnectedShellSettingsThreadCardRoute
+  ConnectedShellSettingsTriageRoute: typeof ConnectedShellSettingsTriageRoute
   ConnectedShellSettingsIndexRoute: typeof ConnectedShellSettingsIndexRoute
   ConnectedShellSettingsPermissionProfilesIdRoute: typeof ConnectedShellSettingsPermissionProfilesIdRoute
   ConnectedShellSettingsAssistantsIndexRoute: typeof ConnectedShellSettingsAssistantsIndexRoute
@@ -953,6 +974,7 @@ const ConnectedShellSettingsRouteRouteChildren: ConnectedShellSettingsRouteRoute
     ConnectedShellSettingsSystemRoute: ConnectedShellSettingsSystemRoute,
     ConnectedShellSettingsThreadCardRoute:
       ConnectedShellSettingsThreadCardRoute,
+    ConnectedShellSettingsTriageRoute: ConnectedShellSettingsTriageRoute,
     ConnectedShellSettingsIndexRoute: ConnectedShellSettingsIndexRoute,
     ConnectedShellSettingsPermissionProfilesIdRoute:
       ConnectedShellSettingsPermissionProfilesIdRoute,

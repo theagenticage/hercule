@@ -440,6 +440,11 @@ export const queryKeys = {
       : ["conversation-messages", conversationId],
   runs: (filter?: RunFilter): LiveQueryKey => (filter === undefined ? ["runs"] : ["runs", filter]),
   run: (id?: string): LiveQueryKey => (id === undefined ? ["run"] : ["run", id]),
+  /**
+   * The user's triage, with its last run. It sits under the `runs` prefix, so
+   * a push on the `run` topic, such as its run ending, reads it again.
+   */
+  triage: (): LiveQueryKey => ["runs", "triage"],
   /** The notification center's pages, keyed on the filter. */
   notifications: (filter?: NotificationFilter): LiveQueryKey =>
     filter === undefined ? ["notifications"] : ["notifications", filter],

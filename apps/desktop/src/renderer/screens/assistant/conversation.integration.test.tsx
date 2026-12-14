@@ -911,6 +911,67 @@ describe("the Conversation's pages", () => {
     expect(findConversation().scrollTop).toBe(3200);
   });
 
+  it("says why earlier messages could not be read, keeps the messages and the reader's place, and reads them again only from Retry, by keyboard", async () => {
+    const user = userEvent.setup();
+    const messages = buildSixtyMessages();
+    const locked = { status: 500, body: buildErrorBody("internal", "The database is locked.") };
+    let earlierPage = holdAnswer();
+    const { calls, context } = await openConversation({
+      messages,
+      handlers: {
+        [`GET ${MESSAGES_PATH}`]: (call) =>
+          call.search.includes("cursor")
+            ? earlierPage.handler()
+            : { body: { items: messages.slice(10).reverse(), nextCursor: "11" } },
+      },
+    });
+    const scrollTo = sizeConversation(4000, 3200);
+    scrollTo(3200);
+    scrollTo(700);
+    earlierPage.answer(locked);
+
+    // The line is added above the messages, so the view moves down by its
+    // height and the message the reader looked at stays where it was.
+    await waitFor(() => {
+      expect(findConversation().scrollTop).toBeGreaterThan(700);
+    });
+    expect(readHeldPositions(context.queryClient)).toEqual(range(11, 60));
+
+    // Scrolling near the top, and to it, asks for nothing more.
+    scrollTo(600);
+    scrollTo(0);
+    await act(() => Promise.resolve());
+    expect(findPageReads(calls)).toHaveLength(3);
+    const conversation = within(findConversation());
+    expect(conversation.getByRole("alert").textContent).toBe(
+      "Could not read earlier messages: The database is locked.Retry",
+    );
+
+    // Retry keeps the focus while it reads, and after another failure.
+    earlierPage = holdAnswer();
+    act(() => {
+      conversation.getByRole("button", { name: "Retry" }).focus();
+    });
+    await user.keyboard("{Enter}");
+    const retrying = conversation.getByRole("button", { name: "Retrying…" });
+    expect(retrying.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(retrying);
+    earlierPage.answer(locked);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(conversation.getByRole("button", { name: "Retry" }));
+    });
+    expect(findPageReads(calls)).toHaveLength(4);
+
+    earlierPage = holdAnswer();
+    earlierPage.answer({ body: { items: messages.slice(0, 10).reverse() } });
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(readHeldPositions(context.queryClient)).toEqual(range(1, 60));
+    });
+    expect(conversation.queryByRole("alert")).toBeNull();
+    expect(findPageReads(calls)).toHaveLength(5);
+  });
+
   it("reads only the newest page on a push, however many pages are held, also on a push that names no conversation", async () => {
     const messages = buildSixtyMessages();
     const { calls, live, context } = await openConversation({ messages });

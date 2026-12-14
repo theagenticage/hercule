@@ -95,6 +95,7 @@ import type {
   Task,
   TaskLinkedEntity,
   TranscriptRow,
+  Triage,
   Workspace,
   WorkspaceChanges,
 } from "@hercule/contract";
@@ -181,6 +182,7 @@ import {
   workflowRunsQuery,
   workflowsQuery,
   workspacesQuery,
+  triageQuery,
 } from "../app/queries";
 import {
   buildDraftKey,
@@ -212,6 +214,7 @@ import { ThreadSplit } from "../screens/side-pane/thread-split";
 import { Route as SettingsRoute } from "../routes/_connected/_shell/settings/route";
 import { Route as AppearanceSettingsRoute } from "../routes/_connected/_shell/settings/appearance";
 import { Route as ThreadCardSettingsRoute } from "../routes/_connected/_shell/settings/thread-card";
+import { Route as TriageSettingsRoute } from "../routes/_connected/_shell/settings/triage";
 import { Route as ConnectionsSettingsRoute } from "../routes/_connected/_shell/settings/connections";
 import { Route as ProvidersSettingsRoute } from "../routes/_connected/_shell/settings/providers";
 import { Route as AssistantsSettingsRoute } from "../routes/_connected/_shell/settings/assistants/index";
@@ -475,6 +478,15 @@ export interface ThreadCardSettingsRecords {
   readonly hiddenKinds: ReadonlyArray<string>;
 }
 
+/** What Settings > Triage reads beyond the accounts of `SidebarRecords`. */
+export interface TriageSettingsRecords {
+  /** The Connections whose accounts triage reads. */
+  readonly connections: ReadonlyArray<Connection>;
+  /** The saved `thread.providerAccountId`, which setting up takes. */
+  readonly providerAccountId: string;
+  readonly triage: Triage;
+}
+
 /**
  * What Settings > Connections reads: the Connections, the plugins that
  * declare their types and marks, and the events each Connection received.
@@ -513,6 +525,7 @@ interface OpenScreens {
   readonly skillsSettings?: SkillsSettingsRecords;
   readonly appearanceSettings?: AppearanceSettingsRecords;
   readonly threadCardSettings?: ThreadCardSettingsRecords;
+  readonly triageSettings?: TriageSettingsRecords;
   readonly providersSettings?: ProvidersSettingsRecords;
   readonly workflows?: WorkflowsRecords;
   readonly fleet?: FleetRecords;
@@ -615,6 +628,9 @@ const REFUSING_BRIDGE: Bridge = {
   urgentSignals: {
     set: () => Promise.resolve(undefined),
   },
+  turnResults: {
+    set: () => Promise.resolve(undefined),
+  },
   localController: {
     find: () => Promise.reject(buildBridgeCallError("localController.find")),
     start: () => Promise.reject(buildBridgeCallError("localController.start")),
@@ -644,6 +660,10 @@ const REFUSING_BRIDGE: Bridge = {
   appearance: {
     read: readSheetAppearance,
     save: () => Promise.reject(buildBridgeCallError("appearance.save")),
+  },
+  turnResultNotifications: {
+    read: () => Promise.reject(buildBridgeCallError("turnResultNotifications.read")),
+    save: () => Promise.reject(buildBridgeCallError("turnResultNotifications.save")),
   },
   link: {
     open: () => Promise.reject(buildBridgeCallError("link.open")),
@@ -688,6 +708,7 @@ const seedQueryCache = (
     skillsSettings,
     appearanceSettings,
     threadCardSettings,
+    triageSettings,
     providersSettings,
     workflows,
     fleet,
@@ -806,6 +827,16 @@ const seedQueryCache = (
       controller: {},
       user: { timezone: "UTC", "ui.threadCard.hiddenKinds": threadCardSettings.hiddenKinds },
     });
+  }
+  if (triageSettings !== undefined) {
+    queryClient.setQueryData(connectionsQuery(client).queryKey, triageSettings.connections);
+    queryClient.setQueryData(settingsQuery(client).queryKey, {
+      controller: {},
+      user: { timezone: "UTC", "thread.providerAccountId": triageSettings.providerAccountId },
+    });
+    queryClient.setQueryData(triageQuery(client).queryKey, triageSettings.triage);
+    // No Agent is listed, so the section reads the harness's own declaration for its tools.
+    queryClient.setQueryData(agentsQuery(client).queryKey, []);
   }
   if (providersSettings !== undefined) {
     queryClient.setQueryData(
@@ -1328,6 +1359,12 @@ const buildRouter = (
     getParentRoute: () => settingsRoute,
     loader: undefined,
   } as never);
+  const triageSettingsRoute = TriageSettingsRoute.update({
+    id: "/triage",
+    path: "/triage",
+    getParentRoute: () => settingsRoute,
+    loader: undefined,
+  } as never);
   const connectionsSettingsRoute = ConnectionsSettingsRoute.update({
     id: "/connections",
     path: "/connections",
@@ -1452,6 +1489,7 @@ const buildRouter = (
         settingsRoute.addChildren([
           appearanceSettingsRoute,
           threadCardSettingsRoute,
+          triageSettingsRoute,
           connectionsSettingsRoute,
           providersSettingsRoute,
           assistantsSettingsRoute,
@@ -1608,6 +1646,14 @@ const assertShellDrawn = (queryClient: QueryClient, screens: OpenScreens, path: 
   ) {
     throw new Error(
       "Settings > Thread card drew no switch. Check the page's console for the error.",
+    );
+  }
+  if (
+    screens.triageSettings !== undefined &&
+    document.querySelector('[aria-label="What triage uses"]') === null
+  ) {
+    throw new Error(
+      "Settings > Triage drew nothing it uses. Check the page's console for the error.",
     );
   }
   if (screens.appearanceSettings !== undefined && document.querySelector(".themes") === null) {
@@ -2128,6 +2174,21 @@ export async function mountThreadCardSettingsSpecimen(
   settings: ThreadCardSettingsRecords,
 ): Promise<void> {
   await mountShellSpecimen(records, "/settings/thread-card", { threadCardSettings: settings });
+}
+
+/**
+ * Applies the URL's theme and draws the shell into `#root` from `records`,
+ * with Settings > Triage open: the main pane shows the app's real Settings
+ * frame and Triage section, drawn from `settings`. Returns once what triage
+ * uses is in the document. Fails when the page has no `#root`, draws no
+ * sidebar row or nothing triage uses, or tries to read a record the cache
+ * does not hold.
+ */
+export async function mountTriageSettingsSpecimen(
+  records: SidebarRecords,
+  settings: TriageSettingsRecords,
+): Promise<void> {
+  await mountShellSpecimen(records, "/settings/triage", { triageSettings: settings });
 }
 
 /**
