@@ -4840,7 +4840,7 @@ export const CLI = {
   },
   "mcpServer.query": {
     command: "mcp-server list",
-    help: "Lists the MCP servers, with their status and the tools they offer. Each row has the server's id, name, source, whether it is switched on, its status and its tools. Read one with `hercule mcp-server read`.",
+    help: "Lists the MCP servers, with their status and how many tools each offers. Each row has the server's id, name, source, whether it is switched on, its status and its number of tools. `hercule mcp-server read` lists one server's tools, and `--json` gives every server's tools.",
     examples: [{ args: [] }],
     fields: {},
   },

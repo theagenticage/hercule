@@ -61,6 +61,7 @@ import {
   type MemoryDocument,
   type MemoryEntry,
   type MemoryMatch,
+  type McpServer,
   type ProviderAccount,
   type Runner,
   type WikiPage,
@@ -1027,6 +1028,17 @@ const countProblems = (runner: Runner): Record<string, unknown> => ({
 });
 
 /**
+ * Returns an MCP Server with its `tools` replaced by how many there are. Each
+ * tool carries its whole description, so the tools themselves would make one
+ * line of tens of kilobytes per server, and pad every other row to it.
+ * `mcp-server read` lists them, and `--json` keeps them.
+ */
+const countTools = (server: McpServer): Record<string, unknown> => ({
+  ...server,
+  tools: server.tools.length,
+});
+
+/**
  * The commands whose items are not printed as the generic table, by command
  * id. The derived client decoded each item with the operation's schema, so the
  * items of `run.query` are run summaries, those of `trigger.query` are
@@ -1059,6 +1071,8 @@ const ITEMS_RENDERERS: Partial<Record<OperationId, ItemsRenderer>> = {
     renderProviderAccountList(items as unknown as ReadonlyArray<ProviderAccount>),
   "runner.query": (items) =>
     renderTable((items as unknown as ReadonlyArray<Runner>).map(countProblems)),
+  "mcpServer.query": (items) =>
+    renderTable((items as unknown as ReadonlyArray<McpServer>).map(countTools)),
 };
 
 /**
