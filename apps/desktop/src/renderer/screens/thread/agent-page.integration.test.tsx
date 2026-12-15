@@ -11,19 +11,23 @@ import { buildThreadBlocks, queryKeys } from "@hercule/client-core";
 import { buildSessionStreamTopic, buildSessionTapTopic } from "@hercule/contract";
 import type { Session, TapItem } from "@hercule/contract";
 import {
+  buildErrorBody,
   buildNextRows,
   buildSidebarHandlers,
   buildThreadHandlers,
+  buildTranscript,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_ACCOUNT,
   FIXTURE_SUBAGENT,
+  holdAnswer,
   renderApp,
   RUNNING_ITEM_ID,
   SIDEBAR_FIXTURE,
   stubApi,
   stubElementSize,
   THREAD_FIXTURES,
+  type Call,
   type Handler,
   type ThreadRecords,
 } from "../../app/testing";
@@ -270,6 +274,155 @@ describe("the thread screen", () => {
     expect(within(message).getByText("also run lint")).toBeTruthy();
     expect(within(message).getByText("Sending…")).toBeTruthy();
     expect(document.querySelector(".queued")).toBeNull();
+  });
+
+  describe("a message on its way that reaches the transcript", () => {
+    // The inputs read always answers the input as queued and handed to the
+    // runner: it is held, as when the transcript's row arrives before the
+    // next read of the inputs. Only the row can end the "Sending…" line.
+    const { finished, queued } = THREAD_FIXTURES;
+    const sessionId = finished.session.id;
+    const text = "Bump the Bun pin to 1.3.2 and make sure CI still passes.";
+    const sent = { ...queued.inputs[0]!, sessionId, text, sentAt: "2026-09-10T09:24:59.000Z" };
+
+    /** Opens the finished thread with `sent` on its way, and pushes the turn it opens, its message's detail extended by `detail`. */
+    const openAndPush = async (detail: Readonly<Record<string, unknown>>) => {
+      const { live } = await openThread({ ...finished, inputs: [sent] });
+      // The thread's first message has the same words, and does not stand in for this one.
+      await waitFor(() => {
+        expect(readBlocks().at(-1)).toBe(`${text}Sending…`);
+      });
+      const message = { turnId: "turn-2", itemId: "turn-2-user", kind: "user_message" } as const;
+      act(() => {
+        live.pushStreamRows(
+          sessionId,
+          buildNextRows(
+            sessionId,
+            finished.transcript,
+            { _tag: "turn.started", turnId: "turn-2", model: "claude-sonnet-5" },
+            { _tag: "item.started", ...message, detail: { text, ...detail } },
+            {
+              _tag: "item.completed",
+              ...message,
+              status: "completed",
+              detail: { text, ...detail },
+            },
+          ),
+        );
+      });
+    };
+
+    /** Returns the blocks that hold the message's words. */
+    const readMessageBlocks = (): string[] => readBlocks().filter((block) => block.includes(text));
+
+    it("draws the message once, from the transcript, as soon as its row names the input", async () => {
+      await openAndPush({ inputId: sent.id });
+
+      await waitFor(() => {
+        expect(readBlocks().some((block) => block.endsWith("Sending…"))).toBe(false);
+      });
+      // The thread's first message and the one just delivered, each once.
+      expect(readMessageBlocks()).toHaveLength(2);
+    });
+
+    it("keeps the line while the inputs read it queued when the row names no input, as an older runner writes it", async () => {
+      await openAndPush({});
+
+      await waitFor(() => {
+        expect(readMessageBlocks()).toHaveLength(3);
+      });
+      expect(readMessageBlocks().at(-1)).toBe(`${text}Sending…`);
+    });
+  });
+
+  describe("a thread whose workspace could not be made", () => {
+    const { finished, queued } = THREAD_FIXTURES;
+    const sessionId = finished.session.id;
+    const inputsPath = `/api/v1/sessions/${sessionId}/inputs`;
+    const failure = "git clone failed: Connection refused";
+    const failed: ThreadRecords = {
+      ...finished,
+      session: { ...finished.session, status: "exited", resumable: false, nativeSessionId: null },
+      transcript: buildTranscript(sessionId, "2026-09-10T09:00:00.000Z", [
+        [5, { _tag: "session.exited", reason: "workspace_failed", message: failure }],
+      ]),
+      inputs: [
+        {
+          ...queued.inputs[0]!,
+          sessionId,
+          text: "bump bun to 1.3.2",
+          status: "cancelled",
+          reason: failure,
+        },
+        {
+          ...queued.inputs[1]!,
+          sessionId,
+          text: "never mind, cancelled by hand",
+          status: "cancelled",
+        },
+      ],
+    };
+    /** The thread's inputs read for its unsent messages: oldest first, where the queue's is newest first. */
+    const isUnsentRead = (call: Call): boolean =>
+      call.method === "GET" && call.path === inputsPath && call.search.includes("asc");
+    /** The line that says why, with the time the thread exited. */
+    const reason = `The thread's workspace could not be made: ${failure}11:00`;
+
+    it("shows the prompt it never sent, copyable, and why, leaving out an input cancelled by hand", async () => {
+      const { calls } = await openThread(failed, {
+        [`GET ${inputsPath}`]: (call) => ({
+          body: { items: isUnsentRead(call) ? failed.inputs : [...failed.inputs].reverse() },
+        }),
+      });
+
+      await waitFor(() => {
+        expect(readBlocks().slice(-2)).toEqual(["bump bun to 1.3.2Not sent", reason]);
+      });
+      expect(within(findTranscript()).queryByText(/never mind/)).toBeNull();
+      expect(within(findTranscript()).getByRole("button", { name: "Copy message" })).toBeTruthy();
+      expect(calls.filter(isUnsentRead)).toHaveLength(1);
+    });
+
+    it("shows why alone while its inputs are read, and when that read fails", async () => {
+      const held = holdAnswer();
+      await openThread(failed, {
+        [`GET ${inputsPath}`]: (call) =>
+          isUnsentRead(call) ? held.handler() : { body: { items: [] } },
+      });
+
+      await waitFor(() => {
+        expect(readBlocks().at(-1)).toBe(reason);
+      });
+      expect(readBlocks().some((block) => block.includes("Not sent"))).toBe(false);
+
+      held.answer({ status: 500, body: buildErrorBody("internal", "boom") });
+      await waitFor(() => {
+        expect(readBlocks().at(-1)).toBe(reason);
+      });
+      expect(readBlocks().some((block) => block.includes("Not sent"))).toBe(false);
+    });
+
+    it("reads nothing more, and shows nothing unsent, once a message reached the agent", async () => {
+      const { calls } = await openThread({
+        ...finished,
+        session: { ...finished.session, status: "exited" },
+        transcript: [
+          ...finished.transcript,
+          ...buildNextRows(sessionId, finished.transcript, {
+            _tag: "session.exited",
+            reason: "workspace_failed",
+            message: failure,
+          }),
+        ],
+        inputs: failed.inputs,
+      });
+
+      await waitFor(() => {
+        expect(readBlocks().length).toBeGreaterThan(0);
+      });
+      expect(readBlocks().some((block) => block.includes("Not sent"))).toBe(false);
+      expect(calls.filter(isUnsentRead)).toHaveLength(0);
+    });
   });
 
   it("rests the face while the thread waits on the user, and says since when", async () => {

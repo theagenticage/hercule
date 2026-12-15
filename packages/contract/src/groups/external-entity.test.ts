@@ -88,6 +88,22 @@ describe("the `find` mode", () => {
   });
 });
 
+describe("the `arrivals` mode", () => {
+  const decode = Schema.decodeUnknownExit(InboxQuery);
+  const arrivals = { mode: "arrivals", list: { savedQuery: "everything" } };
+
+  it("starts from the first, or after a position that is an arrival and a ref", () => {
+    expect(decode(arrivals)._tag).toBe("Success");
+    expect(
+      decode({ ...arrivals, after: "513:github:pull-request:acme/web#6244", limit: 40 })._tag,
+    ).toBe("Success");
+    expect(decode({ ...arrivals, after: "0:northwind:ticket:WEB-1" })._tag).toBe("Success");
+    expect(decode({ ...arrivals, after: "yesterday" })._tag).toBe("Failure");
+    expect(decode({ ...arrivals, after: "eyJoIjoi" })._tag).toBe("Failure");
+    expect(decode({ ...arrivals, held: [] })._tag).toBe("Failure");
+  });
+});
+
 describe("InboxGroup", () => {
   const member = (ref: string) => ({
     id: "0190c000-0000-7000-8000-000000000001",

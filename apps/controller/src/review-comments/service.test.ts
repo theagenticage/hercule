@@ -18,6 +18,7 @@ import {
   type ReviewComment,
   type ReviewCommentAnchor,
   type ReviewCommentCreateInput,
+  type ReviewCommentIncludeResult,
 } from "@hercule/contract";
 import type { ChangeComment } from "@hercule/plugin-host";
 import { CurrentActor, type Actor } from "../actor";
@@ -185,14 +186,22 @@ const arrange = Effect.gen(function* () {
 
 /**
  * Runs `test` on a fresh, arranged database, and returns its result with the
- * sessions the committed transactions announced on the `reviewComment` topic.
+ * sessions the committed transactions announced on the `reviewComment` topic,
+ * and how many commits announced any (`commits`). `test` reads both as they grow.
  */
-const runTest = <A, E>(test: (arranged: Arranged) => Effect.Effect<A, E, Deps>) => {
+const runTest = <A, E>(
+  test: (
+    arranged: Arranged,
+    seen: { readonly announced: ReadonlyArray<string>; readonly commits: { count: number } },
+  ) => Effect.Effect<A, E, Deps>,
+) => {
   const announced: Array<string> = [];
+  /** How many commits announced anything on the `reviewComment` topic. */
+  const commits = { count: 0 };
   return Effect.runPromise(
     Effect.gen(function* () {
       const arranged = yield* arrange;
-      return { result: yield* test(arranged), announced };
+      return { result: yield* test(arranged, { announced, commits }), announced, commits };
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -200,6 +209,12 @@ const runTest = <A, E>(test: (arranged: Arranged) => Effect.Effect<A, E, Deps>) 
           Layer.succeed(AfterCommit)({
             publish: (changes) =>
               Effect.sync(() => {
+                if (
+                  changes.some(
+                    (change) => change._tag === "record" && change.topic === "reviewComment",
+                  )
+                )
+                  commits.count += 1;
                 for (const change of changes) {
                   if (change._tag === "record" && change.topic === "reviewComment")
                     announced.push(change.id);
@@ -287,6 +302,12 @@ const readState = (id: string) =>
       (rows) => rows[0],
     ),
   );
+
+/** Returns what an include did with one comment: its tag, the comment's id, and its state or why it was refused. */
+const summarizeResult = (result: ReviewCommentIncludeResult) =>
+  result._tag === "included"
+    ? ["included", result.comment.id, result.comment.state]
+    : ["refused", result.commentId, result.message];
 
 describe("reviewComment.create", () => {
   it("starts the user's comment open, as a session's, stamped with the author", async () => {
@@ -481,6 +502,152 @@ describe("reviewComment.update and delete", () => {
   });
 });
 
+describe("reviewComment.include", () => {
+  /** Includes `commentIds` of the session `sessionId` as `actor`. */
+  const include = (actor: Actor, sessionId: string, commentIds: ReadonlyArray<string>) =>
+    as(
+      actor,
+      Effect.flatMap(service, (comments) => comments.include(sessionId, { commentIds })),
+    );
+
+  it("includes them in one commit that announces the session once, and answers one already included as it is", async () => {
+    const { result, announced, commits } = await runTest((arranged, seen) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const a = yield* createOnCheckout(USER, arranged, "First.");
+        const b = yield* createOnCheckout(USER, arranged, "Second.");
+        const already = yield* createOnCheckout(USER, arranged, "Third.");
+        const finding = yield* createOnCheckout(REVIEWER, arranged, "A finding.");
+        const included = yield* as(USER, comments.update(already.id, { state: "included" }));
+        const before = { commits: seen.commits.count, announced: seen.announced.length };
+        const first = yield* include(USER, arranged.sessionId, [
+          b.id,
+          already.id,
+          a.id,
+          finding.id,
+        ]);
+        const afterFirst = { commits: seen.commits.count, announced: seen.announced.length };
+        const again = yield* include(USER, arranged.sessionId, [a.id, b.id]);
+        const states = yield* Effect.forEach([a, b, already, finding], ({ id }) => readState(id));
+        return { a, b, included, finding, before, first, afterFirst, again, states };
+      }),
+    );
+    const { a, b, included, finding, before, first, afterFirst, again, states } = result;
+    expect(first.results.map((each) => each._tag === "included" && each.comment.id)).toEqual([
+      b.id,
+      included.id,
+      a.id,
+      finding.id,
+    ]);
+    expect(first.results.map((each) => each._tag === "included" && each.comment.state)).toEqual([
+      "included",
+      "included",
+      "included",
+      "included",
+    ]);
+    expect(first.results[1]).toEqual({ _tag: "included", comment: included });
+    expect(states.map((row) => row?.state)).toEqual([
+      "included",
+      "included",
+      "included",
+      "included",
+    ]);
+    // One commit, one audit entry (and so one announced change) per comment it moved.
+    expect(afterFirst.commits - before.commits).toBe(1);
+    expect(announced.slice(before.announced, afterFirst.announced)).toEqual([
+      a.sessionId,
+      a.sessionId,
+      a.sessionId,
+    ]);
+    // Nothing to move writes nothing and announces nothing.
+    expect(again.results.every((each) => each._tag === "included")).toBe(true);
+    expect(commits.count).toBe(afterFirst.commits);
+  });
+
+  it("refuses, each in its own result, a comment sent, dismissed, of another session or unknown, and includes the rest", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const sql = yield* SqlClient.SqlClient;
+        const open = yield* createOnCheckout(USER, arranged, "Open.");
+        const dismissed = yield* createOnCheckout(USER, arranged, "Dismissed.");
+        yield* as(USER, comments.update(dismissed.id, { state: "dismissed" }));
+        const sent = yield* createOnCheckout(USER, arranged, "Sent.");
+        const context = [{ kind: "reviewComment" as const, commentId: sent.id }];
+        yield* as(
+          USER,
+          withTransaction(
+            sql,
+            comments.markSent(arranged.sessionId, context, uuidToString(mintUuid())),
+          ),
+        );
+        const elsewhere = yield* as(
+          USER,
+          comments.create(arranged.loneSessionId, {
+            anchor: {
+              kind: "entityDiff",
+              entityId: arranged.entityId,
+              path: "src/cart.ts",
+              side: "new",
+              startLine: 10,
+              endLine: 12,
+              excerpt: "const total = sum(items);",
+            },
+            body: "Another thread's.",
+          }),
+        );
+        const answer = yield* include(USER, arranged.sessionId, [
+          sent.id,
+          open.id,
+          dismissed.id,
+          elsewhere.id,
+          UNKNOWN_ID,
+        ]);
+        const states = yield* Effect.forEach([sent, dismissed, elsewhere], ({ id }) =>
+          readState(id),
+        );
+        return { open, sent, dismissed, elsewhere, answer, states };
+      }),
+    );
+    const { open, sent, dismissed, elsewhere, answer, states } = result;
+    const elsewhereMessage =
+      "There is no such Review Comment in this session. Read the session's comments again.";
+    expect(answer.results.map(summarizeResult)).toEqual([
+      [
+        "refused",
+        sent.id,
+        "This Review Comment was sent: it belongs to the message that carried it and cannot be changed or deleted.",
+      ],
+      ["included", open.id, "included"],
+      ["refused", dismissed.id, "A Review Comment cannot move from dismissed to included."],
+      ["refused", elsewhere.id, elsewhereMessage],
+      ["refused", UNKNOWN_ID, elsewhereMessage],
+    ]);
+    expect(states.map((row) => row?.state)).toEqual(["sent", "dismissed", "open"]);
+  });
+
+  it("is forbidden for a session, not found for an unknown session, and refuses a repeated id", async () => {
+    const { result, commits } = await runTest((arranged, seen) =>
+      Effect.gen(function* () {
+        const finding = yield* createOnCheckout(REVIEWER, arranged);
+        const before = seen.commits.count;
+        return {
+          before,
+          bySession: yield* readRefusal(include(REVIEWER, arranged.sessionId, [finding.id])),
+          unknownSession: yield* readRefusal(include(USER, UNKNOWN_ID, [finding.id])),
+          repeated: yield* readRefusal(include(USER, arranged.sessionId, [finding.id, finding.id])),
+          state: yield* readState(finding.id),
+        };
+      }),
+    );
+    expect(result.bySession.code).toBe("forbidden");
+    expect(result.unknownSession.code).toBe("not_found");
+    expect(result.repeated.code).toBe("validation");
+    expect(result.state?.state).toBe("open");
+    expect(commits.count).toBe(result.before);
+  });
+});
+
 describe("reviewComment.publish", () => {
   /** Builds the comment on lines 10 to 12 of the pull request's diff, with a commit unless told otherwise. */
   const onEntity = (entityId: string, commit: string | null = COMMIT) => ({
@@ -612,6 +779,10 @@ describe("reviewComment.publish", () => {
           publish: yield* failureAs(USER, comments.publish(comment.id)),
           update: yield* failureAs(USER, comments.update(comment.id, { body: "Changed." })),
           delete: yield* failureAs(USER, comments.delete(comment.id)),
+          include: yield* as(
+            USER,
+            comments.include(arranged.sessionId, { commentIds: [comment.id] }),
+          ),
           sent: yield* failureAs(
             USER,
             Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -629,12 +800,19 @@ describe("reviewComment.publish", () => {
         yield* Deferred.succeed(release, undefined);
         const published = yield* Fiber.join(posting);
         const after = yield* as(USER, comments.update(published.id, { state: "open" }));
-        return { during, after };
+        return { id: comment.id, during, after };
       }),
     );
     expect(result.during.publish.code).toBe("conflict");
     expect(result.during.update.code).toBe("conflict");
     expect(result.during.delete.code).toBe("conflict");
+    expect(result.during.include.results.map(summarizeResult)).toEqual([
+      [
+        "refused",
+        result.id,
+        "This Review Comment is being posted to GitHub right now. Wait for that to end, then try again.",
+      ],
+    ]);
     expect(result.during.sent.message).toContain("being posted");
     expect(result.after.state).toBe("open");
     expect(source.calls).toHaveLength(1);

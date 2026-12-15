@@ -889,9 +889,9 @@ describe("the changes a task write announces", () => {
     );
     expect(announced).toEqual([
       { _tag: "event" },
-      { _tag: "record", topic: "task", id: task.id, kind: "created" },
+      { _tag: "record", topic: "task", id: task.id, kind: "created", linksNothing: true },
       { _tag: "event" },
-      { _tag: "record", topic: "task", id: task.id, kind: "updated" },
+      { _tag: "record", topic: "task", id: task.id, kind: "updated", linksNothing: true },
     ]);
   });
 });

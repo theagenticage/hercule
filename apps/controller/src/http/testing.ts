@@ -1130,74 +1130,103 @@ export const collectPushes = (
 
 /**
  * Runs `act` while a client holds a subscription to the `task` topic, and
- * returns the pushes the subscription received after its first one, in order.
- * A test about how often a Task was announced reads the result: a Task's
- * `created` and `updated` announcements are separate messages.
+ * returns the pushes `act` caused, in order (`collectPushesDuring`). A test
+ * about how often a Task was announced reads the result: a Task's `created`
+ * and `updated` announcements are separate messages.
+ */
+export const collectTaskPushesDuring = (
+  harness: Pick<ServerHarness, "base" | "live">,
+  token: string,
+  act: () => Promise<void>,
+): Promise<ReadonlyArray<LiveMessage>> => collectPushesDuring(harness, token, "task", act);
+
+/**
+ * Runs `act` while a client holds a subscription to `topic`, and returns the
+ * pushes of the short window that `act` caused, in order: none from before
+ * it, and every one, however late its window closes, without waiting on the
+ * clock. To know which, it sends a barrier before `act` and one after: two
+ * marker changes each, a deleted record no one has.
  *
- * It returns once every push of the short window that `act` caused has
- * arrived, however late that window closes, without waiting on the clock. To
- * know when, it publishes two marker changes after `act`, each a deleted Task
- * no one has:
- *
- * - The first marker is collected after every change `act` committed, so it
- *   is sent in the same window as the last of them or in a later one.
+ * - The first marker of a barrier is collected after every change committed
+ *   before it, so it is sent in the same window as the last of them or in a
+ *   later one.
  * - A window sends one push per kind of change, so the first marker's push can
  *   come before other pushes of its own window. The second marker is published
  *   once the first marker's push has arrived, so it falls in a later window.
  * - One subscription receives its pushes in the order they were sent, so once
- *   the second marker's push arrives, every push `act` caused has arrived too.
+ *   the second marker's push arrives, every push of a change committed before
+ *   the barrier has arrived too.
  *
- * Pushes of the slow window (see `SLOW_COALESCE_WINDOW_MS`) are not waited
- * for, and the markers are left out of the result.
+ * So the pushes between the two barriers are those `act` caused, and only
+ * those. Pushes of the slow window (see `SLOW_COALESCE_WINDOW_MS`) are not
+ * waited for, and the markers are left out of the result.
  */
-export const collectTaskPushesDuring = async (
+export const collectPushesDuring = async (
   harness: Pick<ServerHarness, "base" | "live">,
   token: string,
+  topic: Exclude<MutableLiveTopic, "session">,
   act: () => Promise<void>,
 ): Promise<ReadonlyArray<LiveMessage>> => {
   const ticket = await fetchTicket(harness.base, token);
-  const firstMarker = Bun.randomUUIDv7();
-  const lastMarker = Bun.randomUUIDv7();
-  const isMarker = (id: string) => id === firstMarker || id === lastMarker;
+  const markers = Array.from({ length: 4 }, () => Bun.randomUUIDv7());
+  const [beforeFirst, beforeLast, afterFirst, afterLast] = markers as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const isMarker = (id: string) => markers.includes(id);
   const carries = (push: LiveMessage, id: string) =>
     push._tag === "invalidate" && push.ids.includes(id);
-  const publishMarker = (id: string) =>
-    Effect.promise(() =>
-      harness.live.publish([{ _tag: "record", topic: "task", id, kind: "deleted" }]),
-    );
-  let received: ReadonlyArray<LiveMessage> = [];
+  const received: Array<LiveMessage> = [];
   await onSocket(harness.base, (client) =>
     Effect.gen(function* () {
       yield* client.hello({ v: 1, ticket });
       const subscribed = yield* Deferred.make<void>();
-      const firstMarkerArrived = yield* Deferred.make<void>();
-      const collecting = yield* Effect.forkChild(
-        client.subscribe({ topic: "task" }).pipe(
+      const arrived = new Map<string, Deferred.Deferred<void>>();
+      for (const id of markers) arrived.set(id, yield* Deferred.make<void>());
+      /** Publishes the marker `id` and waits until its push has arrived on this subscription. */
+      const pass = (id: string) =>
+        Effect.andThen(
+          Effect.promise(() =>
+            harness.live.publish([{ _tag: "record", topic, id, kind: "deleted" }]),
+          ),
+          Deferred.await(arrived.get(id)!),
+        );
+      yield* Effect.forkChild(
+        client.subscribe({ topic }).pipe(
           // The controller queues the first message in the step that
           // registers the subscription, so its arrival means the
           // subscription is held and sees every later change.
           Stream.tap(() => Deferred.succeed(subscribed, undefined)),
           Stream.drop(1),
-          Stream.tap((push) =>
-            carries(push, firstMarker)
-              ? Deferred.succeed(firstMarkerArrived, undefined)
-              : Effect.void,
+          Stream.runForEach((push) =>
+            Effect.andThen(
+              Effect.sync(() => received.push(push)),
+              Effect.forEach(
+                markers.filter((id) => carries(push, id)),
+                (id) => Deferred.succeed(arrived.get(id)!, undefined),
+                { discard: true },
+              ),
+            ),
           ),
-          Stream.takeUntil((push) => carries(push, lastMarker)),
-          Stream.runCollect,
         ),
       );
       yield* Deferred.await(subscribed);
+      yield* pass(beforeFirst);
+      yield* pass(beforeLast);
       yield* Effect.promise(act);
-      yield* publishMarker(firstMarker);
-      yield* Deferred.await(firstMarkerArrived);
-      yield* publishMarker(lastMarker);
-      received = yield* Fiber.join(collecting);
+      yield* pass(afterFirst);
+      yield* pass(afterLast);
     }),
   );
-  // A Task `act` deleted could share a marker's push, so only the markers' ids
-  // are taken out.
-  return received.flatMap((push) => {
+  const during = received.slice(
+    received.findIndex((push) => carries(push, beforeLast)) + 1,
+    received.findIndex((push) => carries(push, afterLast)) + 1,
+  );
+  // A record `act` deleted could share a marker's push, so only the markers'
+  // ids are taken out.
+  return during.flatMap((push) => {
     if (push._tag !== "invalidate" || !push.ids.some(isMarker)) return [push];
     const ids = push.ids.filter((id) => !isMarker(id));
     return ids.length === 0 ? [] : [{ ...push, ids }];

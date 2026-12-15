@@ -972,7 +972,16 @@ const make = Effect.gen(function* () {
           payload: { taskId: id, changes },
           at,
         });
-        yield* announce({ _tag: "record", topic: "task", id, kind: "updated" });
+        // `tasks.update` has written the edit's new links, and an edit never
+        // takes one away, so a Task that links nothing now linked nothing
+        // before either.
+        yield* announce({
+          _tag: "record",
+          topic: "task",
+          id,
+          kind: "updated",
+          ...((yield* tasks.hasAnyLink(id)) ? {} : { linksNothing: true as const }),
+        });
         // The pane of a Task lists the title and the stage of the Tasks on the
         // other end of its blocker edges, and the card draws them, so those
         // Tasks have a stale read now. A derived push is enough: it re-reads
@@ -1177,11 +1186,17 @@ const make = Effect.gen(function* () {
           actor,
         });
         yield* platformEvents.emit({ kind: "task.created", actor, payload: { task }, at });
-        yield* announce({ _tag: "record", topic: "task", id: task.id, kind: "created" });
         // A new Task has no links yet, so every ref its provenance names is a new link.
         const linkedRefs = fields.provenance.flatMap((entry) =>
           entry.ref === undefined ? [] : [entry.ref],
         );
+        yield* announce({
+          _tag: "record",
+          topic: "task",
+          id: task.id,
+          kind: "created",
+          ...(linkedRefs.length === 0 ? { linksNothing: true as const } : {}),
+        });
         if (linkedRefs.length > 0) yield* markSummaryDirty(task.id);
         yield* linked.recordLinkFacts(task.id, linkedRefs);
         return task;

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { onlineManager, type QueryClient } from "@tanstack/react-query";
-import { invalidateWithoutCancelling } from "@hercule/client-core";
+import { invalidateForSessionPush } from "@hercule/client-core";
 import type { OpenRequest, Session, SessionRequest } from "@hercule/contract";
 import { ageClock } from "../../app/age-clock";
 import { readThreadOpens } from "../../app/recent-threads";
@@ -35,12 +35,12 @@ import {
   type LiveStub,
 } from "../../app/testing";
 
-// The shell runs `invalidateWithoutCancelling` once for each query key a push
-// lists, so its calls count the pushes the app has handled. The function
-// itself is the real one.
+// The shell hands every `session` push to `invalidateForSessionPush` once, so
+// its calls count the session pushes the app has handled. The function itself
+// is the real one.
 vi.mock("@hercule/client-core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hercule/client-core")>();
-  return { ...actual, invalidateWithoutCancelling: vi.fn(actual.invalidateWithoutCancelling) };
+  return { ...actual, invalidateForSessionPush: vi.fn(actual.invalidateForSessionPush) };
 });
 
 // The Office draws a 3D scene, which jsdom cannot, so a stub stands in for it.
@@ -120,7 +120,7 @@ const WITH_ADA = {
 /**
  * Starts the app signed in, at `path`, with the sidebar fixture and
  * `handlers` on top, and waits until the live connection holds the shell's
- * eleven subscriptions and every read has settled, including the reads the
+ * twelve subscriptions and every read has settled, including the reads the
  * first connection makes.
  */
 const startShell = async ({
@@ -134,13 +134,14 @@ const startShell = async ({
   return { calls, fake, ...app };
 };
 
-/** Waits until the live connection holds the shell's eleven subscriptions and no read is running. */
+/** Waits until the live connection holds the shell's twelve subscriptions and no read is running. */
 const waitForShellLive = async (live: LiveStub, queryClient: QueryClient): Promise<void> => {
   await waitFor(() => {
     expect([...live.readTopics()].sort()).toEqual([
       "assistant",
       "connection",
       "externalEntity",
+      "notification",
       "plugin",
       "provider",
       "run",
@@ -297,13 +298,10 @@ describe("the shell's live connection", () => {
     holdReads = true;
     const before = countThreadReads(calls);
 
-    // Counts the pushes the app has handled: each invalidates the `sessions`
-    // prefix once.
-    const invalidate = vi.mocked(invalidateWithoutCancelling);
-    invalidate.mockClear();
-    const countHandledPushes = () =>
-      invalidate.mock.calls.filter(([, queryKey]) => JSON.stringify(queryKey) === '["sessions"]')
-        .length;
+    // Counts the session pushes the app has handled.
+    const handle = vi.mocked(invalidateForSessionPush);
+    handle.mockClear();
+    const countHandledPushes = () => handle.mock.calls.length;
 
     const PUSHES = 10;
     for (let push = 1; push <= PUSHES; push += 1) {
@@ -481,6 +479,61 @@ describe("File > New Thread and Go menu commands", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.backupsKey}`);
     });
+  });
+});
+
+describe("the Threads' turn ends", () => {
+  it("sends each Thread with its last turn end to main, and again only when a turn end changes", async () => {
+    let threads = SIDEBAR_FIXTURE.threads;
+    const { fake, live } = await startShell({
+      handlers: { "GET /api/v1/sessions": () => ({ body: { items: threads } }) },
+    });
+    const readFlaky = () =>
+      fake.turnResultLists.at(-1)?.find((each) => each.sessionId === FIXTURE_THREAD_IDS.flaky);
+    expect(fake.turnResultLists).toHaveLength(1);
+    expect(fake.turnResultLists[0]!.map((each) => each.sessionId)).toEqual(
+      SIDEBAR_FIXTURE.threads
+        .filter((thread) => thread.kind === "thread" && thread.archived === undefined)
+        .map((thread) => thread.id),
+    );
+
+    const update = (change: Partial<Session>): void => {
+      threads = threads.map((thread) =>
+        thread.id === FIXTURE_THREAD_IDS.flaky ? { ...thread, ...change } : thread,
+      );
+      act(() => {
+        live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
+      });
+    };
+    // A Request that opens ends no turn: the waiting list changes, this one does not.
+    const waitingSends = fake.waitingLists.length;
+    update({
+      openRequests: [
+        {
+          requestId: "req-turn",
+          itemId: "tool-turn",
+          kind: "command_approval",
+          decisions: ["allow", "deny"],
+          detail: { command: "pnpm test" },
+        },
+      ],
+    });
+    await waitFor(() => {
+      expect(fake.waitingLists.length).toBeGreaterThan(waitingSends);
+    });
+    expect(fake.turnResultLists).toHaveLength(1);
+
+    update({ lastTurnEndedAt: "2026-12-12T09:05:00.000Z", lastTurnState: "failed" });
+    await waitFor(() => {
+      expect(readFlaky()).toEqual({
+        sessionId: FIXTURE_THREAD_IDS.flaky,
+        title: "Fix flaky webhook tests",
+        lastTurn: { endedAt: "2026-12-12T09:05:00.000Z", state: "failed" },
+        seen: false,
+        snooze: null,
+      });
+    });
+    expect(fake.turnResultLists).toHaveLength(2);
   });
 });
 
