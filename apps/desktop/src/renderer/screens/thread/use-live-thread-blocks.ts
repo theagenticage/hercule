@@ -9,6 +9,7 @@ import { noop, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/reac
 import { notFound, useRouteContext } from "@tanstack/react-router";
 import {
   appendSendingMessages,
+  appendUnsentMessages,
   buildSessionAgentState,
   buildSubagentAgentState,
   buildThreadBlocks,
@@ -16,8 +17,10 @@ import {
   decideThreadPose,
   describeAgent as describeAgentModel,
   findBlockIndexAtPosition,
+  findWorkspaceFailure,
   isNotFound,
   isSubagentWaiting,
+  pickUnsentInputs,
   queryKeys,
   splitQueuedInputs,
   splitSubagentBrief,
@@ -35,6 +38,7 @@ import {
   sessionQuery,
   subagentsQuery,
   transcriptQuery,
+  unsentInputsQuery,
 } from "../../app/queries";
 import { buildAgentFaceSeed } from "../subagents/subagent-face";
 import { UNREADABLE_STREAM_MESSAGE } from "../session/unreadable-stream";
@@ -179,6 +183,16 @@ export const useLiveThreadBlocks = (
     ...queuedInputsQuery(client, sessionId),
     enabled: subagentId === undefined,
   }).data;
+  // A thread whose workspace could not be made never sent what the user
+  // wrote. Its page reads the inputs to show them, and no other page does.
+  const failure =
+    subagentId === undefined && session.status === "exited" && extent === "whole"
+      ? findWorkspaceFailure(rows)
+      : null;
+  const inputs = useQuery({
+    ...unsentInputsQuery(client, sessionId),
+    enabled: failure !== null,
+  }).data;
   const found =
     position === undefined ? undefined : findBlockIndexAtPosition(rows, threadBlocks, position);
   const isRowAbsent = useIsRowAbsent(
@@ -198,6 +212,13 @@ export const useLiveThreadBlocks = (
     },
   });
 
+  // Until the inputs are read, or when the read fails, the page still says why
+  // the workspace failed.
+  const appendFailure = (blocks: readonly ThreadBlock[]): readonly ThreadBlock[] =>
+    failure === null
+      ? blocks
+      : appendUnsentMessages(blocks, rows, failure, pickUnsentInputs(inputs ?? [], failure));
+
   // On a subagent's page, the user message that opens the transcript is the
   // brief its parent gave it, drawn as the brief card rather than as a
   // message nobody typed.
@@ -205,11 +226,13 @@ export const useLiveThreadBlocks = (
     subagent === undefined
       ? {
           brief: undefined,
-          blocks: appendSendingMessages(
-            threadBlocks,
-            splitQueuedInputs(session, queued ?? []).sending,
-            rows,
-            extent,
+          blocks: appendFailure(
+            appendSendingMessages(
+              threadBlocks,
+              splitQueuedInputs(session, queued ?? []).sending,
+              rows,
+              extent,
+            ),
           ),
         }
       : splitSubagentBrief(threadBlocks);
