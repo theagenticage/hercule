@@ -1054,6 +1054,7 @@ export { buildWorkspaceDetails, type WorkspaceDetails } from "./workspace-detail
 export { describePending, describeWorkStretch, summarizeWork } from "./threads/work-summary";
 export { findParkedSince, findWorkClockStart, type Wait } from "./threads/waits";
 export { buildWorkRows, type WorkRow, type WorkRowIcon } from "./threads/work-rows";
+export type { StepImage } from "./threads/tool-result-images";
 export {
   describeRemoteRefusal,
   formatRepositoryPath,

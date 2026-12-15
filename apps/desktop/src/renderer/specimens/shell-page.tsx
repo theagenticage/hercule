@@ -369,6 +369,12 @@ export interface ThreadScreenRecords {
    * address is the specimen server's, which serves the real artifact frame. None when left out.
    */
   readonly artifacts?: ThreadArtifactsRecords;
+  /**
+   * The images the thread's steps returned, by attachment id: the address of
+   * the image file the fake controller answers with, or `null` for an image
+   * whose read the controller refuses. None when left out.
+   */
+  readonly toolImages?: ReadonlyMap<string, string | null>;
 }
 
 /** What the artifacts of a thread's replies and of its side pane read. */
@@ -1962,6 +1968,26 @@ async function mountShellSpecimen(
           }
           return answer === undefined ? fetchWithChanges(url, init) : answerJson(answer);
         };
+  // An open step reads the images it returned, by attachment id.
+  const toolImages = screens.thread?.toolImages;
+  const fetchWithToolImages: FetchLike =
+    toolImages === undefined
+      ? fetchWithEntities
+      : (url, init) => {
+          const read = /\/api\/v1\/attachments\/([^/]+)\/content$/.exec(new URL(url).pathname);
+          const image = read === null ? undefined : toolImages.get(read[1]!);
+          if (image === undefined) return fetchWithEntities(url, init);
+          return image === null
+            ? Promise.resolve(
+                new Response(
+                  JSON.stringify({
+                    error: { code: "internal", message: "The image file could not be read." },
+                  }),
+                  { status: 500, headers: { "content-type": "application/json" } },
+                ),
+              )
+            : fetch(image);
+        };
   const cleanupAnswers = screens.fleet?.cleanupAnswers;
   const cleanupSession =
     cleanupAnswers === undefined ? undefined : createCleanupSession(cleanupAnswers);
@@ -1969,7 +1995,7 @@ async function mountShellSpecimen(
   const notifications = screens.notifications;
   const fetchWithNotifications: FetchLike =
     notifications === undefined
-      ? fetchWithEntities
+      ? fetchWithToolImages
       : (url, init) => {
           const address = new URL(url);
           // The visit reads the marker, then writes its own; both answer the seeded settings.
@@ -1984,7 +2010,7 @@ async function mountShellSpecimen(
               ),
             );
           }
-          return fetchWithEntities(url, init);
+          return fetchWithToolImages(url, init);
         };
   const client = createClient({
     baseUrl: CONTROLLER_URL,
