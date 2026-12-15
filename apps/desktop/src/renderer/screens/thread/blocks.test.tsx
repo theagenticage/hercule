@@ -48,6 +48,7 @@ const THOUGHT: WorkBlock = {
   reasoningOnly: true,
   startedAt: "2026-10-10T09:04:00.000Z",
   endedAt: "2026-10-10T09:04:04.000Z",
+  waits: [],
 };
 
 /** A stretch with reasoning and a command, that took twelve seconds. */

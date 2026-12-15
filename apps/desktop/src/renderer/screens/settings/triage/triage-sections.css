@@ -1,0 +1,47 @@
+/* Settings > Triage. A value in a row can be a sentence, such as which
+   accounts triage reads, so it wraps within half the row rather than
+   pushing the label out. */
+.set-col > .triage-lead {
+  margin: 0;
+  color: var(--muted);
+}
+.triage-value {
+  max-width: 50%;
+}
+/* A permission someone widened after setting up stands out from the
+   steady "Enforced" and "Not enforced". */
+.triage-value--changed {
+  color: var(--attention-ink);
+  font-weight: var(--w-medium);
+}
+
+/* The decisions of the last run: the move, the things it named, and its
+   reason under them, each in a row that starts at the row's divider. */
+.triage-decisions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.triage-decisions li {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--divider);
+  font-size: var(--t-12);
+}
+.triage-decisions b {
+  grid-row: span 2;
+  font-weight: var(--w-medium);
+}
+.triage-refs {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+}
+.triage-reason {
+  grid-column: 2;
+}

@@ -18,7 +18,7 @@
  * reads for a different reason (the thread, its settings) answers at once.
  */
 import { buildErrorBody, type Handler } from "@hercule/client-core/testing";
-import type { FileDiff } from "@hercule/contract";
+import type { FileDiff, ReviewComment, ReviewCommentSide } from "@hercule/contract";
 import { FIXTURE_THREADS, FIXTURE_WORLD } from "../app/fake-controller";
 import { buildFixtureChanges, buildFixtureDiff } from "./changes-fixture";
 
@@ -592,6 +592,67 @@ const buildDiffs = (): FileDiff[] => {
 /** Every file's diff of the change. */
 export const CHANGES_PERF_DIFFS: readonly FileDiff[] = buildDiffs();
 
+/** The lines of the large file a Review Comment sits on with `?comments=1`: deep in it, one per side. */
+const COMMENTED_LINES: ReadonlyArray<{
+  readonly side: ReviewCommentSide;
+  readonly atLeast: number;
+}> = [
+  { side: "new", atLeast: 1400 },
+  { side: "old", atLeast: 2600 },
+];
+
+/**
+ * Returns a Review Comment of the benchmark's thread on each of
+ * `COMMENTED_LINES` of the large file: the first changed line of that side at
+ * or past its number, quoted as the patch has it, so it is placed there.
+ */
+export const buildChangesPerfComments = (): readonly ReviewComment[] => {
+  const patch = CHANGES_PERF_DIFFS.find((diff) => diff.path === LARGE_FILE_PATH)!.patch!;
+  let oldLine = 0;
+  let newLine = 0;
+  const found = new Map<ReviewCommentSide, { line: number; text: string }>();
+  for (const text of patch.split("\n")) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(text);
+    if (hunk !== null) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      continue;
+    }
+    const side = text.startsWith("+") ? "new" : text.startsWith("-") ? "old" : undefined;
+    const line = side === "new" ? newLine : oldLine;
+    const wanted = COMMENTED_LINES.find((each) => each.side === side);
+    if (side !== undefined && wanted !== undefined && !found.has(side) && line >= wanted.atLeast) {
+      found.set(side, { line, text: text.slice(1) });
+    }
+    if (!text.startsWith("-")) newLine += 1;
+    if (!text.startsWith("+")) oldLine += 1;
+  }
+  return COMMENTED_LINES.map(({ side }, index) => {
+    const { line, text } = found.get(side)!;
+    return {
+      id: `01a24410-0000-7000-8000-${String(index + 1).padStart(12, "0")}`,
+      sessionId: CHANGES_PERF_THREAD.id,
+      anchor: {
+        kind: "workspaceDiff",
+        checkoutId: CHECKOUT_ID,
+        path: LARGE_FILE_PATH,
+        side,
+        startLine: line,
+        endLine: line,
+        excerpt: text,
+      },
+      body:
+        side === "new"
+          ? "This field is optional in the schema; keep it optional here."
+          : "The old name is still read by the mobile client. Keep an alias for one release.",
+      state: "open",
+      createdAt: "2026-09-10T09:03:40.000Z",
+      createdBy: "user",
+      updatedAt: "2026-09-10T09:03:40.000Z",
+    };
+  });
+};
+
 /** Answers after `ms` milliseconds, or at once when `ms` is 0. */
 const answerAfter = async <Answer>(ms: number, answer: () => Answer): Promise<Answer> => {
   if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
@@ -611,7 +672,11 @@ export function buildChangesPerfWorld({
   listMs,
   fileMs,
   pathMs,
-}: ChangesPerfDelays): Record<string, Handler> {
+  comments,
+}: ChangesPerfDelays & {
+  /** Whether the thread has Review Comments deep in the large file (`buildChangesPerfComments`). */
+  readonly comments: boolean;
+}): Record<string, Handler> {
   const threadPath = `/api/v1/sessions/${CHANGES_PERF_THREAD.id}`;
   let layout: "stacked" | "split" = "stacked";
   const readSettings = () => ({
@@ -623,7 +688,9 @@ export function buildChangesPerfWorld({
     [`GET ${threadPath}/transcript`]: { body: { items: [] } },
     [`GET ${threadPath}/inputs`]: { body: { items: [] } },
     [`GET ${threadPath}/skills`]: { body: { items: [], skipped: [] } },
-    [`GET ${threadPath}/review-comments`]: { body: { items: [] } },
+    [`GET ${threadPath}/review-comments`]: {
+      body: { items: comments ? buildChangesPerfComments() : [] },
+    },
     "GET /api/v1/settings": readSettings,
     // The layout switch saves its choice, and the next read of the settings shows it.
     "PATCH /api/v1/settings": (call) => {

@@ -59,10 +59,11 @@ import { Settings, type SettingError } from "./settings";
  * show the user an artifact in its reply.
  *
  * The unrestricted profile holds every grant the user has except
- * `GRANTS_ONLY_THE_USER_GIVES`: `skill.write`, `skill.apply` and
- * `mcp.manage`. It is the default profile of every Thread, so with them any
- * Thread that read a hostile README could change a skill that then steers
- * every later Thread, or add an MCP Server whose tool descriptions do.
+ * `GRANTS_ONLY_THE_USER_GIVES`: `skill.write`, `skill.apply`, `mcp.manage`
+ * and `entity.link`. It is the default profile of every Thread, so with them
+ * any Thread that read a hostile README could change a skill that then
+ * steers every later Thread, add an MCP Server whose tool descriptions do,
+ * or regroup the user's Inbox.
  */
 export const SHIPPED_PROFILES: ReadonlyArray<{
   readonly name: string;

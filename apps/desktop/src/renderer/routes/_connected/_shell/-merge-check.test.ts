@@ -15,7 +15,7 @@ const buildClient = (answers: readonly (string | undefined)[]) => {
 
 /** Delivers a `task` push to the cache the way the live connection does. */
 const pushTask = (queryClient: QueryClient, derived: true | undefined): void => {
-  invalidateForPush(queryClient, "task", buildQueryKeys("task", ["t1"], undefined, derived), {
+  invalidateForPush(queryClient, "task", buildQueryKeys("task", ["t1"], { derived }), {
     ids: ["t1"],
     kind: "updated",
     derived: derived === true,

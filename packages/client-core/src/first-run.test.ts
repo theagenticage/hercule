@@ -11,8 +11,6 @@ import {
   decideFirstRunStep,
   findDoneSteps,
   findGitHubAccount,
-  TRIAGE_READING_GITHUB,
-  TRIAGE_WITHOUT_CONNECTIONS,
   type FirstRunDoneSteps,
   type FirstRunReads,
 } from "./first-run";
@@ -173,7 +171,7 @@ describe("buildRoomContents", () => {
       wing: null,
       yourDesk: false,
       assistant: null,
-      triage: null,
+      triageDesk: false,
       gitHubAccount: null,
     });
 
@@ -207,12 +205,9 @@ describe("buildRoomContents", () => {
       },
       yourDesk: true,
       assistant: { id: HERCULE.id, name: "Hercule" },
-      triage: { note: TRIAGE_READING_GITHUB },
+      triageDesk: true,
       gitHubAccount: "rogier",
     });
-
-    expect(TRIAGE_READING_GITHUB).not.toMatch(/\d/);
-    expect(TRIAGE_WITHOUT_CONNECTIONS).not.toMatch(/\d/);
   });
 
   it("handles desk caps, singular desk wording, put-off triage, oldest assistant, and oldest project", () => {
@@ -239,7 +234,7 @@ describe("buildRoomContents", () => {
       connections: [],
       putOff: ["github"],
     });
-    expect(noGitHub.triage).toEqual({ note: TRIAGE_WITHOUT_CONNECTIONS });
+    expect(noGitHub.triageDesk).toBe(true);
     expect(noGitHub.gitHubAccount).toBeNull();
 
     expect(

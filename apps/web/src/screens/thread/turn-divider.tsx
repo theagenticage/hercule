@@ -24,6 +24,7 @@ import { cn } from "@hercule/ui";
 import {
   describeThreadItem,
   describeTurnDivider,
+  findParkedSince,
   isReasoningOnly,
   type ThreadItem,
   type ThreadTurn,
@@ -209,11 +210,13 @@ export function TurnDivider({
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  // A turn parked on a Request stands still, so nothing ticks until the Request closes.
+  const counting = live && findParkedSince(turn.waits) === null;
   useEffect(() => {
-    if (!live) return;
+    if (!counting) return;
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [live]);
+  }, [counting]);
 
   const reading = describeTurnDivider(turn, live, now);
   const style = cn(

@@ -56,6 +56,7 @@ import {
   SignInReturn,
 } from "./sign-in-return";
 import { StoredTokenLayer } from "./stored-token";
+import { makeTurnResultNotificationsLayer } from "./turn-result-notifications";
 import { makeUrgentSignalNotificationsLayer } from "./urgent-signal-notifications";
 import { makeWaitingNotificationsLayer } from "./waiting-notifications";
 import { makeMainWindowLayer } from "./window";
@@ -120,6 +121,7 @@ const startApp = (): void => {
     makeMainMenuLayer(Menu, !app.isPackaged, platform),
     waitingNotifications,
     makeUrgentSignalNotificationsLayer({ Notification }),
+    makeTurnResultNotificationsLayer({ Notification }),
   ).pipe(Layer.provideMerge(makeMainWindowLayer(platform)));
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(

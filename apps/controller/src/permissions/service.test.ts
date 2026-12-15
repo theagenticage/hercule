@@ -139,7 +139,7 @@ const expectUserOnlyGrantRefusal = (error: unknown) =>
       code: "forbidden",
       details: { grant: "permission.write" },
       message: expect.stringMatching(
-        /^Only the user gives a profile `skill\.write`, `skill\.apply` or `mcp\.manage`/,
+        /^Only the user gives a profile `skill\.write`, `skill\.apply`, `mcp\.manage` or `entity\.link`/,
       ) as unknown,
     },
   });
@@ -148,7 +148,7 @@ const expectUserOnlyGrantRefusal = (error: unknown) =>
 const asSession = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provideService(CurrentActor, SESSION));
 
-describe("user-only grants (skill.write, skill.apply, mcp.manage)", () => {
+describe("user-only grants (skill.write, skill.apply, mcp.manage, entity.link)", () => {
   it("refuses a session creating or adding user-only grants, allows keeping/removing/non-privileged/user writes, and returns not_found for unknown ids", async () => {
     await run(
       Effect.gen(function* () {
@@ -236,7 +236,7 @@ describe("user-only grants (skill.write, skill.apply, mcp.manage)", () => {
           code: "forbidden",
           details: { grant: "agent.write" },
           message: expect.stringMatching(
-            /^Only the user puts an Agent or an assistant on a profile that holds `skill\.write`, `skill\.apply` or `mcp\.manage`.*ask the user/,
+            /^Only the user puts an Agent or an assistant on a profile that holds `skill\.write`, `skill\.apply`, `mcp\.manage` or `entity\.link`.*ask the user/,
           ) as unknown,
         },
       });
