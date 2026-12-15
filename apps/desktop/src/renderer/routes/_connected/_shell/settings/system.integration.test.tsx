@@ -1,7 +1,8 @@
 /**
  * Tests Settings > System: the controller's record, read each time the
  * section opens, the text generation model and the auto-compaction token cap
- * that save when they are picked, and the access-mode fallback chain.
+ * that save when they are picked, the access-mode fallback chain, and the
+ * switch of this device's turn end notifications, saved in main.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
@@ -9,10 +10,12 @@ import userEvent from "@testing-library/user-event";
 import type { ControllerInfo, SettingsPatch } from "@hercule/contract";
 import { HARNESSES } from "@hercule/client-core/testing";
 import { forgetLastSettingsSection } from "../../../../app/last-settings-section";
+import type { SettingSaveOutcome } from "../../../../../ipc/contract";
 import {
   buildSidebarHandlers,
   CONTROLLER_URL,
   createFakeBridge,
+  type FakeBridge,
   FIXTURE_ACCOUNT,
   FIXTURE_MODEL_PROFILE,
   renderApp,
@@ -410,5 +413,91 @@ describe("Settings > System, the auto-compaction token cap", () => {
     expect(document.querySelector(".set-note")?.textContent).toBe(
       "Codex ignores the cap and compacts at its own threshold.",
     );
+  });
+});
+
+describe("Settings > System, notifications on this device", () => {
+  /** Opens System on `bridge`, with a controller that holds no settings. */
+  const openSystem = async (bridge: FakeBridge): Promise<readonly Call[]> => {
+    const calls = stubApi({
+      ...buildSidebarHandlers(SIDEBAR_FIXTURE),
+      "GET /api/v1/settings": { body: { controller: {}, user: {} } },
+      "GET /api/v1/controller": {
+        body: {
+          id: "01a06d02-7800-7000-8000-000000000001",
+          publicKey: "cHVibGljLWtleQ==",
+          version: "0.4.2",
+          defaultRunnerId: null,
+          localRunnerId: null,
+          textGeneration: NO_TEXT_GENERATION,
+        },
+      },
+    });
+    await renderApp(bridge, { path: "/settings/system" });
+    await screen.findByRole("heading", { level: 1, name: "System" });
+    return calls;
+  };
+
+  const readSwitch = (): HTMLElement =>
+    screen.getByRole("switch", { name: "Notify when a thread finishes or fails" });
+
+  it("shows the switch main holds under its own heading, and saves each press in main, never on the controller", async () => {
+    const bridge = createFakeBridge({
+      controllerUrl: CONTROLLER_URL,
+      token: "bearer",
+      turnResultNotifications: false,
+    });
+    const calls = await openSystem(bridge);
+    expect(readSwitch().closest(".set-sec")?.querySelector("h2")?.textContent).toBe(
+      "Notifications on this device",
+    );
+    // The hint describes the switch.
+    screen.getByRole("switch", {
+      name: "Notify when a thread finishes or fails",
+      description:
+        "Only while Hercule is in the background. Requests waiting on you and urgent signals notify either way.",
+    });
+    expect(readSwitch().getAttribute("aria-checked")).toBe("false");
+
+    await userEvent.click(readSwitch());
+    await waitFor(() => {
+      expect(readSwitch().getAttribute("aria-checked")).toBe("true");
+    });
+    await userEvent.click(readSwitch());
+
+    await waitFor(() => {
+      expect(bridge.turnResultNotificationsWrites).toEqual([true, false]);
+    });
+    expect(readSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(
+      calls.filter((call) => call.path === "/api/v1/settings" && call.method !== "GET"),
+    ).toEqual([]);
+  });
+
+  it("puts the switch back and says why when main cannot save it, and clears the reason at the next save", async () => {
+    let failing = true;
+    const bridge = createFakeBridge({
+      controllerUrl: CONTROLLER_URL,
+      token: "bearer",
+      saveTurnResultNotifications: (): Promise<SettingSaveOutcome> =>
+        Promise.resolve(
+          failing
+            ? { _tag: "NotSaved", reason: "the settings file could not be written" }
+            : { _tag: "Saved" },
+        ),
+    });
+    await openSystem(bridge);
+    expect(readSwitch().getAttribute("aria-checked")).toBe("true");
+
+    await userEvent.click(readSwitch());
+    await screen.findByText("Could not save: the settings file could not be written");
+    expect(readSwitch().getAttribute("aria-checked")).toBe("true");
+
+    failing = false;
+    await userEvent.click(readSwitch());
+    await waitFor(() => {
+      expect(readSwitch().getAttribute("aria-checked")).toBe("false");
+    });
+    expect(screen.queryByText(/Could not save/)).toBeNull();
   });
 });

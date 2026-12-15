@@ -22,8 +22,11 @@ import {
   THREAD_FIXTURES,
 } from "../../../../../app/testing";
 import { forgetSidePaneLayouts } from "../../../../../screens/side-pane/use-side-pane";
+import type { ComponentProps } from "react";
 
 vi.mock("../../../../../screens/changes/diff-view", () => ({
+  DiffList: (props: ComponentProps<"div">) => <div {...props} />,
+  revealNote: () => false,
   DiffView: () => null,
   preloadDiffHighlighter: () => Promise.resolve(),
 }));

@@ -5,6 +5,7 @@
  */
 import type { WorkBlock, WorkItem } from "./blocks";
 import { formatDuration } from "./duration";
+import { measureWorkTime } from "./waits";
 
 type ItemKind = WorkItem["kind"];
 
@@ -102,13 +103,14 @@ export const summarizeWork = (items: readonly WorkItem[]): readonly string[] => 
  * - "Worked for 2m 14s" once any other stretch has ended.
  *
  * A stretch that waits on an open Request has stopped at the Request's
- * opening, so it reads as ended.
+ * opening, so it reads as ended. Every count leaves out the time the turn sat
+ * parked on a Request (`WorkBlock.waits`).
  */
 export const describeWorkStretch = (block: WorkBlock, now: number): string => {
-  const startedAt = Date.parse(block.startedAt);
-  if (block.endedAt === null) return `Working for ${formatDuration(now - startedAt)}`;
-  const verb = block.reasoningOnly ? "Thought" : "Worked";
-  return `${verb} for ${formatDuration(Date.parse(block.endedAt) - startedAt)}`;
+  const end = block.endedAt === null ? now : Date.parse(block.endedAt);
+  const time = formatDuration(measureWorkTime(block.startedAt, end, block.waits));
+  if (block.endedAt === null) return `Working for ${time}`;
+  return `${block.reasoningOnly ? "Thought" : "Worked"} for ${time}`;
 };
 
 /**
