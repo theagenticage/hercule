@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Session, TaskLinkedEntity } from "@hercule/contract";
-import { buildSubagent } from "../subagents/subagents.testing";
+import { buildRequest, buildSubagent } from "../subagents/subagents.testing";
+import { buildQuestion, buildQuestionRequest } from "../work/task-detail.testing";
 import {
   DEFAULT_THREAD_CARD_SETTINGS,
   buildThreadCard,
@@ -9,12 +10,14 @@ import {
   decideThreadCardPlacement,
   buildSiblingLine,
   buildSubagentLine,
+  describeAgentCardState,
   describeAgentLine,
   describeCardRow,
   describeSiblingRow,
   findCheckoutChangeReviews,
   hasThreadCardRoom,
   isWebUrl,
+  listSiblingFacts,
   listSiblingSubagents,
   nestSubagents,
   pickCardSession,
@@ -316,7 +319,7 @@ describe("buildThreadCard", () => {
     );
     many[22] = {
       ...many[22]!,
-      openRequests: [{ requestId: "q", itemId: "i", kind: "question", questions: [] } as never],
+      openRequests: [buildQuestionRequest("q", [buildQuestion("Cards")])],
     };
     many[23] = { ...many[23]!, openPermissionRequests: [{} as never] };
     const card = build(
@@ -414,7 +417,7 @@ describe("buildThreadCard", () => {
     // Recency ordering & delegating idle threads
     const rested = (id: string, lastActivityAt: string) =>
       buildSession({ id, taskId: "t-1", title: id, lastActivityAt });
-    const ask = { requestId: "q", itemId: "i", kind: "question", questions: [] } as never;
+    const ask = buildQuestionRequest("q", [buildQuestion("Cards")]);
     const recencyCard = build(
       buildInputs({
         sessions: [
@@ -523,14 +526,13 @@ describe("buildThreadCard", () => {
     };
     expect(pickCardSession(later)).toEqual(pickCardSession(working));
 
-    const request = (subagentId: string | undefined, kind: "question" | "approval") =>
-      ({
-        requestId: `r-${String(subagentId)}-${kind}`,
-        itemId: "i",
-        kind,
-        questions: [],
-        ...(subagentId === undefined ? {} : { subagentId }),
-      }) as never;
+    const request = (subagentId: string | undefined, kind: "question" | "approval") => {
+      const requestId = `r-${String(subagentId)}-${kind}`;
+      const sub = subagentId === undefined ? {} : { subagentId };
+      return kind === "question"
+        ? buildQuestionRequest(requestId, [buildQuestion("Cards")], sub)
+        : { ...buildRequest(requestId), ...sub };
+    };
     const asking = {
       ...THREAD,
       status: "busy",
@@ -688,6 +690,67 @@ describe("buildThreadCard", () => {
     expect(buildSubagentLine(buildSubagent({ id: "c", status: "stopped" }), parent).signal).toEqual(
       { text: "stopped", tone: "quiet" },
     );
+  });
+
+  it("says what a waiting thread asks, and what an agent's hover card says of its state", () => {
+    const [asking] = build(
+      buildInputs({
+        sessions: [
+          pickCardSession(
+            buildSession({
+              id: "s-2",
+              taskId: "t-1",
+              title: "Review the refund flow",
+              subagentCounts: { total: 2, running: 1 },
+              openRequests: [
+                buildQuestionRequest("q", [
+                  buildQuestion("Cards", { question: "Check the UK cards too?" }),
+                ]),
+              ],
+            }),
+          ),
+        ],
+      }),
+    ).agents!.siblings;
+    const line = buildSiblingLine(asking!);
+    expect(line.summary).toBe("Check the UK cards too?");
+    expect(describeAgentLine(line, "Sonnet 5")).toBe(
+      "Review the refund flow waits on you (question): Check the UK cards too? Runs Sonnet 5.",
+    );
+    expect(describeAgentCardState(line)).toEqual({
+      words: "Asks a question",
+      tone: "need",
+      summaryLabel: undefined,
+    });
+    expect(listSiblingFacts({ ...asking!, findings: 1 })).toEqual([
+      "2 subagents, 1 working",
+      "1 review comment waits on you",
+    ]);
+    expect(listSiblingFacts({ ...asking!, subagentCounts: { total: 0, running: 0 } })).toEqual([]);
+
+    const parent = {
+      providerAccountId: "a-anthropic",
+      harnessId: "claude-code/claude-code",
+      model: "claude-sonnet-5",
+      subagentAsks: [],
+    };
+    const state = (over: Parameters<typeof buildSubagent>[0]) =>
+      describeAgentCardState(buildSubagentLine(buildSubagent(over), parent));
+    expect(state({ id: "a", activity: "Reading auth.ts" })).toEqual({
+      words: "Working",
+      tone: "live",
+      summaryLabel: "Now",
+    });
+    expect(state({ id: "a", status: "completed", result: "Found 3 call sites" })).toEqual({
+      words: "Finished",
+      tone: "rest",
+      summaryLabel: "Result",
+    });
+    expect(state({ id: "a", status: "failed" })).toEqual({
+      words: "Failed",
+      tone: "fail",
+      summaryLabel: undefined,
+    });
   });
 
   it("holds sibling and subagent list order stable across live updates and nests subagents by parent", () => {

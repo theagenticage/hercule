@@ -383,8 +383,8 @@ describe("the thread view", () => {
 
     const output = page.locator(".work-output");
     expect(await output.locator(".work-output-text").textContent()).toBe("Took 3 screenshots.");
-    expect(await output.locator(".tool-result-image-unavailable").allTextContents()).toEqual([
-      tooLarge,
+    expect(await output.locator(".image-placeholder").allTextContents()).toEqual([
+      `Image not kept${tooLarge}`,
     ]);
     const tiles = output.locator(".image-tile img");
     await expect.poll(() => tiles.count()).toBe(2);

@@ -299,6 +299,7 @@ export function Transcript({
             today={today}
             steered={block.steered}
             sending={block.sending === true}
+            unsent={block.unsent === true}
             skills={block.skills}
             sessionId={sessionId}
           />
@@ -314,6 +315,7 @@ export function Transcript({
             today={today}
             steered={block.steered}
             sending={block.sending === true}
+            unsent={block.unsent === true}
             skills={block.skills}
             sessionId={sessionId}
           />

@@ -152,6 +152,11 @@ export function ConnectionRow({
         <p className="text-fine text-attn">{connection.warning}</p>
       )}
 
+      {/* The event source may have missed something the user should check by hand. */}
+      {connection.sourceWarning === undefined ? null : (
+        <p className="text-fine text-attn">{connection.sourceWarning}</p>
+      )}
+
       {panel === "reconnect" && type !== undefined ? (
         <ConnectionSetup client={client} type={type} connection={connection} onDone={close} />
       ) : null}

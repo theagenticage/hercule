@@ -595,7 +595,9 @@ export const useInboxMoves = ({
           if (!(await wasLinked)) throw new Error(NOT_SAVED);
           const { created } = await request;
           requireSignedIn(scope);
-          await client.externalEntity.unlink({ payload: { fromRef, toRefs: created } });
+          await client.externalEntity.unlink({
+            payload: { fromRef, toRefs: created, undoesLink: true },
+          });
           visit.pushArrived();
           return { text: LINK_UNDONE };
         }),

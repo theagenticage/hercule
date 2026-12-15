@@ -10,7 +10,7 @@
  * tested here is which reads the surface makes and what it shows of them,
  * and the library's own drawing is checked by the goldens.
  */
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,6 +40,8 @@ import { forgetSidePaneLayouts } from "../../../../../screens/side-pane/use-side
 import { forgetViewedFiles } from "../../../../../screens/changes/use-viewed-files";
 
 vi.mock("../../../../../screens/changes/diff-view", () => ({
+  DiffList: (props: ComponentProps<"div">) => <div {...props} />,
+  revealNote: () => false,
   DiffView: ({ patch }: { readonly patch: string; readonly emptyNotice: ReactNode }) => (
     <pre data-testid="patch">{patch}</pre>
   ),
@@ -375,7 +377,7 @@ describe("the Changes surface", () => {
     expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
   });
 
-  it("reads the list again once per observation that saw other changes than the list holds", async () => {
+  it("reads the list again once per observation that saw other changes than the list holds, reading only the observed workspace", async () => {
     let diffs = [RETRY];
     let workspace = WORKSPACE;
     const { calls, live } = await openChanges(
@@ -390,9 +392,13 @@ describe("the Changes surface", () => {
             ),
           },
         }),
+        [`GET /api/v1/workspaces/${WORKSPACE.id}`]: () => ({ body: workspace }),
       },
     );
     await screen.findByTestId("patch");
+    const countWorkspaceListReads = () =>
+      calls.filter((call) => call.path === "/api/v1/workspaces").length;
+    const workspaceListReads = countWorkspaceListReads();
 
     // A formatter rewrote a file at the turn's end: the runner's totals differ from the list.
     diffs = [buildDiff("src/retry.ts", "retry-2")];
@@ -419,6 +425,8 @@ describe("the Changes surface", () => {
     observe(workspace.observedAt!, 1);
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
+    // Each observation read its workspace, never every workspace again.
+    expect(countWorkspaceListReads()).toBe(workspaceListReads);
   });
 });
 

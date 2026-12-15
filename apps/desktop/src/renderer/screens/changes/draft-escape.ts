@@ -10,15 +10,22 @@
  * takes Esc before anything else sees it. A menu or a dialog that is open
  * keeps its own Esc: the browser closes those first, as it does for the
  * maximized pane (`leavesMaximize`). The floating Thread Card is a popover
- * too, but a form comes before it, so it does not count.
+ * too, but a form comes before it, so it does not count. An agent's hover
+ * card in the Thread Card takes Esc first the same way while it shows.
  */
 
 /** How each thing that takes Esc first cancels, the latest registered last. */
 const openForms: (() => void)[] = [];
 
-/** Checks whether a menu or a dialog other than the floating Thread Card is open, which Esc closes first. */
+/**
+ * Checks whether a menu or a dialog other than the floating Thread Card is
+ * open, which Esc closes first. An agent's hover card is a popover that takes
+ * Esc through here, so it does not count either.
+ */
 const hasOtherLayerOpen = (): boolean =>
-  document.querySelector(":popover-open:not(.thread-card--floating), dialog[open]") !== null;
+  document.querySelector(
+    ":popover-open:not(.thread-card--floating):not(.agent-card), dialog[open]",
+  ) !== null;
 
 const takeEscape = (event: KeyboardEvent): void => {
   if (event.key !== "Escape" || event.defaultPrevented || hasOtherLayerOpen()) return;

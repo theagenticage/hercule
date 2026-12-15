@@ -11,7 +11,7 @@
  * jsdom draws no shadow root the diff library could fill, so the adapter
  * (`DiffView`) is replaced by a stand-in that draws the notes it is given.
  */
-import { Suspense, useState } from "react";
+import { Suspense, useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -51,6 +51,8 @@ import { renderThreadPart } from "../thread/testing";
 import { EntitySurface } from "./entity-surface";
 
 vi.mock("../changes/diff-view", () => ({
+  DiffList: (props: ComponentProps<"div">) => <div {...props} />,
+  revealNote: () => false,
   preloadDiffHighlighter: () => Promise.resolve(),
   DiffView: ({
     notes,
@@ -230,6 +232,7 @@ const renderEntity = (
           entityId={entity.id}
           linked={{ kind: "linked", entity }}
           sessionId={sessionId}
+          onClose={() => undefined}
         />
       </Suspense>
     ),
@@ -1070,6 +1073,7 @@ describe("Review mode's Add all to message", () => {
                 entityId={PULL_REQUEST.id}
                 linked={{ kind: "linked", entity: PULL_REQUEST }}
                 sessionId={shown}
+                onClose={() => undefined}
               />
             </Suspense>
           </>
