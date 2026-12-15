@@ -1,9 +1,11 @@
 /**
  * Tests `splitStreamingText`, which splits the text of an open message into
- * its finished paragraphs and the paragraph being written.
+ * its finished paragraphs and the paragraph being written, and
+ * `splitTurnProse`, which does the same for a running turn's stored text and
+ * the tail streamed after it.
  */
 import { describe, expect, it } from "vitest";
-import { splitStreamingText } from "./streaming-text";
+import { splitStreamingText, splitTurnProse } from "./streaming-text";
 
 describe("splitStreamingText", () => {
   it("splits paragraphs on blank lines and supports incremental scanning from prior settled text", () => {
@@ -52,5 +54,36 @@ describe("splitStreamingText", () => {
       open: "Done",
     });
     expect(splitStreamingText("```\ncode\n\n``")).toEqual({ settled: "", open: "```\ncode\n\n``" });
+  });
+});
+
+describe("splitTurnProse", () => {
+  it("joins a word the 4 KB cut split between the stored text and the tail", () => {
+    expect(splitTurnProse("Intro.\n\nHel", true, "lo world")).toEqual({
+      settled: "Intro.\n\n",
+      open: "Hello world",
+    });
+  });
+
+  it("starts a message the rows hold nothing of yet on a paragraph of its own", () => {
+    expect(splitTurnProse("First message.", false, "Second")).toEqual({
+      settled: "First message.\n\n",
+      open: "Second",
+    });
+    expect(splitTurnProse("", false, "First")).toEqual({ settled: "", open: "First" });
+  });
+
+  it("settles the whole text when no message is being written", () => {
+    expect(splitTurnProse("One.\n\nTwo, finished", false, "")).toEqual({
+      settled: "One.\n\nTwo, finished",
+      open: "",
+    });
+  });
+
+  it("keeps the last paragraph of a message still open open, even when its tail was dropped", () => {
+    expect(splitTurnProse("One.\n\nTwo, still go", true, "")).toEqual({
+      settled: "One.\n\n",
+      open: "Two, still go",
+    });
   });
 });

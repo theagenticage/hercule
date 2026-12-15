@@ -2,7 +2,8 @@
  * The app's settings file: the one small file main keeps in the app's user
  * data folder, `settings.json`. It holds the saved controller URL, the login
  * token as the system key store encrypted it, the window's state, the steps of the
- * first run the user put off, and the Appearance. The token sits beside the URL of the
+ * first run the user put off, the Appearance, and whether a Thread's turn end
+ * notifies. The token sits beside the URL of the
  * controller it belongs to, so that one write changes both.
  *
  * The file is read once, when main starts, and kept in memory; reads never
@@ -181,6 +182,8 @@ const make = (file: string) =>
     let appearance =
       (yield* decodeSettingsKey(StoredAppearance, settings, "appearance", file)) ??
       DEFAULT_APPEARANCE;
+    let notifyTurnResults =
+      (yield* decodeSettingsKey(Schema.Boolean, settings, "notifyTurnResults", file)) ?? true;
     const fileWriteLock = yield* Semaphore.make(1);
 
     /**
@@ -323,6 +326,25 @@ const make = (file: string) =>
             const encoded = yield* Effect.orDie(Schema.encodeEffect(StoredAppearance)(next));
             yield* writeSettings({ ...settings, appearance: encoded });
             appearance = next;
+          }),
+        ),
+
+      /**
+       * Returns whether a Thread's turn that finishes or fails while the
+       * window is not focused shows a notification: true unless the user
+       * turned it off.
+       */
+      readTurnResultNotifications: Effect.sync(() => notifyTurnResults),
+
+      /**
+       * Saves whether a Thread's turn end shows a notification. Fails when
+       * the file cannot be written, and then keeps the choice saved before.
+       */
+      saveTurnResultNotifications: (on: boolean) =>
+        runSave(
+          Effect.gen(function* () {
+            yield* writeSettings({ ...settings, notifyTurnResults: on });
+            notifyTurnResults = on;
           }),
         ),
     };
