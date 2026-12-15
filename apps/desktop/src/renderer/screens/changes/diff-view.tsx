@@ -13,10 +13,24 @@
  * transcript's code blocks use, and never starts a worker: tokenizing a
  * 4,600-line file takes about 4 ms (ADR 0060).
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { parsePatchFiles, preloadHighlighter, registerCustomCSSVariableTheme } from "@pierre/diffs";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import {
+  parsePatchFiles,
+  preloadHighlighter,
+  registerCustomCSSVariableTheme,
+  VirtualizedFileDiff,
+  Virtualizer,
+} from "@pierre/diffs";
 import {
   FileDiff,
+  VirtualizerContext,
   type DiffLineAnnotation,
   type FileDiffOptions,
   type SelectedLineRange,
@@ -260,13 +274,35 @@ const labelUtilityButton = (host: HTMLElement, _instance: unknown, phase: string
   }
 };
 
-const labelAndMarkIndents = (host: HTMLElement, instance: unknown, phase: string): void => {
+/**
+ * The library's instance of each diff that draws only its visible lines, by
+ * the element it draws in, so `revealNote` can reach a line not drawn.
+ */
+const lineWindows = new WeakMap<HTMLElement, VirtualizedFileDiff<unknown, unknown>>();
+
+/** Keeps `instance` in `lineWindows` while it draws in `host`, when it draws only its visible lines. */
+const recordLineWindow = (host: HTMLElement, instance: unknown, phase: string): void => {
+  if (phase === "unmount") lineWindows.delete(host);
+  else if (instance instanceof VirtualizedFileDiff) lineWindows.set(host, instance);
+};
+
+const labelAndRecord = (host: HTMLElement, instance: unknown, phase: string): void => {
+  recordLineWindow(host, instance, phase);
   labelUtilityButton(host, instance, phase);
+};
+
+const unlabelAndRecord = (host: HTMLElement, instance: unknown, phase: string): void => {
+  recordLineWindow(host, instance, phase);
+  stopLabelling(host);
+};
+
+const labelAndMarkIndents = (host: HTMLElement, instance: unknown, phase: string): void => {
+  labelAndRecord(host, instance, phase);
   markLineIndents(host);
 };
 
-const unlabelAndMarkIndents = (host: HTMLElement): void => {
-  stopLabelling(host);
+const unlabelAndMarkIndents = (host: HTMLElement, instance: unknown, phase: string): void => {
+  unlabelAndRecord(host, instance, phase);
   markLineIndents(host);
 };
 
@@ -280,8 +316,8 @@ const postRender = (
   wrap: boolean,
   commenting: boolean,
 ): { onPostRender: (host: HTMLElement, instance: unknown, phase: string) => void } => {
-  if (commenting) return { onPostRender: wrap ? labelAndMarkIndents : labelUtilityButton };
-  return { onPostRender: wrap ? unlabelAndMarkIndents : stopLabelling };
+  if (commenting) return { onPostRender: wrap ? labelAndMarkIndents : labelAndRecord };
+  return { onPostRender: wrap ? unlabelAndMarkIndents : unlabelAndRecord };
 };
 
 /** How a diff is drawn: its layout, and whether long lines wrap. */
@@ -361,6 +397,87 @@ export const preloadDiffHighlighter = (): Promise<void> =>
     langs: [],
     preferredHighlighter: "highlights",
   }).catch(() => undefined);
+
+/** The `Virtualizer` of each `DiffList`, by its element. */
+const listVirtualizers = new WeakMap<Element, Virtualizer>();
+
+/**
+ * Brings the line that `note`, an element inside a `DiffNote`'s content, is
+ * drawn under into the view and calls `onDrawn` once the note is drawn,
+ * when the diff it is in has not drawn that line (`DiffList`). Returns false,
+ * and does nothing, when the note is drawn already or its diff draws every
+ * line. The scroll stops when the user scrolls, and `onDrawn` is then not
+ * called.
+ */
+export const revealNote = (note: Element, onDrawn: () => void): boolean => {
+  if (note.getClientRects().length > 0) return false;
+  const slot = note.closest("[slot]");
+  const host = slot?.parentElement;
+  const instance = host === null || host === undefined ? undefined : lineWindows.get(host);
+  const place = /^annotation-(additions|deletions)-(\d+)$/.exec(slot?.getAttribute("slot") ?? "");
+  let virtualizer: Virtualizer | undefined;
+  for (let node = host?.parentElement; node && !virtualizer; node = node.parentElement) {
+    virtualizer = listVirtualizers.get(node);
+  }
+  if (instance === undefined || place === null || virtualizer === undefined) return false;
+  const side = place[1] as "additions" | "deletions";
+  const line = Number(place[2]);
+  const list = virtualizer;
+  list.scrollSpanIntoView({
+    align: "center",
+    resolveSpan: () => {
+      const position = instance.getLinePosition(line, side);
+      return position === undefined
+        ? undefined
+        : { top: list.getOffsetInScrollContainer(host!) + position.top, height: position.height };
+    },
+    onDone: (result) => {
+      if (result === "settled") onDrawn();
+    },
+  });
+  return true;
+};
+
+/**
+ * Renders `children`, a list of diffs, as a `div` with `className` and
+ * `style` whose parent is the element they scroll in, where every `DiffView`
+ * draws only its lines in and near the view, with the library's own
+ * `Virtualizer`. A diff keeps its whole height, from the rows it has
+ * measured and an estimate of the rest, so a file of 3,000 changed lines
+ * costs about what a screen of them does, to draw and to switch layout.
+ * The `div` is what the library watches for the list's height.
+ */
+export function DiffList({
+  className,
+  style,
+  children,
+}: {
+  readonly className: string;
+  readonly style: CSSProperties;
+  readonly children: ReactNode;
+}): ReactNode {
+  const [virtualizer] = useState(() => new Virtualizer());
+  const listRef = useRef<HTMLDivElement>(null);
+  // A diff that mounts before the list is set up waits in the library's queue until it is. The
+  // parent is read from the list, not from a ref of its own: a parent mounted in the same commit
+  // has its ref set only after this effect runs.
+  useLayoutEffect(() => {
+    const list = listRef.current!;
+    virtualizer.setup(list.parentElement!, list);
+    listVirtualizers.set(list, virtualizer);
+    return () => {
+      listVirtualizers.delete(list);
+      virtualizer.cleanUp();
+    };
+  }, [virtualizer]);
+  return (
+    <VirtualizerContext.Provider value={virtualizer}>
+      <div ref={listRef} className={className} style={style}>
+        {children}
+      </div>
+    </VirtualizerContext.Provider>
+  );
+}
 
 /** What a diff draws under one of its lines, such as a Review Comment's card. */
 export interface DiffNote {
