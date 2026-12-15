@@ -8,18 +8,27 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import type { Attachment } from "@hercule/contract";
 import { attachmentContentQuery, attachmentThumbnailQuery } from "../../app/queries";
-import { toDevicePixels } from "../../app/thumbnails";
+import { toDevicePixels, type ThumbnailFit } from "../../app/thumbnails";
 
 /**
- * Returns a thumbnail of each of `attachments`, in order, drawn `width` ×
- * `height` CSS pixels: a small WebP blob, or `undefined` while it is being
- * built and when the image cannot be read or decoded.
+ * A stored image as a read leaves it: its bytes, `undefined` while they
+ * load, or `failed` when the read or the decode failed.
+ */
+export type ImageRead = Blob | "failed" | undefined;
+
+/**
+ * Returns a thumbnail of each of `attachments`, in order, at most `width` ×
+ * `height` CSS pixels and fitted to that box as `fit` says: a small WebP
+ * blob, `undefined` while it is being built, or `failed` when the image
+ * cannot be read or decoded. A failed read is tried again when a component
+ * that reads it mounts again.
  */
 export function useAttachmentThumbnails(
   attachments: readonly Pick<Attachment, "id">[],
   width: number,
   height: number,
-): readonly (Blob | undefined)[] {
+  fit: ThumbnailFit,
+): readonly ImageRead[] {
   const { controller } = useRouteContext({ from: "/_connected" });
   const queryClient = useQueryClient();
   return useQueries({
@@ -30,22 +39,30 @@ export function useAttachmentThumbnails(
         attachment.id,
         toDevicePixels(width),
         toDevicePixels(height),
+        fit,
       ),
     ),
-  }).map((query) => query.data);
+  }).map((query) => (query.isError ? "failed" : query.data));
 }
 
 /**
- * Returns the full bytes of `attachment`, for the lightbox, or `undefined`
- * while they load, when the read fails, and while `attachment` is
- * `undefined`, when nothing is read.
+ * Returns the full bytes of `attachment`, for the lightbox: `undefined`
+ * while they load and while `attachment` is `undefined`, when nothing is
+ * read, or `failed` when the read failed. `thumbnail` is the image's
+ * thumbnail as `useAttachmentThumbnails` returned it: when that failed, the
+ * image is `failed` here too, without reading it, so the lightbox never
+ * draws what its tile said did not load. A browser draws a truncated file
+ * as far as it goes, so the lightbox could not tell by itself.
  */
 export function useAttachmentContent(
   attachment: Pick<Attachment, "id"> | undefined,
-): Blob | undefined {
+  thumbnail: ImageRead,
+): ImageRead {
   const { controller } = useRouteContext({ from: "/_connected" });
-  return useQuery({
+  const thumbnailFailed = thumbnail === "failed";
+  const query = useQuery({
     ...attachmentContentQuery(controller.client, attachment?.id ?? ""),
-    enabled: attachment !== undefined,
-  }).data;
+    enabled: attachment !== undefined && !thumbnailFailed,
+  });
+  return thumbnailFailed || query.isError ? "failed" : query.data;
 }

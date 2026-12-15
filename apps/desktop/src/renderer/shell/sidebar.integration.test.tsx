@@ -914,7 +914,15 @@ describe("the sidebar's faces", () => {
       within(work)
         .getAllByRole("link")
         .map((row) => row.textContent),
-    ).toEqual(["Overview", "The office", "Inbox", "Workflows", "Discussions", "Wiki"]);
+    ).toEqual([
+      "Overview",
+      "The office",
+      "Inbox",
+      "Notifications",
+      "Workflows",
+      "Discussions",
+      "Wiki",
+    ]);
 
     for (const [name, list, item] of [
       ["Workflows", "/workflows", "/workflows"],
