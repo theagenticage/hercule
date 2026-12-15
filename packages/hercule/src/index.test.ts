@@ -5,12 +5,14 @@ const run = vi.hoisted(() => ({
   controller: vi.fn(),
   promote: vi.fn(),
   runner: vi.fn(),
+  gitCredential: vi.fn(),
   service: vi.fn(),
   cli: vi.fn(),
 }));
 vi.mock("@hercule/controller", () => ({ run: run.controller }));
 vi.mock("@hercule/controller/promote", () => ({ run: run.promote }));
 vi.mock("@hercule/runner", () => ({ run: run.runner }));
+vi.mock("@hercule/runner/git-credential", () => ({ runCredentialAction: run.gitCredential }));
 vi.mock("@hercule/service", () => ({ run: run.service }));
 vi.mock("@hercule/cli", () => ({ run: run.cli }));
 
@@ -119,28 +121,54 @@ describe("dispatch", () => {
     expect(run.cli).not.toHaveBeenCalled();
   });
 
-  // The git credential helper is a runner-side subcommand: it talks to the
-  // daemon's socket, not to the public API, and git invokes it per request.
-  it("sends git-credential to the runner, verb included", async () => {
+  // The git credential helper talks to the runner daemon's socket, not to the
+  // public API, and git runs it for each request, so the dispatcher loads the
+  // helper alone and never the runner daemon.
+  it("sends the words after git-credential to the credential helper alone", async () => {
     await dispatch(["git-credential", "get"]);
-    expect(run.runner).toHaveBeenCalledWith(["git-credential", "get"]);
-    expect(run.cli).not.toHaveBeenCalled();
-
-    await dispatch(["--home=/tmp/h", "git-credential", "store"]);
-    expect(run.runner).toHaveBeenCalledWith(["--home=/tmp/h", "git-credential", "store"]);
+    expect(run.gitCredential).toHaveBeenCalledWith(["get"]);
+    expect(run.runner).not.toHaveBeenCalled();
     expect(run.cli).not.toHaveBeenCalled();
   });
 
+  // The helper reads no Home, so global options are removed wherever they
+  // stand, in each of their spellings, as the runner role removed them before.
+  it.each([
+    [["--home=/tmp/h", "git-credential", "store"], ["store"]],
+    [["--home", "/tmp/h", "git-credential", "get"], ["get"]],
+    [["git-credential", "--home", "/tmp/h", "get"], ["get"]],
+    [
+      ["-c", "log.level=debug", "git-credential", "get", "--help"],
+      ["get", "--help"],
+    ],
+  ])("removes the global options from %j before the helper reads it", async (argv, words) => {
+    await dispatch(argv);
+    expect(run.gitCredential).toHaveBeenCalledWith(words);
+    expect(run.runner).not.toHaveBeenCalled();
+  });
+
   // A flag after `git-credential` must not read as `hercule runner <flag>`, and
-  // neither must nothing at all: either would start a daemon. The verb stays in
-  // the line so the runner role knows whose arguments these are.
-  it("keeps git-credential in the line when a flag or nothing follows it", async () => {
+  // neither must nothing at all: either would start a daemon. The helper
+  // refuses both itself.
+  it("sends git-credential to the helper, never the runner, when a flag or nothing follows it", async () => {
     for (const rest of [[], ["--local"]]) {
-      run.runner.mockClear();
+      run.gitCredential.mockClear();
       await dispatch(["git-credential", ...rest]);
-      expect(run.runner).toHaveBeenCalledWith(["git-credential", ...rest]);
+      expect(run.gitCredential).toHaveBeenCalledWith(rest);
+      expect(run.runner).not.toHaveBeenCalled();
       expect(run.cli).not.toHaveBeenCalled();
     }
+  });
+
+  it("loads no helper when a global option after git-credential is malformed", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await dispatch(["git-credential", "get", "--home"]);
+    expect(String(error.mock.calls[0]?.[0])).toContain("directory");
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    error.mockRestore();
+    expect(run.gitCredential).not.toHaveBeenCalled();
+    expect(run.runner).not.toHaveBeenCalled();
   });
 
   it("sends everything else to the CLI", async () => {

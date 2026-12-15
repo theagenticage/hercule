@@ -1941,6 +1941,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
               skillReferences: found.map(({ reference }) => reference),
               skippedSkills: { harnessName: CODEX_NAME, names: skipped },
               senderSessionId: input.senderSessionId,
+              inputId: input.inputId,
               steered: sent.delivery === "steered",
               harnessRefs: { threadId: held.binding.nativeSessionId },
             })) {

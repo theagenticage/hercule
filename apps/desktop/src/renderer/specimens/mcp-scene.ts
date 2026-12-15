@@ -12,7 +12,7 @@
 import { buildErrorBody, type Handler } from "@hercule/client-core/testing";
 import type { Bridge } from "../../ipc/bridge";
 import type { EventCountsByConnection, McpServer } from "@hercule/contract";
-import { BOOT_HANDLERS, buildSidebarHandlers } from "../app/fake-controller";
+import { BOOT_HANDLERS, buildSidebarHandlers, pageTranscriptRows } from "../app/fake-controller";
 import type { SidebarRecords as ControllerRecords } from "../app/fake-controller";
 import { buildDraftKey } from "../app/pending-submissions";
 import { rememberRecentModel } from "../app/recent-models";
@@ -189,7 +189,9 @@ export function buildMcpSceneHandlers(scene: McpScene): Record<string, Handler> 
     const path = `/api/v1/sessions/${thread.session.id}`;
     handlers[`GET ${path}`] = { body: thread.session };
     handlers[`GET ${path}/subagents`] = { body: { items: [] } };
-    handlers[`GET ${path}/transcript`] = { body: { items: thread.transcript } };
+    handlers[`GET ${path}/transcript`] = (call) => ({
+      body: pageTranscriptRows(thread.transcript, call.search),
+    });
     handlers[`GET ${path}/inputs`] = { body: { items: thread.queuedInputs } };
     handlers[`GET ${path}/skills`] = { body: { items: [], skipped: [] } };
     handlers[`GET ${path}/review-comments`] = { body: { items: [] } };

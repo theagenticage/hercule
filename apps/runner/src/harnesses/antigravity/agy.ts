@@ -240,6 +240,9 @@ const readLogMessage = (line: string): string | undefined => {
  */
 const HELD_BY_GOOGLE_PHRASE = /"reason":\s*"VALIDATION_REQUIRED"/;
 
+/** The start of the text of every error of agy's executor that a notice was seen to carry. */
+const EXECUTOR_ERROR_PREFIX = "agent executor error: ";
+
 /**
  * Returns the text of an error that `agy` wrote into the chat itself, or
  * `undefined` when `text` is not such a notice. Takes the text of one
@@ -257,11 +260,20 @@ const HELD_BY_GOOGLE_PHRASE = /"reason":\s*"VALIDATION_REQUIRED"/;
  * break in the text: a text that merely starts with or contains `⚠` is the
  * model's own text. A later `agy` that words its errors differently gives an
  * ordinary message and a turn that ends `completed`.
+ *
+ * The one exception is an error of agy's executor, whose text starts with
+ * `agent executor error: `: it may span several lines. agy 1.5.25 writes the
+ * whole report of its schema validator into the notice when an MCP tool's
+ * schema fails it ("building toolbox: tool ... advertises an invalid parameter
+ * schema", then one line per failed keyword). Without the exception that
+ * report would show as the model's answer, and a turn that could not start
+ * would end `completed`.
  */
 export const parseAgyErrorNotice = (text: string): string | undefined => {
   if (!text.startsWith("\n⚠ ") || !text.endsWith("\n")) return undefined;
   const notice = text.slice("\n⚠ ".length, -1);
-  return notice === "" || notice.includes("\n") ? undefined : notice;
+  if (notice === "") return undefined;
+  return !notice.includes("\n") || notice.startsWith(EXECUTOR_ERROR_PREFIX) ? notice : undefined;
 };
 
 /**
