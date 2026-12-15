@@ -106,8 +106,13 @@
 .run-facts .fact-action:hover {
   text-decoration-color: currentColor;
 }
+/* A runner's state and when it was last seen are metadata, in faint ink. What
+   a workspace's note says, such as why it is kept, is read, in muted ink. */
 .run-facts .is-faint {
   color: var(--faint);
+}
+.run-facts .is-muted {
+  color: var(--muted);
 }
 /* The earlier-version note, ruled in the hairline's colour because nothing
    waits on the user. */
