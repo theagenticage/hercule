@@ -2,7 +2,7 @@
  * Tests the tally pill: what it counts, and that a click shows the
  * subagents in the thread's side pane and a second click hides the pane.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { resolveWorkKey } from "@hercule/client-core";
@@ -24,6 +24,7 @@ beforeEach(() => {
 
 afterEach(() => {
   forgetSidePaneLayouts();
+  vi.unstubAllGlobals();
 });
 
 const THREAD = THREAD_FIXTURES.delegating;

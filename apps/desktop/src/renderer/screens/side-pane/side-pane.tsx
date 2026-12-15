@@ -47,6 +47,7 @@ import { SubagentsSurface } from "../subagents/subagents-surface";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { renderTabIcon } from "./surface-icons";
 import { createSurfaceLoader } from "./surface-loader";
+import { SurfaceLoadFailure } from "./surface-load-failure";
 import {
   showPaneArtifact,
   usePaneArtifact,
@@ -336,6 +337,9 @@ export function SidePane({
               workspaceId={shown.workspaceId}
               checkoutId={shown.checkoutId}
               sessionId={sessionId}
+              onClose={() => {
+                closeTab(shown);
+              }}
             />
           ) : shown.kind === "entity" ? (
             <EntityPane
@@ -343,9 +347,18 @@ export function SidePane({
               entityId={shown.entityId}
               linked={readLinkedEntity(shown.entityId)}
               sessionId={sessionId}
+              onClose={() => {
+                closeTab(shown);
+              }}
             />
           ) : (
-            <ArtifactsPane workKey={workKey} sessionId={sessionId} />
+            <ArtifactsPane
+              workKey={workKey}
+              sessionId={sessionId}
+              onClose={() => {
+                closeTab(shown);
+              }}
+            />
           )}
         </div>
       )}
@@ -356,54 +369,78 @@ export function SidePane({
 /**
  * Renders the Changes surface of one checkout once its code has loaded, and
  * nothing before. The Suspense boundary is for the surface's own reads, never
- * for its code (see surface-loader.ts).
+ * for its code (see surface-loader.ts). When the code failed to load, it says
+ * so, with a button that closes the tab with `onClose`.
  */
-function ChangesPane(props: {
+function ChangesPane({
+  onClose,
+  ...props
+}: {
   readonly workspaceId: string;
   readonly checkoutId: string;
   readonly sessionId: string;
+  readonly onClose: () => void;
 }): JSX.Element | null {
-  const loaded = useChangesSurface();
-  if (loaded === undefined) return null;
+  const load = useChangesSurface();
+  if (load.status === "loading") return null;
+  if (load.status === "failed") {
+    return <SurfaceLoadFailure part="tab" error={load.error} onClose={onClose} />;
+  }
   return (
     <Suspense fallback={null}>
-      <loaded.ChangesSurface {...props} />
+      <load.value.ChangesSurface {...props} />
     </Suspense>
   );
 }
 
-/** Renders the Entity surface once its code has loaded, and nothing before. */
+/**
+ * Renders the Entity surface once its code has loaded, and nothing before.
+ * When the code failed to load, it says so, with a button that closes the
+ * tab with `onClose`, which the surface also uses when its Review mode's code
+ * failed to load.
+ */
 function EntityPane(props: {
   readonly entityId: string;
   readonly linked: LinkedEntityRead;
   readonly sessionId: string;
+  readonly onClose: () => void;
 }): JSX.Element | null {
-  const loaded = useEntitySurface();
-  if (loaded === undefined) return null;
+  const load = useEntitySurface();
+  if (load.status === "loading") return null;
+  if (load.status === "failed") {
+    return <SurfaceLoadFailure part="tab" error={load.error} onClose={props.onClose} />;
+  }
   return (
     <Suspense fallback={null}>
-      <loaded.EntitySurface {...props} />
+      <load.value.EntitySurface {...props} />
     </Suspense>
   );
 }
 
 /**
  * Renders the Artifacts surface of the work `workKey` once its code has
- * loaded, and nothing before, showing the artifact last shown there.
+ * loaded, and nothing before, showing the artifact last shown there. When the
+ * code failed to load, it says so, with a button that closes the tab with
+ * `onClose`.
  */
 function ArtifactsPane({
   workKey,
   sessionId,
+  onClose,
 }: {
   readonly workKey: string;
   readonly sessionId: string;
+  readonly onClose: () => void;
 }): JSX.Element | null {
-  const loaded = useArtifactsSurface();
+  const load = useArtifactsSurface();
   const artifactId = usePaneArtifact(workKey);
-  if (loaded === undefined) return null;
+  if (load.status === "loading") return null;
+  if (load.status === "failed") {
+    return <SurfaceLoadFailure part="tab" error={load.error} onClose={onClose} />;
+  }
   return (
     <Suspense fallback={null}>
-      <loaded.ArtifactsSurface
+      <load.value.ArtifactsSurface
         sessionId={sessionId}
         artifactId={artifactId}
         onShow={(id) => {
