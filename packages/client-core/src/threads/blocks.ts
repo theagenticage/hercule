@@ -26,6 +26,7 @@ import { findFirstMessageItemId, splitSendingTexts } from "./first-message";
 import { findOpenItem } from "./open-item";
 import { dropInputsInTranscript } from "./queued-inputs";
 import type { TranscriptExtent } from "./transcript";
+import { endWaits, measureWorkTime, trackWaits, type BuildingWait, type Wait } from "./waits";
 import { readInputSender } from "./sender";
 import {
   buildCompletedItem,
@@ -142,6 +143,11 @@ export interface WorkBlock {
    * a Request is open, the time it opened. `null` while the stretch still runs.
    */
   readonly endedAt: string | null;
+  /**
+   * The spans its turn sat parked on a Request, which the stretch's time
+   * leaves out (`measureWorkTime` clips them to the stretch).
+   */
+  readonly waits: readonly Wait[];
 }
 
 /** A message the agent wrote. */
@@ -173,7 +179,11 @@ export interface EndingBlock {
   readonly turnId: string;
   /** `interrupted` when it was stopped, `failed`, or `null` when it was cut short. */
   readonly endState: Exclude<TurnEndState, "completed"> | null;
-  /** From the turn's start to its end, in milliseconds. `null` when it was cut short. */
+  /**
+   * How long the agent worked from the turn's start to its end, in
+   * milliseconds, leaving out the time it sat parked on a Request. `null`
+   * when it was cut short.
+   */
   readonly duration: number | null;
 }
 
@@ -275,6 +285,8 @@ interface BuildingTurn {
   lastStartedItemId: string | null;
   /** The turn's ending, once it ended. A late `turn.completed` can still change a cut-short one. */
   ending: BuildingEnding | null;
+  /** The spans the turn sat parked on a Request. Its `turn.completed` closes any still open. */
+  waits: BuildingWait[];
 }
 
 interface BuildingStretch {
@@ -480,9 +492,14 @@ export const buildThreadBlocks = (
   const state: { current: BuildingTurn | null } = { current: null };
   // The turns whose `turn.started` row came since the harness last started.
   let startedTurnIds = new Set<string>();
+  const waits = trackWaits();
 
   const finishTurn = (turn: BuildingTurn, at: string, endState: TurnEndState | null): void => {
     closeStretch(turn, at);
+    // Only a real end closes the turn's waits. A turn cut short ends at its
+    // last row only for now: its late `turn.completed` can still land, and a
+    // cut-short ending has no duration to measure meanwhile.
+    if (endState !== null) endWaits(turn.waits, at);
     turn.finished = true;
     // A turn that completed draws no ending, but its slot is kept: a late end
     // can still change the ending of a turn that was cut short.
@@ -500,6 +517,7 @@ export const buildThreadBlocks = (
     if (ending === null || ending.endState !== null) return;
     ending.endState = endState;
     ending.at = at;
+    endWaits(turn.waits, at);
   };
 
   const closeStretch = (turn: BuildingTurn, at: string): void => {
@@ -529,6 +547,7 @@ export const buildThreadBlocks = (
       stretch: null,
       lastStartedItemId: null,
       ending: null,
+      waits: [],
     };
     turns.set(turnId, started);
     state.current = started;
@@ -713,6 +732,12 @@ export const buildThreadBlocks = (
       }
       case "request.opened": {
         // The row names no turn, so it belongs to the turn it sits in.
+        const running = state.current;
+        if (running !== null && !running.finished) {
+          const wait = waits.open(event);
+          if (wait !== undefined) running.waits.push(wait);
+        }
+        // Only a Request still open draws its note and stops the stretch's clock.
         if (!openRequestIds.has(event.request.requestId)) break;
         slots.push({
           kind: "waiting",
@@ -722,6 +747,10 @@ export const buildThreadBlocks = (
         });
         const stretch = state.current?.stretch ?? null;
         if (stretch !== null) stretch.frozenAt = event.at;
+        break;
+      }
+      case "request.resolved": {
+        waits.resolve(event);
         break;
       }
       case "runtime.notice": {
@@ -839,6 +868,7 @@ export const buildThreadBlocks = (
           reasoningOnly: isReasoningOnly(drawn),
           startedAt: slot.startedAt,
           endedAt: slot.endedAt ?? slot.frozenAt,
+          waits: slot.turn.waits,
         });
         break;
       }
@@ -850,7 +880,9 @@ export const buildThreadBlocks = (
             turnId: slot.turn.turnId,
             endState: slot.endState,
             duration:
-              slot.endState === null ? null : Date.parse(slot.at) - Date.parse(slot.turn.startedAt),
+              slot.endState === null
+                ? null
+                : measureWorkTime(slot.turn.startedAt, Date.parse(slot.at), slot.turn.waits),
           });
         }
         break;
