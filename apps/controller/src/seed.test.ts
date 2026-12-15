@@ -122,11 +122,15 @@ describe("the shipped permission profiles", () => {
     expect(profile.grants).not.toContain("review.write");
   });
 
-  it("seeds unrestricted with every grant but skill.write, skill.apply and mcp.manage", async () => {
+  it("seeds unrestricted with every grant but skill.write, skill.apply, mcp.manage and entity.link", async () => {
     const unrestricted = await run(Effect.flatMap(seed, () => readProfileByName("unrestricted")));
     expect([...unrestricted.grants].sort()).toEqual(
       ALL_GRANTS.filter(
-        (grant) => grant !== "skill.write" && grant !== "skill.apply" && grant !== "mcp.manage",
+        (grant) =>
+          grant !== "skill.write" &&
+          grant !== "skill.apply" &&
+          grant !== "mcp.manage" &&
+          grant !== "entity.link",
       ).sort(),
     );
     expect(unrestricted.grants).toContain("skill.read");

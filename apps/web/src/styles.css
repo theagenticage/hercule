@@ -4,3 +4,19 @@
    declares it and the library declares its own. */
 @import "@hercule/ui/styles.css";
 @source ".";
+
+/* A file's diff in the Changes surface that arrives while the file is on
+   screen settles in once, instead of popping in where its "Reading the diff…"
+   note stood: opacity only, no movement, over 120ms. Reduced motion draws it
+   at once (screens/changes/diff-file.tsx). */
+@media (prefers-reduced-motion: no-preference) {
+  [data-diff-arriving] {
+    animation: changes-diff-arrive 120ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+}
+
+@keyframes changes-diff-arrive {
+  from {
+    opacity: 0;
+  }
+}

@@ -12,6 +12,13 @@ import { InitiativeBlock, InitiativeRow, NotInInitiativeHeading } from "./initia
 import type { PressedKeys } from "./work-card";
 
 /**
+ * Returns `tabStop` when it stands in the lane or row `each`, else `null`, so a
+ * walk with J re-renders only the lanes it leaves and enters.
+ */
+const findTabStopInLane = (each: ArrangedLane, tabStop: CardInLane | null): CardInLane | null =>
+  tabStop?.laneId === each.lane.id ? tabStop : null;
+
+/**
  * Renders the board `arrangement` describes, which it only draws:
  *
  * - On top: the rows of `arrangement.block` come first, under the "Initiatives"
@@ -76,7 +83,7 @@ export function BoardBody({
       isLastUnderLane={place.isLastUnderLane}
       facts={arrangement.factsByInitiativeId.get(each.lane.initiative?.initiativeId ?? "") ?? null}
       plugins={plugins}
-      tabStop={tabStop}
+      tabStop={findTabStopInLane(each, tabStop)}
       isStill={isStill}
       canWriteSummaries={canWriteSummaries}
       selectedIds={selectedIds}
@@ -111,7 +118,7 @@ export function BoardBody({
           plugins={plugins}
           initiativeFlags={initiativeFlags}
           heldInitiatives={each.heldInitiatives}
-          tabStop={tabStop}
+          tabStop={findTabStopInLane(each, tabStop)}
           isStill={isStill}
           canWriteSummaries={canWriteSummaries}
           selectedIds={selectedIds}

@@ -913,6 +913,7 @@ const make = Effect.gen(function* () {
     status: row.status,
     ...(row.statusDetail === undefined ? {} : { statusDetail: row.statusDetail }),
     ...(row.warning === undefined ? {} : { warning: row.warning }),
+    ...(row.sourceWarning === undefined ? {} : { sourceWarning: row.sourceWarning }),
     labels: row.labels,
     config: row.config,
     feedIntervals: row.feedIntervals,

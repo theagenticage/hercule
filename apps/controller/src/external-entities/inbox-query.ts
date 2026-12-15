@@ -215,6 +215,12 @@ interface Selection {
   readonly hash: string;
 }
 
+/** Reads an `InboxArrivalPosition`, which the contract has already checked. */
+const parseArrivalPosition = (position: string): { arrival: number; ref: string } => {
+  const colon = position.indexOf(":");
+  return { arrival: Number(position.slice(0, colon)), ref: position.slice(colon + 1) };
+};
+
 /** Hashes what a cursor is bound to (the selection and the order), so a cursor never reads another query. */
 const hashQuery = (query: InboxQuery, order: string): string =>
   createHash("sha256")
@@ -1282,6 +1288,41 @@ export const externalEntityInbox = Effect.gen(function* () {
             withTotal: false,
           });
           return { mode: "find", ...(yield* hydrate(environment, found)) };
+        }
+        case "arrivals": {
+          // Flat, as `find`, and ordered by arrival: (arrival, ref) is a total
+          // order, so a position never skips or repeats a thing.
+          const position =
+            query.after === undefined ? undefined : parseArrivalPosition(query.after);
+          const limit = query.limit ?? MAX_INBOX_PAGE;
+          const matched = buildMatchedEntities(
+            environment,
+            joinConditions("AND", [
+              selection.filter,
+              position === undefined
+                ? { sql: "1", params: [] }
+                : {
+                    sql: `COALESCE(e.arrival_sequence, 0) > ? OR (COALESCE(e.arrival_sequence, 0) = ? AND e.ref > ?)`,
+                    params: [position.arrival, position.arrival, position.ref],
+                  },
+            ]),
+          );
+          const rows = yield* runStatement<
+            Pick<PageRow, "ref" | "task_id" | "task_title" | "oldest_ask">
+          >(
+            sql,
+            `WITH ${matched.sql}
+             SELECT m.ref, m.task_id, (SELECT t.title FROM tasks t WHERE t.id = m.task_id) AS task_title,
+                    m.oldest_ask
+             FROM matched m JOIN external_entities x ON x.ref = m.ref
+             ORDER BY COALESCE(x.arrival_sequence, 0), m.ref LIMIT ?`,
+            [...matched.params, limit + 1],
+          );
+          return {
+            mode: "arrivals",
+            ...(yield* hydrate(environment, rows.slice(0, limit))),
+            more: rows.length > limit,
+          };
         }
         case "refresh": {
           const groups = yield* readGroups(environment);
