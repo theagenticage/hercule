@@ -222,7 +222,8 @@ const CREATED_COMMENT_SLOTS = 5;
  * stores an `open` comment of its anchor, body and origin, with
  * the id `buildCreatedCommentId` gives it, or answers the active comment
  * that already quotes the same outside thread, as the controller does; an
- * update changes a comment; and a delete removes one. `comments` is the live
+ * update changes a comment; an include includes the comments it names; and a
+ * delete removes one. `comments` is the live
  * array, so a test can read or change what the controller holds.
  */
 export const buildReviewCommentHandlers = (
@@ -267,6 +268,15 @@ export const buildReviewCommentHandlers = (
       };
       comments.push(comment);
       return { body: comment };
+    },
+    [`POST ${path}/include`]: (call) => {
+      const { commentIds } = call.body as { readonly commentIds: readonly string[] };
+      const results = commentIds.map((id) => {
+        const index = comments.findIndex((each) => each.id === id);
+        comments[index] = { ...comments[index]!, state: "included", updatedAt: at };
+        return { _tag: "included", comment: comments[index] };
+      });
+      return { body: { results } };
     },
     ...Object.fromEntries(
       ids.flatMap((id): [string, Handler][] => [
