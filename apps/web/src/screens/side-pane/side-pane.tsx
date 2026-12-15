@@ -47,6 +47,7 @@ import type { LinkedEntityRead } from "../entity/entity-surface";
 import { SubagentsSurface } from "../subagents/subagents-surface";
 import { useThreadCard } from "../thread/use-thread-card";
 import { useDocumentVisible } from "../use-document-visible";
+import { createSurfaceLoader } from "./surface-loader";
 import { SurfaceChooser, SurfaceTitle, findSurfaceForKey } from "./surface-chooser";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 
@@ -54,14 +55,14 @@ import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
  * The Changes surface, loaded the first time a Changes tab opens, together
  * with the diff's library and its highlighter, so a diff is coloured in its
  * first paint and none of it is on the first paint of the app (spec 14
- * §Change views on the thread surface, Budget).
+ * §Change views on the thread surface, Budget). It loads without
+ * `React.lazy`, so opening the tab is not held by Suspense (surface-loader.ts).
  */
-const ChangesSurface = lazy(() =>
-  import("../changes/changes-surface").then(async (module) => {
-    await module.preloadDiffHighlighter();
-    return { default: module.ChangesSurface };
-  }),
-);
+const useChangesSurface = createSurfaceLoader(async () => {
+  const module = await import("../changes/changes-surface");
+  await module.preloadDiffHighlighter();
+  return module;
+});
 
 /**
  * The Entity surface, loaded the first time an Entity tab shows. Its Review
@@ -382,22 +383,12 @@ export function SidePane({
           {shown.kind === "subagents" ? (
             <SubagentsSurface sessionId={sessionId} openSubagentId={openSubagentId} />
           ) : shown.kind === "changes" ? (
-            // While the surface's code loads, which happens once, it says what it will do, where
-            // the surface's own notice then stands: under its 40px toolbar.
-            <Suspense
-              fallback={
-                <p className="mx-auto mt-[calc(18vh+40px)] text-center text-row font-emph text-ink">
-                  Reading the changes…
-                </p>
-              }
-            >
-              <ChangesSurface
-                key={keySidePaneTab(shown)}
-                workspaceId={shown.workspaceId}
-                checkoutId={shown.checkoutId}
-                sessionId={sessionId}
-              />
-            </Suspense>
+            <ChangesPane
+              key={keySidePaneTab(shown)}
+              workspaceId={shown.workspaceId}
+              checkoutId={shown.checkoutId}
+              sessionId={sessionId}
+            />
           ) : shown.kind === "entity" ? (
             // While the surface's code loads, which happens once, it says so where its head
             // then stands.
@@ -417,6 +408,32 @@ export function SidePane({
         </div>
       )}
     </aside>
+  );
+}
+
+/**
+ * Renders the Changes surface of one checkout once its code has loaded.
+ * While it loads, which happens once, it says what it will do, where the
+ * surface's own notice then stands: under its 40px toolbar. The Suspense
+ * boundary is for the surface's own reads, never for its code
+ * (surface-loader.ts).
+ */
+function ChangesPane(props: {
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly sessionId: string;
+}): JSX.Element {
+  const loaded = useChangesSurface();
+  const loading = (
+    <p className="mx-auto mt-[calc(18vh+40px)] text-center text-row font-emph text-ink">
+      Reading the changes…
+    </p>
+  );
+  if (loaded === undefined) return loading;
+  return (
+    <Suspense fallback={loading}>
+      <loaded.ChangesSurface {...props} />
+    </Suspense>
   );
 }
 

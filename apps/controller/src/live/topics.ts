@@ -280,40 +280,68 @@ const make = Effect.gen(function* () {
    * map is kept by id from the moment a change is collected, so batching can
    * never pair an id with another session's conversation.
    *
-   * With `marksDerived`, a `task` or `workflow` message carries
-   * `derived: true`. Only the slow window sets it, because only a `derived`
-   * change to those topics is collected there (see `isSlowPaced`).
+   * With `slowPaced`, a `task` or `workflow` message carries `derived: true`
+   * and a `session` message carries `countsOnly: true`, with each session's
+   * last activity from the latest change collected for it. Only the slow
+   * window sets them, because only those changes are collected there (see
+   * `isSlowPaced`).
+   *
+   * A `task` message of the short window carries `linksNothing: true` only
+   * when every change collected for every one of its ids said so. One change
+   * without it, for any of the ids, leaves it out of the whole message.
    */
-  const startCoalescing = (windowMs: number, marksDerived: boolean) =>
+  const startCoalescing = (windowMs: number, slowPaced: boolean) =>
     Effect.gen(function* () {
       /**
        * The records changed since the last send, by topic and by kind: each
-       * id, with its session's conversation. Only the `session` topic has
-       * one, so on every other topic the value is `null` and never sent.
+       * id, with the latest change collected for it.
        */
-      const pending = new Map<MutableLiveTopic, Map<InvalidateKind, Map<string, string | null>>>();
+      const pending = new Map<MutableLiveTopic, Map<InvalidateKind, Map<string, RecordChange>>>();
+      /** The `task` ids of `pending`, by kind, that a change without `linksNothing` named. */
+      const linking = new Map<InvalidateKind, Set<string>>();
       /** Receives a signal when changes are pending. Holds at most one signal. */
       const wake = yield* Queue.dropping<void>(1);
 
       const flush = Effect.gen(function* () {
         const collected = [...pending];
+        const linked = new Map(linking);
         pending.clear();
+        linking.clear();
         for (const [topic, kinds] of collected) {
           const subscribers = watchers.get(topic);
           if (subscribers === undefined) continue;
           for (const [kind, changed] of kinds) {
             const ids = [...changed.keys()];
+            const sessionChanges = [...changed.values()].filter(
+              (change) => change.topic === "session",
+            );
             const message: LiveMessage =
               topic === "session"
                 ? {
                     _tag: "invalidate",
                     ids,
                     kind,
-                    conversationIds: Object.fromEntries(changed),
+                    conversationIds: Object.fromEntries(
+                      sessionChanges.map((change) => [change.id, change.conversationId]),
+                    ),
+                    ...(slowPaced
+                      ? {
+                          countsOnly: true as const,
+                          lastActivityAt: Object.fromEntries(
+                            sessionChanges.flatMap((change) =>
+                              change.countsOnly === true
+                                ? [[change.id, change.lastActivityAt]]
+                                : [],
+                            ),
+                          ),
+                        }
+                      : {}),
                   }
-                : (topic === "task" || topic === "workflow") && marksDerived
+                : (topic === "task" || topic === "workflow") && slowPaced
                   ? { _tag: "invalidate", ids, kind, derived: true }
-                  : { _tag: "invalidate", ids, kind };
+                  : topic === "task" && !ids.some((id) => linked.get(kind)?.has(id) === true)
+                    ? { _tag: "invalidate", ids, kind, linksNothing: true }
+                    : { _tag: "invalidate", ids, kind };
             yield* Effect.forEach(subscribers, (watcher) => offerTo(watcher, message, 0), {
               discard: true,
             });
@@ -341,11 +369,16 @@ const make = Effect.gen(function* () {
       return (change: RecordChange): Effect.Effect<void> =>
         Effect.suspend(() => {
           const kinds =
-            pending.get(change.topic) ?? new Map<InvalidateKind, Map<string, string | null>>();
+            pending.get(change.topic) ?? new Map<InvalidateKind, Map<string, RecordChange>>();
           pending.set(change.topic, kinds);
-          const changed = kinds.get(change.kind) ?? new Map<string, string | null>();
+          const changed = kinds.get(change.kind) ?? new Map<string, RecordChange>();
           kinds.set(change.kind, changed);
-          changed.set(change.id, change.topic === "session" ? change.conversationId : null);
+          changed.set(change.id, change);
+          if (change.topic === "task" && change.linksNothing !== true) {
+            const ids = linking.get(change.kind) ?? new Set<string>();
+            linking.set(change.kind, ids);
+            ids.add(change.id);
+          }
           return Effect.asVoid(Queue.offer(wake, undefined));
         });
     });

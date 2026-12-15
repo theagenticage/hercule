@@ -2,11 +2,13 @@
  * What "Link to..." offers: the things of the Inbox a thing or a group can be
  * linked to, read from the Everything list.
  */
-import type { InboxFirstPage, InboxNextPage, InboxThing } from "@hercule/contract";
+import {
+  MAX_INBOX_PAGE,
+  type InboxFirstPage,
+  type InboxNextPage,
+  type InboxThing,
+} from "@hercule/contract";
 import type { HerculeClient } from "../client";
-
-/** How many things the first read asks for: enough to fill "Link to..." after the things that cannot be offered are left out. */
-const FIRST_PAGE_LIMIT = 12;
 
 /** How many things "Link to..." offers at most. */
 const MAX_LINK_CANDIDATES = 6;
@@ -35,10 +37,12 @@ const listLinkableThings = (
  * `excludedRefs` (the members of its group) are offered, because linking them
  * changes nothing.
  *
- * It reads a small first page of the Inbox's Everything list, and the next
- * page while everything on the pages so far is left out, so the result is
- * never empty only because the first things were the ones that cannot be
- * linked. Fails when a read fails or answers in another mode.
+ * It is one `find` read of the Everything list, which holds only the things
+ * that answer the search themselves, flat, and asks for six more than it
+ * leaves out, so the things left out never hide one it could offer. When that
+ * is more than a page, it pages the list instead, while everything on the
+ * pages so far is left out. Fails when a read fails or answers in another
+ * mode.
  */
 export async function readLinkCandidates(
   client: HerculeClient,
@@ -52,8 +56,19 @@ export async function readLinkCandidates(
   const excluded = new Set([input.fromRef, ...input.excludedRefs]);
   const search = input.text === "" ? {} : { text: input.text };
   const list = { savedQuery: "everything" };
+  const limit = MAX_LINK_CANDIDATES + excluded.size;
+  if (limit <= MAX_INBOX_PAGE) {
+    const found = await client.externalEntity.queryInbox(
+      { payload: { mode: "find", list, limit, ...search } },
+      { signal },
+    );
+    if (found.mode !== "find") {
+      throw new Error(`The Inbox answered a read in find mode in ${found.mode} mode.`);
+    }
+    return found.things.filter((thing) => !excluded.has(thing.ref)).slice(0, MAX_LINK_CANDIDATES);
+  }
   const first = await client.externalEntity.queryInbox(
-    { payload: { mode: "first", list, limit: FIRST_PAGE_LIMIT, ...search } },
+    { payload: { mode: "first", list, ...search } },
     { signal },
   );
   if (first.mode !== "first") {

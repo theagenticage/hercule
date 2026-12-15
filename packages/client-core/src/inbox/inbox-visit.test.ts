@@ -656,13 +656,48 @@ describe("the next page", () => {
     expect(refsOf(visit)).toEqual(["x"]);
   });
 
-  it("lets a failed page be read again the next time the end is near", async () => {
+  it("keeps a failed page's error and the rows, and reads the page again only from Retry", async () => {
+    const { fake, visit } = await opened(rows("a"), true);
+    visit.viewportChanged(0, 0);
+    const down = new Error("down");
+    fake.open("next").reject(down);
+    await settle();
+    expect(visit.getSnapshot().nextPageFailure).toEqual({ error: down, isRetrying: false });
+    expect(refsOf(visit)).toEqual(["a"]);
+
+    visit.viewportChanged(0, 0);
+    visit.pushArrived();
+    await answerRefresh(fake, rows("a"), { more: true });
+    visit.viewportChanged(0, 0);
+    expect(fake.count("next")).toBe(1);
+
+    visit.retryNextPage();
+    visit.retryNextPage();
+    expect(fake.count("next")).toBe(2);
+    expect(fake.open("next").after).toBe("cursor");
+    expect(visit.getSnapshot().nextPageFailure).toEqual({ error: down, isRetrying: true });
+    fake.open("next").resolve({ rows: rows("b") });
+    await settle();
+    expect(visit.getSnapshot().nextPageFailure).toBeNull();
+    expect(refsOf(visit)).toEqual(["a", "b"]);
+  });
+
+  it("keeps the failure when Retry fails too, and forgets it for another list", async () => {
     const { fake, visit } = await opened(rows("a"), true);
     visit.viewportChanged(0, 0);
     fake.open("next").reject(new Error("down"));
     await settle();
+    visit.retryNextPage();
+    const still = new Error("still down");
+    fake.open("next").reject(still);
+    await settle();
+    expect(visit.getSnapshot().nextPageFailure).toEqual({ error: still, isRetrying: false });
+
+    visit.open("list-2");
+    await answerFirst(fake, rows("x"), true);
+    expect(visit.getSnapshot().nextPageFailure).toBeNull();
     visit.viewportChanged(0, 0);
-    expect(fake.count("next")).toBe(2);
+    expect(fake.open("next").query).toBe("list-2");
   });
 });
 
