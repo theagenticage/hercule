@@ -136,7 +136,11 @@ export const input = HttpApiGroup.make("input")
   .add(
     HttpApiEndpoint.get("query", "/sessions/:id/inputs", {
       params: { id: Id },
-      query: pageParams(INPUT_SORT_FIELDS),
+      query: Schema.Struct({
+        /** Only the inputs in this status, such as `queued` for the queue alone. */
+        status: Schema.optionalKey(InputStatus),
+        ...pageParams(INPUT_SORT_FIELDS).fields,
+      }),
       success: page(Input),
       error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
     }),

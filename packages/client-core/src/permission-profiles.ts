@@ -74,6 +74,10 @@ export const GRANT_FAMILY_TEXT: Readonly<
     hint: "Comments on lines of a thread's changes. A session also needs Sessions › Read.",
   },
   project: { label: "Projects", hint: "Projects and what belongs to them." },
+  entity: {
+    label: "Inbox things",
+    hint: "Link joins outside things into one group, and takes back a link an agent made.",
+  },
   resource: { label: "Resources", hint: "Repositories, folders and mailboxes." },
   secret: { label: "Secrets", hint: "Read sees their names, never their values." },
   credential: { label: "Credentials", hint: "Your API keys and your password." },

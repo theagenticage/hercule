@@ -1360,12 +1360,13 @@ describe("what an input does to a Codex session", () => {
     });
   });
 
-  it("tells the agent which session sent a message, and reports the sender beside the original text", async () => {
+  it("tells the agent which session sent a message, and reports the sender and the Queued Input beside the original text", async () => {
     const run = await startTestSession();
     const sender = "0199e0e7-0000-7000-8000-0000000000e1";
+    const inputId = "0199e0e7-0000-7000-8000-0000000000e2";
 
     await Effect.runPromise(
-      run.adapter.sendInput(SESSION, { text: "rebase on main", senderSessionId: sender }),
+      run.adapter.sendInput(SESSION, { text: "rebase on main", senderSessionId: sender, inputId }),
     );
 
     expect(listSentParams(run.requests, "turn/start").at(-1)).toMatchObject({
@@ -1385,7 +1386,7 @@ describe("what an input does to a Codex session", () => {
     const reported = filterByTag(run.seen, "item.completed").find(
       (event) => event.kind === "user_message",
     );
-    expect(reported?.detail).toEqual({ text: "rebase on main", senderSessionId: sender });
+    expect(reported?.detail).toEqual({ text: "rebase on main", senderSessionId: sender, inputId });
   });
 
   it("starts a new turn instead when the turn it meant to steer is no longer active", async () => {

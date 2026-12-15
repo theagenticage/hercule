@@ -54,18 +54,4 @@ if (new URLSearchParams(location.search).get("state") === "pane") {
   ).click();
   await waitFor("the browser", () => document.querySelector(".side-pane .artifacts-row"));
 }
-// The pages report their heights after the transcript opened at the bottom.
-// When two replies change height in successive frames, the scroll event of
-// the first change arrives after the second, and the list takes it for the
-// reader leaving the bottom: the composer shrinks a frame later. So the
-// specimen waits out those frames, then takes the reader back to the bottom,
-// where the composer shows in full, so every capture draws the same page.
-const transcript = await waitFor("the transcript", () => document.querySelector(".transcript"));
-for (let frame = 0; frame < 2; frame++) {
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-}
-while (document.querySelector(".composer.is-scrolled") !== null) {
-  transcript.scrollTop = transcript.scrollHeight;
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-}
 await markSheetReady();

@@ -46,7 +46,7 @@ import type { Bridge } from "../../ipc/bridge";
 import type { DesktopPlatform } from "../../ipc/platform/desktop-platform";
 import type {
   Appearance,
-  AppearanceSaveOutcome,
+  SettingSaveOutcome,
   ControllerUrlSaveOutcome,
   EncodedIpcPayload,
   EncodedIpcRequest,
@@ -69,6 +69,7 @@ import {
   buildSidebarHandlers,
   FIXTURE_THREAD_IDS,
   NO_SIDEBAR_RECORDS,
+  pageTranscriptRows,
 } from "./fake-controller";
 import { buildRouterContext, type RouterContext } from "./context";
 import { BODY_SILENCE_MS, HEADER_WAIT_MS } from "./controller-client";
@@ -93,6 +94,8 @@ export interface FakeBridge {
   readonly waitingLists: readonly EncodedIpcRequest<"waiting.set">[];
   /** Each list of Now signals the app sent main for its notifications, oldest first. */
   readonly urgentSignalLists: readonly EncodedIpcRequest<"urgentSignals.set">[];
+  /** Each list of Threads and their last turn ends the app sent main for its notifications, oldest first. */
+  readonly turnResultLists: readonly EncodedIpcRequest<"turnResults.set">[];
   /**
    * Asks the app to open a thread or an assistant, as main does for a Go
    * menu item and a notification's click.
@@ -102,6 +105,8 @@ export interface FakeBridge {
   readonly firstRunWrites: readonly (FirstRunProgress | null)[];
   /** Each Appearance the app asked main to save, oldest first. */
   readonly appearanceWrites: readonly Appearance[];
+  /** Each choice of the turn end notifications switch the app asked main to save, oldest first. */
+  readonly turnResultNotificationsWrites: readonly boolean[];
   /** The URLs the app asked main to open in the browser, oldest first. */
   readonly openedLinks: readonly string[];
   /** The skills the app asked main to build an archive of, oldest first. */
@@ -158,6 +163,8 @@ export const createFakeBridge = ({
   firstRun = null,
   appearance = DEFAULT_APPEARANCE,
   saveAppearance = () => Promise.resolve({ _tag: "Saved" }),
+  turnResultNotifications = true,
+  saveTurnResultNotifications = () => Promise.resolve({ _tag: "Saved" }),
   signInReturn = {
     listen: () => Promise.resolve({ _tag: "unavailable" }),
     wait: () => Promise.resolve({ _tag: "cancelled" }),
@@ -178,7 +185,9 @@ export const createFakeBridge = ({
   readonly buildSkillArchive?: (name: string) => Promise<SkillArchiveBuildOutcome>;
   readonly firstRun?: FirstRunProgress | null;
   readonly appearance?: Appearance;
-  readonly saveAppearance?: (next: Appearance) => Promise<AppearanceSaveOutcome>;
+  readonly saveAppearance?: (next: Appearance) => Promise<SettingSaveOutcome>;
+  readonly turnResultNotifications?: boolean;
+  readonly saveTurnResultNotifications?: (on: boolean) => Promise<SettingSaveOutcome>;
   readonly signInReturn?: Bridge["signInReturn"];
   readonly openLink?: (url: string) => Promise<LinkOpenOutcome>;
   readonly platform?: DesktopPlatform;
@@ -187,10 +196,12 @@ export const createFakeBridge = ({
   const savedUrls: string[] = [];
   const firstRunWrites: (FirstRunProgress | null)[] = [];
   const appearanceWrites: Appearance[] = [];
+  const turnResultNotificationsWrites: boolean[] = [];
   const openedLinks: string[] = [];
   const skillArchiveBuilds: string[] = [];
   let keptFirstRun = firstRun;
   let keptAppearance = appearance;
+  let keptTurnResultNotifications = turnResultNotifications;
   let starts = 0;
   let logsFolderShows = 0;
   const menuListeners = new Set<(command: MenuCommand) => void>();
@@ -198,6 +209,7 @@ export const createFakeBridge = ({
   const goMenus: EncodedIpcRequest<"goMenu.set">[] = [];
   const waitingLists: EncodedIpcRequest<"waiting.set">[] = [];
   const urgentSignalLists: EncodedIpcRequest<"urgentSignals.set">[] = [];
+  const turnResultLists: EncodedIpcRequest<"turnResults.set">[] = [];
   return {
     bridge: {
       platform,
@@ -237,6 +249,12 @@ export const createFakeBridge = ({
       urgentSignals: {
         set: (signals) => {
           urgentSignalLists.push(signals);
+          return Promise.resolve(undefined);
+        },
+      },
+      turnResults: {
+        set: (results) => {
+          turnResultLists.push(results);
           return Promise.resolve(undefined);
         },
       },
@@ -288,6 +306,15 @@ export const createFakeBridge = ({
           return outcome;
         },
       },
+      turnResultNotifications: {
+        read: () => Promise.resolve(keptTurnResultNotifications),
+        save: async (on) => {
+          turnResultNotificationsWrites.push(on);
+          const outcome = await saveTurnResultNotifications(on);
+          if (outcome._tag === "Saved") keptTurnResultNotifications = on;
+          return outcome;
+        },
+      },
       link: {
         open: ({ url }) => {
           openedLinks.push(url);
@@ -313,8 +340,10 @@ export const createFakeBridge = ({
     goMenus,
     waitingLists,
     urgentSignalLists,
+    turnResultLists,
     firstRunWrites,
     appearanceWrites,
+    turnResultNotificationsWrites,
     openedLinks,
     skillArchiveBuilds,
     startCount: () => starts,
@@ -350,6 +379,7 @@ export {
   BY_PROJECT_SETTINGS,
   FIXTURE_THREAD_IDS,
   NO_SIDEBAR_RECORDS,
+  pageTranscriptRows,
   SIDEBAR_FIXTURE,
   storeMemory,
   type AssistantRecords,
@@ -451,6 +481,33 @@ export const setVisibility = (state: DocumentVisibilityState): void => {
     Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
   });
+};
+
+/**
+ * Does what Chromium's light dismiss does to an open `popover="auto"` menu
+ * at a pointer release outside it, which jsdom does not: at every
+ * `pointerup` until the test ends, before the page's own handlers see it,
+ * the menu `selector` finds is hidden and fires its `toggle`. Returns the
+ * dismiss, for a test that closes the menu without a release.
+ *
+ * A menu that a right press opens on macOS or Linux, where `contextmenu`
+ * fires on the press, is closed by the release that follows unless it waits
+ * for that release. Only a test with this stub in place sees that.
+ */
+export const stubLightDismiss = (selector: string): (() => void) => {
+  const dismiss = (): void => {
+    const menu = document.querySelector<HTMLElement>(selector);
+    if (menu === null) return;
+    menu.hidePopover();
+    menu.dispatchEvent(
+      Object.assign(new Event("toggle"), { oldState: "open", newState: "closed" }),
+    );
+  };
+  window.addEventListener("pointerup", dismiss, true);
+  onTestFinished(() => {
+    window.removeEventListener("pointerup", dismiss, true);
+  });
+  return dismiss;
 };
 
 /**
@@ -557,18 +614,22 @@ export const stubElementSize = (width: number, height: number): void => {
 
 /**
  * Makes every element that carries a `data-index`, a block of a virtualized
- * list, measure `height` CSS pixels, until the test ends: when it mounts, and
+ * list, measure `height` CSS pixels, or what `height` returns for it, until
+ * the test ends: when it mounts, and
  * when the browser's resize observer reports it, which it does once for each
  * element it starts to watch. jsdom lays nothing out, so a block would
  * measure 0 and the virtualizer would draw every one of them. Other elements
  * are not watched, and measure as before.
  */
-export const stubBlockSize = (height: number): void => {
+export const stubBlockSize = (height: number | ((block: Element) => number)): void => {
+  const measure = (block: Element): number => (typeof height === "number" ? height : height(block));
   // Read before `vi.spyOn` replaces it, or the stub would call itself.
   const measured = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")
     ?.value as (this: Element) => DOMRect;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    return this.hasAttribute("data-index") ? new DOMRect(0, 0, 760, height) : measured.call(this);
+    return this.hasAttribute("data-index")
+      ? new DOMRect(0, 0, 760, measure(this))
+      : measured.call(this);
   });
   vi.stubGlobal(
     "ResizeObserver",
@@ -581,7 +642,12 @@ export const stubBlockSize = (height: number): void => {
         if (!target.hasAttribute("data-index")) return;
         queueMicrotask(() => {
           this.callback(
-            [{ target, borderBoxSize: [{ blockSize: height }] } as unknown as ResizeObserverEntry],
+            [
+              {
+                target,
+                borderBoxSize: [{ blockSize: measure(target) }],
+              } as unknown as ResizeObserverEntry,
+            ],
             this,
           );
         });
@@ -1231,8 +1297,9 @@ export const THREAD_FIXTURES = {
 
 /**
  * Returns the handlers that answer a thread's reads from `thread`: its
- * session, its subagents, each agent's transcript as one page, and its
- * inputs, newest first, as the app asks for them. A transcript read for a
+ * session, its subagents, each agent's transcript paged as the controller
+ * pages it (`pageTranscriptRows`), and its inputs, newest first, as the app
+ * asks for them. A transcript read for a
  * subagent the thread has no transcript for answers `not_found`.
  */
 export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<string, Handler>> => {
@@ -1242,11 +1309,11 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
     [`GET ${path}/subagents`]: { body: { items: thread.subagents ?? [] } },
     [`GET ${path}/transcript`]: (call) => {
       const subagentId = new URLSearchParams(call.search).get("subagentId");
-      if (subagentId === null) return { body: { items: thread.transcript } };
+      if (subagentId === null) return { body: pageTranscriptRows(thread.transcript, call.search) };
       const rows = thread.subagentTranscripts?.[subagentId];
       return rows === undefined
         ? { status: 404, body: buildErrorBody("not_found", `no subagent ${subagentId}`) }
-        : { body: { items: rows } };
+        : { body: pageTranscriptRows(rows, call.search) };
     },
     [`GET ${path}/inputs`]: { body: { items: [...thread.inputs].reverse() } },
     [`GET ${path}/skills`]: { body: { items: thread.skills ?? [], skipped: [] } },
@@ -1267,7 +1334,8 @@ const CREATED_COMMENT_SLOTS = 5;
  * stores an `open` comment of its anchor, body and origin, as the controller
  * does for the user's too, with the id `buildCreatedCommentId` gives it, or
  * answers the active comment that already quotes the same outside thread; an
- * update changes the comment; and a delete removes it. `comments` is the live
+ * update changes the comment; an include includes the comments it names; and
+ * a delete removes it. `comments` is the live
  * array, so a test can read or change what the controller holds.
  */
 export const buildReviewCommentHandlers = (
@@ -1306,6 +1374,15 @@ export const buildReviewCommentHandlers = (
     [`GET /api/v1/sessions/${sessionId}/review-comments`]: () => ({
       body: { items: comments.filter((comment) => comment.state !== "dismissed") },
     }),
+    [`POST /api/v1/sessions/${sessionId}/review-comments/include`]: (call) => {
+      const { commentIds } = call.body as { readonly commentIds: readonly string[] };
+      const results = commentIds.map((id) => {
+        const index = comments.findIndex((each) => each.id === id);
+        comments[index] = { ...comments[index]!, state: "included", updatedAt: at };
+        return { _tag: "included", comment: comments[index] };
+      });
+      return { body: { results } };
+    },
     [`POST /api/v1/sessions/${sessionId}/review-comments`]: (call) => {
       const payload = call.body as Pick<ReviewComment, "anchor" | "body" | "origin">;
       // A comment that quotes an outside thread the session already has an active comment

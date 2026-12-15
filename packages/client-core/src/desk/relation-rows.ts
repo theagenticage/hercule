@@ -22,7 +22,7 @@ import {
 } from "@hercule/contract";
 import type { PluginName } from "../plugin-names";
 import { readEntityPluginId } from "./entity-words";
-import { describeClaim, describeHint } from "./link-claim";
+import { decideUnlink, describeClaim, describeHint, type UnlinkWords } from "./link-claim";
 import { readOtherRef } from "./link-ends";
 
 /** The records and the `part of` steps a reply carries, which are all the rows are built from. */
@@ -55,11 +55,13 @@ export type RowLink =
       /** Who says the two are linked, in words, such as "Linear reports this". */
       readonly claimWords: string;
       /**
-       * True when the user has made a claim on the link, so they can remove it,
-       * even when a source reports the same link as well. A source's own claim is
-       * never removed.
+       * True when the user can take the link back: they claim it (a source may
+       * report it as well), or an agent's claim is the only one. A source's own
+       * claim is never removed.
        */
       readonly canUnlink: boolean;
+      /** What the button that takes the link back says (`decideUnlink`). Absent when `canUnlink` is false. */
+      readonly unlink?: UnlinkWords | undefined;
     }
   | {
       /** No one's words explain a link the Task holds itself, and the user can always remove it. */
@@ -306,12 +308,14 @@ export const buildLinkedRows = ({
   for (const link of links) {
     const row = buildFarEndRow(link);
     if (row === undefined) continue;
+    const unlink = decideUnlink(link);
     confirmed.push({
       ...row,
       link: {
         kind: "confirmed",
         claimWords: describeClaim(link.claim, plugins),
-        canUnlink: link.hasPersonClaim,
+        canUnlink: unlink !== undefined,
+        ...(unlink === undefined ? {} : { unlink }),
       },
     });
   }
