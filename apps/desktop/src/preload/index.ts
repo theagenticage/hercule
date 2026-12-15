@@ -93,6 +93,9 @@ const bridge: Bridge = {
   urgentSignals: {
     set: (signals) => invokeChannel("urgentSignals.set", signals),
   },
+  turnResults: {
+    set: (results) => invokeChannel("turnResults.set", results),
+  },
   localController: {
     find: () => invokeChannel("localController.find"),
     start: () => invokeChannel("localController.start"),
@@ -122,6 +125,10 @@ const bridge: Bridge = {
   appearance: {
     read: () => readChannelSynchronously("appearance.read"),
     save: (appearance) => invokeChannel("appearance.save", appearance),
+  },
+  turnResultNotifications: {
+    read: () => invokeChannel("turnResultNotifications.read"),
+    save: (on) => invokeChannel("turnResultNotifications.save", on),
   },
   link: {
     open: (request) => invokeChannel("link.open", request),

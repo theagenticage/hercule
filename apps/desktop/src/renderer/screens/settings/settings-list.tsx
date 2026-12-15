@@ -10,6 +10,7 @@ import { FleetIcon } from "../../icons/fleet";
 import { IdIcon } from "../../icons/id";
 import { InboxIcon } from "../../icons/inbox";
 import { KeyIcon } from "../../icons/key";
+import { LinkIcon } from "../../icons/link";
 import { PaletteIcon } from "../../icons/palette";
 import { PuzzleIcon } from "../../icons/puzzle";
 import { ShieldIcon } from "../../icons/shield";
@@ -57,6 +58,7 @@ const SETTINGS_GROUPS: ReadonlyArray<{
     heading: "Crew",
     rows: [
       { label: "Assistants", Icon: CrewIcon, to: "/settings/assistants" },
+      { label: "Triage", Icon: LinkIcon, to: "/settings/triage" },
       { label: "Skills", Icon: SkillIcon, to: "/settings/skills" },
       { label: "MCP servers", Icon: ToolsIcon, to: "/settings/mcp-servers" },
       {

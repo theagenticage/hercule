@@ -361,10 +361,17 @@ export const renderApp = async ({
   token = null,
   detectLocalRunner = () => Promise.resolve(null),
   storage = {},
+  withholdFirstPush = [],
 }: {
   readonly path: string;
   readonly api: FetchLike;
   readonly token?: string | null;
+  /**
+   * The mutable topics whose subscriptions get no first push from the
+   * controller, so the test can play the time before it arrives. `push` on
+   * the live stub then sends it.
+   */
+  readonly withholdFirstPush?: readonly string[];
   /** What `localStorage` holds when the app starts. */
   readonly storage?: Readonly<Record<string, string>>;
   /**
@@ -377,7 +384,16 @@ export const renderApp = async ({
   vi.stubGlobal("localStorage", createMemoryStorage(storage));
   const client = createClient({ baseUrl: BASE_URL, fetch: api, token });
   const sockets: StubSocket[] = [];
-  const live = createLive({ client, baseUrl: BASE_URL, webSocket: stubWebSocketInto(sockets) });
+  const openSocket = stubWebSocketInto(sockets);
+  const live = createLive({
+    client,
+    baseUrl: BASE_URL,
+    webSocket: (url) => {
+      const socket = openSocket(url);
+      for (const topic of withholdFirstPush) sockets.at(-1)?.withholdFirstPush(topic);
+      return socket;
+    },
+  });
   started.push(live);
   scheduleCleanup();
   const readSocket = (): StubSocket => {

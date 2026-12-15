@@ -333,8 +333,17 @@ export function resolveThemeTokens(): ThemeTokens {
 
 // ---------- Per-element facts ----------
 
-/** The kind of ancestor an element escapes: an absolute element is clipped only by its containing block's chain, a fixed one by none. */
-type Escape = "none" | "absolute" | "fixed";
+/**
+ * The kind of ancestor an element escapes: an absolute element is clipped
+ * only by its containing block's chain, a fixed one by none unless an
+ * ancestor contains it, and one in the top layer by none at all.
+ */
+type Escape = "none" | "absolute" | "fixed" | "top-layer";
+
+/** Returns whether an element lies in the top layer, an open popover or a modal dialog, which the browser draws above the page where no ancestor clips it. */
+function isInTopLayer(element: Element): boolean {
+  return element.matches(":popover-open, :modal");
+}
 
 /** What the probe reads from one element's computed style, read once per call. */
 interface ElementFacts {
@@ -453,7 +462,11 @@ function clipToAncestors(
 ): ProbeRect | null {
   let visible = intersectRects(rect, readWindowRect());
   let currentEscape = escape;
-  for (let element = from; element !== null && visible !== null; element = element.parentElement) {
+  for (
+    let element = from;
+    element !== null && visible !== null && currentEscape !== "top-layer";
+    element = element.parentElement
+  ) {
     const facts = readFacts(element);
     if (
       (currentEscape === "absolute" && facts.containsAbsolute) ||
@@ -466,6 +479,7 @@ function clipToAncestors(
     }
     if (facts.position === "fixed") currentEscape = "fixed";
     else if (facts.position === "absolute" && currentEscape === "none") currentEscape = "absolute";
+    if (isInTopLayer(element)) currentEscape = "top-layer";
   }
   return visible;
 }
@@ -482,7 +496,11 @@ function listClippingAncestors(
 ): ClippingAncestor[] {
   const ancestors: ClippingAncestor[] = [];
   let currentEscape = escape;
-  for (let element = from; element !== null; element = element.parentElement) {
+  for (
+    let element = from;
+    element !== null && currentEscape !== "top-layer";
+    element = element.parentElement
+  ) {
     const facts = readFacts(element);
     if (
       (currentEscape === "absolute" && facts.containsAbsolute) ||
@@ -498,6 +516,7 @@ function listClippingAncestors(
     }
     if (facts.position === "fixed") currentEscape = "fixed";
     else if (facts.position === "absolute" && currentEscape === "none") currentEscape = "absolute";
+    if (isInTopLayer(element)) currentEscape = "top-layer";
   }
   return ancestors;
 }
@@ -519,6 +538,7 @@ function readLostShare(
 
 /** Returns what an element's own position makes it escape, for the clipping of its box. */
 function readEscape(element: Element, readFacts: ReadFacts): Escape {
+  if (isInTopLayer(element)) return "top-layer";
   const { position } = readFacts(element);
   return position === "fixed" ? "fixed" : position === "absolute" ? "absolute" : "none";
 }

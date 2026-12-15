@@ -52,7 +52,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { useVirtualizer, type ReactVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, type ReactVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useShowsClassicScrollbar } from "./classic-scrollbar";
 
 /**
@@ -122,6 +122,18 @@ const LAST_LINE_CLEARANCE = 14;
  * to follow new content: the book's `atBottom`.
  */
 const FOLLOW_THRESHOLD = 12;
+
+/**
+ * For how many frames the reader's input to scroll up explains a scroll up
+ * of the list. Chromium dispatches the scroll event of a wheel turn in the
+ * frame of the turn and the focus's at once, so one frame covers both and
+ * three more are a margin. A turn whose scroll takes the view past
+ * `FOLLOW_THRESHOLD` leaves the bottom there, and the rest of the scroll
+ * needs no input; a smaller one keeps the view close enough to follow. A key
+ * that scrolls up needs none: it leaves the bottom at once
+ * (`leaveOnScrollKey`).
+ */
+const READER_INPUT_FRAMES = 4;
 
 /**
  * Returns false, so the virtualizer does not move the view when a block
@@ -211,13 +223,6 @@ export interface MessageList {
   readonly noteScroll: () => void;
   /** Scrolls to the bottom at once, and follows new content from there. */
   readonly scrollToBottom: () => void;
-  /**
-   * Moves the view by `shift` pixels while the reader is above the bottom,
-   * so the content they look at stays in place when content is inserted
-   * above it. Does nothing while the list follows the bottom, because the
-   * observer keeps the bottom instead.
-   */
-  readonly keepReadingPlace: (shift: number) => void;
   /** The key of the block a jump has landed on, for `LANDED_MS`. `undefined` when no block is marked. */
   readonly landed: string | undefined;
 }
@@ -239,6 +244,9 @@ export interface MessageList {
  *   shrinking changes nothing the reader can scroll to.
  * - `onBottomChange` is called when the reader reaches the bottom, or
  *   leaves it. The list opens at the bottom, unless it opens with a jump.
+ * - `canKeepInPlace` says whether the block at `index` can be the one kept
+ *   in place when blocks go in above (see the block that keeps the place).
+ *   Every block can when it is left out.
  * - `jump` and `onJumped`: see below.
  *
  * A jump takes the view to a block, near the top of the view, and not by
@@ -271,6 +279,28 @@ export interface MessageList {
  * can arrive after the blocks were measured taller than estimated; counting
  * it would shrink the composer of a list that was never scrolled.
  *
+ * Nor does every scroll up leave it. When content gets shorter, the browser
+ * clamps the view to the new bottom, and that is a scroll up too. Its event
+ * can arrive after more content grew: something read the layout between the
+ * two changes, such as an artifact frame reading its width when its page
+ * reports a height, so the clamp happened outside the observer. The view then
+ * looks moved up and above the bottom. So a scroll up while following, to a
+ * bottom that has moved since the view was last noted, counts as the reader's
+ * only right after their own input (a wheel turn up, the focus moving into
+ * the list) or while a pointer or finger is held down in it. Input counts
+ * for the first scroll it brings, a few frames, and not after: a focus that
+ * reveals nothing or a wheel turn that scrolls an output inside a block
+ * leaves no input behind for a later clamp. Otherwise it is a clamp: the
+ * list puts the view back at the bottom and keeps following. A
+ * scroll up to a bottom that has not moved still leaves it whoever made it,
+ * as a script that sets the position does. A clamp whose shrink the next
+ * change undid exactly leaves the bottom unmoved and so still reads as
+ * leaving.
+ *
+ * A key that scrolls the list up (Page Up, Arrow Up, Home, Shift+Space)
+ * leaves the bottom at once, before the list scrolls, so new content that
+ * grows meanwhile does not pull the view back down.
+ *
  * The reader comes back to the bottom by a scroll that ends within
  * `FOLLOW_THRESHOLD` of it, or by a wheel turn that would reach it. The
  * wheel needs its own check because the scroll event alone can miss the
@@ -286,6 +316,7 @@ export const useMessageList = ({
   scrollMargin,
   composerStack,
   onBottomChange,
+  canKeepInPlace,
   jump,
   onJumped,
 }: {
@@ -295,6 +326,7 @@ export const useMessageList = ({
   readonly scrollMargin: number;
   readonly composerStack: HTMLElement | null;
   readonly onBottomChange: (atBottom: boolean) => void;
+  readonly canKeepInPlace?: ((index: number) => boolean) | undefined;
   readonly jump?: MessageJump | undefined;
   readonly onJumped?: (() => void) | undefined;
 }): MessageList => {
@@ -304,8 +336,34 @@ export const useMessageList = ({
   // True while the reader is at the bottom. The list opens there.
   const followingRef = useRef(true);
   // Where the view was at the last scroll event, to tell a scroll up from a
-  // scroll down.
+  // scroll down, and where the bottom was then (`scrollHeight - clientHeight`),
+  // to tell whether the content changed height since.
   const lastScrollTopRef = useRef(0);
+  const lastBottomRef = useRef(0);
+  // The reader's own input, which `noteScroll` reads to tell their scroll up
+  // from the browser's clamp (see the listeners that set them below):
+  // `readerMovedRef` counts the frames left in which a wheel turn up or the
+  // focus moving into the list explains a scroll up (`READER_INPUT_FRAMES`),
+  // so input that scrolls nothing, such as the focus moving to a control
+  // already in view, does not make a later clamp read as the reader;
+  // `readerHoldsRef` is true while a pointer or a finger is down in the list.
+  const readerMovedRef = useRef(0);
+  const readerHoldsRef = useRef(false);
+  // The blocks drawn at the last commit, with where each started, and how
+  // many blocks the list had then and the key of its first.
+  const drawnRef = useRef<{
+    readonly count: number;
+    readonly firstKey: string | undefined;
+    readonly items: readonly VirtualItem[];
+  }>(undefined);
+  // Where the view was when this commit's render moved it for blocks added
+  // above, so a render React runs twice works out the same place.
+  const movedFromRef = useRef<number>(undefined);
+  // The index of the block a move kept in place below the top of the view,
+  // while it is in view. The blocks drawn above it in the view are new, at
+  // their estimated heights; when they are measured, the view moves by the
+  // difference, as it does for blocks above the view, so the block stays put.
+  const keptIndexRef = useRef<number>(undefined);
   const jumpPosition = jump?.position;
   const jumpIndex = jump?.index;
 
@@ -340,6 +398,87 @@ export const useMessageList = ({
     },
   });
 
+  // Blocks added above the view, such as a thread's earlier turns or a
+  // conversation's earlier messages, leave the blocks on screen where they
+  // were. The view's new place is worked out here, in the render that adds
+  // them, so the virtualizer draws the blocks the reader sees rather than the
+  // ones at the old place. The blocks on screen then stay mounted: a fold the
+  // reader opened stays open, and the focus stays put. The layout effect
+  // below moves the view there before the browser paints.
+  //
+  // The block kept in place is the first block drawn at the last commit,
+  // from the top of the view down, that is still in the list and that
+  // `canKeepInPlace` allows: a block keyed by what it draws, whose place
+  // among the others never changes. So a reader at the top stays with what
+  // they were reading, and a reader inside a tall last reply stays inside
+  // it. A conversation's day stamp is keyed by its day, so it goes up above
+  // the earlier messages of that day when they arrive; keeping it would move
+  // the reader to them, so the conversation does not allow it. A block that
+  // goes away, such as the "Reading earlier turns…" line, is no longer in
+  // the list. The virtualizer's own `anchorTo: "end"` keeps the block at the
+  // top of the view whatever it is, which is why it is not used.
+  /** Moves the view for a block that changes height above the block a move kept in place. */
+  const adjustAboveKeptBlock = (item: VirtualItem): boolean => item.index < keptIndexRef.current!;
+
+  /** Ends keeping that block in place: blocks that change height move the view as they do without it. */
+  const releaseKeptBlock = (): void => {
+    if (keptIndexRef.current === undefined) return;
+    keptIndexRef.current = undefined;
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = followingRef.current
+      ? skipSizeCompensation
+      : undefined;
+  };
+
+  const drawn = drawnRef.current;
+  const offset = movedFromRef.current ?? virtualizer.scrollOffset;
+  if (
+    offset !== null &&
+    drawn !== undefined &&
+    (drawn.count !== count || drawn.firstKey !== (count === 0 ? undefined : getItemKey(0)))
+  ) {
+    // The kept block's index is out of date once the blocks change.
+    releaseKeptBlock();
+    const indexes = new Map<VirtualItem["key"], number>();
+    for (let index = 0; index < count; index += 1) indexes.set(getItemKey(index), index);
+    const kept = drawn.items.find((item) => {
+      const index = indexes.get(item.key);
+      return item.end > offset && index !== undefined && (canKeepInPlace?.(index) ?? true);
+    });
+    if (kept !== undefined) {
+      // Brings the cached starts up to date with the new blocks.
+      virtualizer.getTotalSize();
+      const start = virtualizer.measurementsCache[indexes.get(kept.key)!]!.start;
+      const to = Math.max(0, start + offset - kept.start);
+      if (to !== offset) {
+        virtualizer.scrollOffset = to;
+        movedFromRef.current = offset;
+        // Set before React attaches the new blocks, which measures them.
+        if (kept.start > offset && !followingRef.current) {
+          keptIndexRef.current = indexes.get(kept.key)!;
+          virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjustAboveKeptBlock;
+        }
+      }
+    }
+  }
+
+  // After every commit: moves the view where the render above put it, and
+  // notes the blocks drawn. There is deliberately no dependency array.
+  useLayoutEffect(() => {
+    if (movedFromRef.current !== undefined) {
+      const scroller = scrollRef.current!;
+      // The virtualizer's place, which also holds the moves it made for the
+      // blocks it measured as React attached them.
+      scroller.scrollTop = virtualizer.scrollOffset!;
+      noteView(scroller);
+      movedFromRef.current = undefined;
+    }
+    drawnRef.current = {
+      count,
+      firstKey: count === 0 ? undefined : getItemKey(0),
+      items: virtualizer.getVirtualItems(),
+    };
+  });
+
   // After every commit, makes the virtualizer stop observing the blocks that
   // React removed. Its own cleanup runs while the last removed block is still
   // attached, so that block stays observed. Its size then drops to zero in the
@@ -370,10 +509,17 @@ export const useMessageList = ({
   const setFollowing = (following: boolean): void => {
     if (following === followingRef.current) return;
     followingRef.current = following;
+    keptIndexRef.current = undefined;
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = following
       ? skipSizeCompensation
       : undefined;
     onBottomChange(following);
+  };
+
+  /** Notes where the view and the bottom are now, for the next scroll event to compare with. */
+  const noteView = (scroller: HTMLElement): void => {
+    lastScrollTopRef.current = scroller.scrollTop;
+    lastBottomRef.current = scroller.scrollHeight - scroller.clientHeight;
   };
 
   // One observer for everything that moves the bottom:
@@ -405,7 +551,7 @@ export const useMessageList = ({
         // Noted here too, because the scroll event of this scroll can be
         // merged with a later one: a jump up right after it must still
         // count as a scroll up.
-        lastScrollTopRef.current = scroller.scrollTop;
+        noteView(scroller);
       }
     });
     observer.observe(scroller);
@@ -447,6 +593,97 @@ export const useMessageList = ({
     };
   }, []);
 
+  // The reader's own input that scrolls the list up, which `noteScroll` needs
+  // to tell the reader's scroll up from the browser's clamp (a key that
+  // scrolls up leaves the bottom at once instead, see `leaveOnScrollKey`):
+  // - a wheel turn up;
+  // - the focus moving into the list, which the browser scrolls to reveal;
+  // - a pointer or a finger held down in the list: on the scroll bar,
+  //   dragging a selection past the edge, or a touch.
+  useEffect(() => {
+    const scroller = scrollRef.current!;
+    let fadeFrame = 0;
+    const fade = (): void => {
+      readerMovedRef.current -= 1;
+      if (readerMovedRef.current > 0) fadeFrame = requestAnimationFrame(fade);
+    };
+    const noteMove = (): void => {
+      if (readerMovedRef.current === 0) fadeFrame = requestAnimationFrame(fade);
+      readerMovedRef.current = READER_INPUT_FRAMES;
+    };
+    const noteWheel = (event: WheelEvent): void => {
+      if (event.deltaY < 0) noteMove();
+    };
+    const hold = (): void => {
+      readerHoldsRef.current = true;
+    };
+    const release = (): void => {
+      readerHoldsRef.current = false;
+    };
+    scroller.addEventListener("wheel", noteWheel, { passive: true });
+    scroller.addEventListener("focusin", noteMove);
+    scroller.addEventListener("pointerdown", hold);
+    scroller.addEventListener("touchstart", hold, { passive: true });
+    window.addEventListener("pointerup", release);
+    window.addEventListener("touchend", release);
+    window.addEventListener("touchcancel", release);
+    return () => {
+      cancelAnimationFrame(fadeFrame);
+      scroller.removeEventListener("wheel", noteWheel);
+      scroller.removeEventListener("focusin", noteMove);
+      scroller.removeEventListener("pointerdown", hold);
+      scroller.removeEventListener("touchstart", hold);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("touchend", release);
+      window.removeEventListener("touchcancel", release);
+    };
+  }, []);
+
+  // Where the last press in the window landed. With nothing focused, the
+  // keyboard scrolls the scrolling element pressed last, and nothing before
+  // the first press.
+  const lastPressRef = useRef<Element | null>(null);
+
+  // A key that scrolls the list up leaves the bottom before the list scrolls,
+  // as a click on a control that holds the place does. Otherwise the observer,
+  // which puts the view at the bottom after each layout while the list
+  // follows, cancels the browser's smooth scroll as soon as streamed content
+  // grows. Only a key that scrolls this list counts: the focus is in the list,
+  // or nothing is focused and the last press was in the list. A key in the
+  // composer or another field, in a box that scrolls inside the list, or one a
+  // control handled, does not scroll the list, and nor does Shift+Space on a
+  // focused button or summary, which presses it.
+  const leaveOnScrollKey = useEffectEvent((event: KeyboardEvent): void => {
+    const scrollsUp =
+      event.key === "PageUp" ||
+      event.key === "ArrowUp" ||
+      event.key === "Home" ||
+      (event.key === " " && event.shiftKey);
+    if (!scrollsUp || event.defaultPrevented || !followingRef.current) return;
+    const scroller = scrollRef.current!;
+    if (scroller.scrollTop <= 0) return;
+    const start = event.target === document.body ? lastPressRef.current : event.target;
+    if (!(start instanceof HTMLElement) || !scroller.contains(start)) return;
+    if (start.isContentEditable || start.closest("input, textarea, select") !== null) return;
+    if (event.key === " " && start === event.target && start.closest("button, summary") !== null) {
+      return;
+    }
+    if (isInsideVerticalScroller(start, scroller)) return;
+    setFollowing(false);
+  });
+
+  useEffect(() => {
+    const notePress = (event: PointerEvent): void => {
+      lastPressRef.current = event.target instanceof Element ? event.target : null;
+    };
+    window.addEventListener("pointerdown", notePress, { capture: true });
+    window.addEventListener("keydown", leaveOnScrollKey);
+    return () => {
+      window.removeEventListener("pointerdown", notePress, { capture: true });
+      window.removeEventListener("keydown", leaveOnScrollKey);
+    };
+  }, []);
+
   // The frames a click on a control that holds the place waits for the layout
   // to settle: one for the changed content to lay out, one for the
   // virtualizer to measure the block again and the column to follow.
@@ -467,7 +704,7 @@ export const useMessageList = ({
         const atBottom =
           scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_THRESHOLD;
         if (!atBottom) return;
-        lastScrollTopRef.current = scroller.scrollTop;
+        noteView(scroller);
         setFollowing(true);
       });
     });
@@ -497,28 +734,58 @@ export const useMessageList = ({
     // the bottom. That is not the reader arriving there: the jump reconciles
     // when it ends.
     if (runRef.current !== undefined) {
-      lastScrollTopRef.current = scroller.scrollTop;
+      noteView(scroller);
       return;
     }
-    const atBottom =
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_THRESHOLD;
-    const following =
-      atBottom || (followingRef.current && scroller.scrollTop >= lastScrollTopRef.current);
-    lastScrollTopRef.current = scroller.scrollTop;
+    const bottom = scroller.scrollHeight - scroller.clientHeight;
+    const atBottom = bottom - scroller.scrollTop < FOLLOW_THRESHOLD;
+    const movedUp = scroller.scrollTop < lastScrollTopRef.current;
+    const readerScrolls = readerMovedRef.current > 0 || readerHoldsRef.current;
+    if (
+      followingRef.current &&
+      !atBottom &&
+      movedUp &&
+      bottom !== lastBottomRef.current &&
+      !readerScrolls
+    ) {
+      // The browser clamped the view when the content got shorter, and the
+      // content grew again before this event: not the reader leaving.
+      scroller.scrollTop = scroller.scrollHeight;
+      noteView(scroller);
+      return;
+    }
+    // An event that finds the view where it was last noted, such as the late
+    // event of the observer's own write, says nothing new: a list that let go
+    // of the bottom, on a key that scrolls up, stays let go until the key's
+    // scroll starts.
+    if (scroller.scrollTop === lastScrollTopRef.current) {
+      noteView(scroller);
+      return;
+    }
+    const following = atBottom || (followingRef.current && !movedUp);
+    noteView(scroller);
     setFollowing(following);
+    const keptIndex = keptIndexRef.current;
+    if (keptIndex !== undefined) {
+      const kept = virtualizer.measurementsCache[keptIndex];
+      if (
+        kept === undefined ||
+        kept.end <= scroller.scrollTop ||
+        kept.start >= scroller.scrollTop + scroller.clientHeight
+      ) {
+        releaseKeptBlock();
+      }
+    }
   };
 
   const scrollToBottom = (): void => {
     const scroller = scrollRef.current!;
     scroller.scrollTop = scroller.scrollHeight;
     // Noted at once rather than on the scroll event, so the composer
-    // expands in the same frame.
-    noteScroll();
-  };
-
-  const keepReadingPlace = (shift: number): void => {
-    if (followingRef.current) return;
-    scrollRef.current!.scrollTop += shift;
+    // expands in the same frame, and followed even when the view was at the
+    // bottom already, which `noteScroll` reads as nothing new.
+    noteView(scroller);
+    if (runRef.current === undefined) setFollowing(true);
   };
 
   const [landed, setLanded] = useState<string>();
@@ -543,7 +810,7 @@ export const useMessageList = ({
       scroller.scrollTop = wanted;
       // Noted here too, because the scroll event of this write can be merged
       // with a later one.
-      lastScrollTopRef.current = scroller.scrollTop;
+      noteView(scroller);
     }
     const inPlace =
       Math.abs(wanted - scroller.scrollTop) < 1 || Math.abs(scroller.scrollTop - before) < 1;
@@ -564,7 +831,7 @@ export const useMessageList = ({
    */
   const followFromView = (): void => {
     const scroller = scrollRef.current!;
-    lastScrollTopRef.current = scroller.scrollTop;
+    noteView(scroller);
     setFollowing(
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_THRESHOLD,
     );
@@ -703,7 +970,6 @@ export const useMessageList = ({
     showsScrollbar,
     noteScroll,
     scrollToBottom,
-    keepReadingPlace,
     landed,
   };
 };

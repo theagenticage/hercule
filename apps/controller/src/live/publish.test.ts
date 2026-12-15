@@ -126,7 +126,9 @@ describe("publishing after a commit", () => {
       }),
     );
 
-    expect(held).toEqual([{ _tag: "invalidate", ids: [kept], kind: "created" }]);
+    expect(held).toEqual([
+      { _tag: "invalidate", ids: [kept], kind: "created", linksNothing: true },
+    ]);
   });
 
   it("publishes the same mutation when its transaction commits", async () => {
@@ -145,6 +147,6 @@ describe("publishing after a commit", () => {
       }),
     );
 
-    expect(held).toEqual([{ _tag: "invalidate", ids: [id], kind: "created" }]);
+    expect(held).toEqual([{ _tag: "invalidate", ids: [id], kind: "created", linksNothing: true }]);
   });
 });

@@ -2,35 +2,45 @@
  * The Subagents surface of the side pane: every subagent of the thread,
  * running and finished, as a tree in which a subagent sits on a rail under
  * the one that started it, with a footer that sums them up (spec 14
- * §Subagents on the thread surface). Each row shows the subagent's face
- * where the web app shows a state mark, still in its pose (spec 17 §The
- * thread, Subagents).
+ * §Subagents on the thread surface). Each row is the Thread Card's agent row
+ * (#1455), with the subagent's activity or result under it, and opens the
+ * same hover card, so a subagent reads the same in both places.
  */
-import { useId, useRef, type JSX } from "react";
+import { useId, useRef, useState, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useRouteContext } from "@tanstack/react-router";
 import {
   buildSubagentTree,
   countUsedTokens,
   describeSubagentLine,
-  describeSubagentMeta,
   describeSubagentState,
   describeSubagentStop,
   formatTokenCount,
   isSubagentWaiting,
-  nameSubagent,
   readErrorMessage,
   summarizeSubagents,
   type HerculeClient,
   type SubagentNode,
 } from "@hercule/client-core";
+import {
+  describeAgentLine,
+  pickCardSession,
+  type CardSession,
+} from "@hercule/client-core/thread-card";
 import type { SessionRequest, Subagent } from "@hercule/contract";
 import { useDurationText } from "../../app/age-clock";
 import { useIsOnScreen, useScreenWatcher, type ScreenWatcher } from "../../app/screen-watcher";
 import { sessionQuery, subagentsQuery } from "../../app/queries";
 import { StopIcon } from "../../icons/stop";
+import {
+  AgentCard,
+  AgentCardContext,
+  createAgentCardStore,
+  useAgentCard,
+} from "../thread/agent-card";
+import { AgentLineBody } from "../thread/agent-line-body";
+import { useSubagentLine } from "../thread/use-subagent-line";
 import { useStopAgent } from "../use-stop-agent";
-import { SubagentFace } from "./subagent-face";
 import "./subagents-surface.css";
 
 declare module "react" {
@@ -40,8 +50,8 @@ declare module "react" {
   }
 }
 
-/** The size of each row's face, in pixels. */
-const FACE_SIZE = 22;
+/** The size of each row's mark, in pixels (agent-line-body.css). */
+const GLYPH_SIZE = 16;
 
 /** The left padding of a top-level row, in pixels. */
 const ROW_PADDING = 10;
@@ -51,15 +61,17 @@ const INDENT_STEP = 20;
 
 /**
  * How far from the left edge of a top-level row's nested list the rail runs,
- * in pixels: under the middle of the row's face, less about half the rail's
+ * in pixels: under the middle of the row's mark, less about half the rail's
  * 1.5px width so the rail is centred there. Each level adds `INDENT_STEP`.
  */
-const RAIL_X = ROW_PADDING + FACE_SIZE / 2 - 1;
+const RAIL_X = ROW_PADDING + GLYPH_SIZE / 2 - 1;
 
 /** What every row of the tree reads besides its own subagent. */
 interface TreeContext {
   readonly client: HerculeClient;
   readonly sessionId: string;
+  /** The session, as the Thread Card reads it: what its subagents run on and ask. */
+  readonly parent: CardSession;
   /** Every subagent of the session, oldest first. */
   readonly subagents: readonly Subagent[];
   readonly openRequests: readonly SessionRequest[];
@@ -91,6 +103,7 @@ export function SubagentsSurface({
   const headingId = useId();
   const scrollerRef = useRef<HTMLDivElement>(null);
   const watchScreen = useScreenWatcher(scrollerRef);
+  const [cardStore] = useState(createAgentCardStore);
 
   if (subagents.length === 0) {
     return (
@@ -108,6 +121,7 @@ export function SubagentsSurface({
   const context: TreeContext = {
     client,
     sessionId,
+    parent: pickCardSession(session),
     subagents,
     openRequests: session.openRequests,
     openSubagentId,
@@ -119,11 +133,13 @@ export function SubagentsSurface({
         <h4 id={headingId} className="subagents-section">
           Started by the main agent · {tree.length}
         </h4>
-        <ul aria-labelledby={headingId} className="subagents-tree">
-          {tree.map((node) => (
-            <SubagentRow key={node.subagent.id} node={node} depth={0} context={context} />
-          ))}
-        </ul>
+        <AgentCardContext value={cardStore}>
+          <ul aria-labelledby={headingId} className="subagents-tree">
+            {tree.map((node) => (
+              <SubagentRow key={node.subagent.id} node={node} depth={0} context={context} />
+            ))}
+          </ul>
+        </AgentCardContext>
       </div>
       {stopAgent.error === null ? null : (
         <p role="alert" className="subagents-error subagents-error--foot">
@@ -162,13 +178,15 @@ export function SubagentsSurface({
 /**
  * Renders one subagent's row, which opens its page, and under it, on a rail,
  * the rows of the subagents it started. `depth` is how many subagents sit
- * above it. A running row shows Stop while the pointer is over it or
- * keyboard focus is inside it, over its state.
+ * above it. The row is the Thread Card's agent row, with the subagent's
+ * activity, request or result on a second line; resting on it opens the
+ * same hover card. A running row shows Stop while the pointer is over it or
+ * keyboard focus is inside it, over its end.
  *
- * A running subagent's duration counts up on the app's one age clock, so it
- * draws at most once a second, and only while the row is inside the visible
- * part of the surface and the window is shown. An ended subagent's duration
- * never changes, so its row neither watches the screen nor registers a clock.
+ * A running subagent's duration counts up at the row's end on the app's one
+ * age clock, so it draws at most once a second, and only while the row is
+ * inside the visible part of the surface and the window is shown. An ended
+ * subagent's row says how long ago it ended, as the Thread Card's does.
  */
 function SubagentRow({
   node,
@@ -180,7 +198,7 @@ function SubagentRow({
   readonly context: TreeContext;
 }): JSX.Element {
   const { subagent, children } = node;
-  const { client, sessionId, subagents, openRequests } = context;
+  const { client, sessionId, parent, subagents, openRequests } = context;
   const waiting = isSubagentWaiting(subagent, openRequests);
   const running = subagent.status === "running";
   const rowRef = useRef<HTMLDivElement>(null);
@@ -192,56 +210,60 @@ function SubagentRow({
     running && onScreen,
     (now) => describeSubagentState(subagent, waiting, new Date(now)).duration,
   );
-  // The word and its hue do not depend on the time, so any moment will do,
-  // and reading the clock while rendering would make the render impure.
-  const state = describeSubagentState(subagent, waiting, new Date(subagent.startedAt));
-  const line = describeSubagentLine(subagent, openRequests);
+  const { line, providerId, modelName, modelLabel, facts } = useSubagentLine(subagent, parent);
+  const { anchor, triggerProps } = useAgentCard(subagent.id);
+  const summary = describeSubagentLine(subagent, openRequests);
   // Each row stops on its own, so a stop on its way from one row neither
   // blocks another row's Stop nor shows its failure there.
   const stopAgent = useStopAgent(client, sessionId);
   const stop = describeSubagentStop(subagent, subagents);
   const current = subagent.id === context.openSubagentId;
-  const name = nameSubagent(subagent);
+  const paddingLeft = ROW_PADDING + depth * INDENT_STEP;
 
   return (
     <li>
-      <div
-        ref={rowRef}
-        className={current ? "subagent-row is-on" : "subagent-row"}
-        style={{ paddingLeft: ROW_PADDING + depth * INDENT_STEP }}
-      >
-        <SubagentFace subagent={subagent} waiting={waiting} size={FACE_SIZE} />
-        <span className="subagent-row-body">
-          <span className="subagent-row-top">
-            {/* The link's box covers the whole row, so a click anywhere on
-                the row opens the subagent's page, while Stop stays a
-                separate button above it. */}
-            <Link
-              to="/threads/$sessionId/subagents/$subagentId"
-              params={{ sessionId, subagentId: subagent.id }}
-              aria-current={current ? "page" : undefined}
-              title={name}
-              className="subagent-row-name"
-            >
-              {name}
-            </Link>
-            <span className="subagent-row-end">
-              <span data-hue={state.hue}>{state.word} ·</span>
-              <span data-subagent-duration={subagent.id}>{duration}</span>
-            </span>
+      <div ref={rowRef} className={current ? "subagent-row is-on" : "subagent-row"}>
+        <Link
+          to="/threads/$sessionId/subagents/$subagentId"
+          params={{ sessionId, subagentId: subagent.id }}
+          aria-current={current ? "page" : undefined}
+          // The name alone names the link, as it did before the row took the
+          // Thread Card's; the description says the rest once.
+          aria-label={line.name}
+          aria-description={describeAgentLine(line, modelName)}
+          className="subagent-row-press"
+          style={{ paddingLeft }}
+          {...triggerProps}
+        >
+          <span className="subagent-row-head">
+            <AgentLineBody
+              line={line}
+              providerId={providerId}
+              modelLabel={modelLabel}
+              before={
+                running ? (
+                  <span className="agent-line-end" data-subagent-duration={subagent.id}>
+                    {duration}
+                  </span>
+                ) : null
+              }
+            />
           </span>
-          {line === null ? null : (
-            <span className="subagent-row-line" data-hue={line.hue}>
-              {line.text}
+          {summary === null ? null : (
+            <span className="subagent-row-line" data-hue={summary.hue}>
+              {summary.text}
             </span>
           )}
-          <span className="subagent-row-meta">{describeSubagentMeta(subagent)}</span>
-          {stopAgent.error === null ? null : (
-            <span role="alert" className="subagents-error">
-              {readErrorMessage(stopAgent.error)}
-            </span>
-          )}
-        </span>
+        </Link>
+        {stopAgent.error === null ? null : (
+          <span
+            role="alert"
+            className="subagents-error subagent-row-error"
+            style={{ paddingLeft: paddingLeft + GLYPH_SIZE + 10 }}
+          >
+            {readErrorMessage(stopAgent.error)}
+          </span>
+        )}
         {stop === null ? null : (
           <button
             type="button"
@@ -259,6 +281,9 @@ function SubagentRow({
           </button>
         )}
       </div>
+      {anchor === null ? null : (
+        <AgentCard line={line} providerId={providerId} anchor={anchor} facts={facts} />
+      )}
       {children.length === 0 ? null : (
         <ul
           className="subagents-tree subagents-tree--nested"
