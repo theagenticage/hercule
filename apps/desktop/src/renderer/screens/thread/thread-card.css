@@ -437,6 +437,17 @@
   gap: 8px;
   margin-left: auto;
 }
+/* The model's short label (#1459), drawn only where two agents behind one
+   mark run different models. It is a family ("Opus") or a short name ("Opus
+   5.5"), so it fits; a longer one is cut rather than taking the name's room. */
+.agent-line-model {
+  max-width: 76px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .agent-line-end {
   color: var(--faint);
   font-size: var(--t-12);

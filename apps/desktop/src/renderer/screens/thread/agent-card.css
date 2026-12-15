@@ -1,0 +1,128 @@
+/* The hover card of an agent row (agent-card.tsx). It is `.pop`'s glass
+   (menus.css), 8px to the left of the Thread Card, over the transcript, with
+   its top on the row's top; when there is no room below, its bottom sits on
+   the row's bottom instead. Its right edge is set on the element itself,
+   against the Thread Card, which the card names while it is open.
+
+   The card sits in the top layer as a popover, so the Thread Card's own
+   scrolling cannot clip it and its glass cannot trap it. A popover has no
+   other positioning than the browser's, centred with a margin, which
+   `inset: auto` and `margin: 0` remove. It is information only, so the
+   pointer passes through it to the transcript under it. */
+@position-try --agent-card-up {
+  top: auto;
+  bottom: anchor(bottom);
+}
+.agent-card {
+  inset: auto;
+  top: anchor(top);
+  margin: 0;
+  position-try-fallbacks: --agent-card-up;
+  box-sizing: border-box;
+  width: 288px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+  user-select: none;
+  font-size: var(--t-12);
+  line-height: var(--line-16);
+}
+.agent-card:not(:popover-open) {
+  display: none;
+}
+.agent-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+}
+/* The mark at its row's strength, on the name's first line. */
+.agent-card-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: var(--line-18);
+  color: var(--muted);
+}
+/* The whole name, which the row may have cut, up to three lines. */
+.agent-card-name {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: var(--t-13);
+  font-weight: var(--w-bold);
+  line-height: var(--line-18);
+}
+/* Its role, then the account and the model's full name. */
+/* It wraps rather than cuts, so a raw model id the catalog does not name
+   shows whole. */
+.agent-card-meta {
+  padding-left: 24px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.agent-card-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 24px;
+}
+.agent-card-pip {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.agent-card-state[data-tone="live"] > .agent-card-pip {
+  background: var(--live);
+}
+.agent-card-state[data-tone="need"] > .agent-card-pip {
+  background: var(--attention-ink);
+}
+.agent-card-state[data-tone="fail"] > .agent-card-pip {
+  background: var(--fail);
+}
+.agent-card-state[data-tone="need"] > .agent-card-words {
+  color: var(--attention-ink);
+}
+.agent-card-state[data-tone="fail"] > .agent-card-words {
+  color: var(--fail-ink);
+}
+.agent-card-age {
+  color: var(--muted);
+}
+.agent-card-age::before {
+  content: "· ";
+}
+/* What it is doing, asks or found: the agent's own line, up to four lines. */
+.agent-card-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 24px;
+  padding-top: 6px;
+  border-top: 1px solid var(--divider);
+}
+.agent-card-summary-label {
+  color: var(--muted);
+}
+.agent-card-summary-text {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  text-wrap: pretty;
+}
+.agent-card-facts {
+  display: flex;
+  flex-direction: column;
+  padding-left: 24px;
+  color: var(--muted);
+}
