@@ -300,14 +300,11 @@ export const CARD_RECORDS: SidebarRecords = {
 
 /**
  * The Fix thread on the Task, with everything it links. Its finished subagent
- * ran on Haiku, a model its catalog does not list, so its row draws its own
- * mark and names the model.
+ * ran on Haiku (thread-fixture.ts), so its row draws its own mark and names
+ * the model.
  */
 export const CARD_THREAD: ThreadScreenRecords = {
   ...FIX_THREAD_WITH_SUBAGENTS,
-  subagents: (FIX_THREAD_WITH_SUBAGENTS.subagents ?? []).map((subagent, index) =>
-    index === 0 ? { ...subagent, model: "claude-haiku-4-5-20251001" } : subagent,
-  ),
   session: CARD_SESSION,
   task: CARD_TASK,
   linkedEntities: CARD_ENTITIES,

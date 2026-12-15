@@ -1,5 +1,6 @@
 /**
- * The hover card of an agent row in the Thread Card (#1458): what the agent
+ * The hover card of an agent row in the Thread Card (#1458) and in the
+ * Subagents pane (#1455): what the agent
  * is called, what it runs on, where it stands, and what it is doing, asks or
  * found, so the user reads an agent without leaving their thread.
  *
@@ -184,9 +185,10 @@ function CardAge({ at }: { readonly at: string }): JSX.Element {
 
 /**
  * Renders the card of `line`, which runs on the provider `providerId`,
- * against `anchor`, the row's press: beside the Thread Card, on the side of
- * the transcript, its top on the row's top, or its bottom on the row's bottom
- * when there is no room below. `facts` are the further lines another
+ * against `anchor`, the row's press: beside the Thread Card or the side pane
+ * the row sits in, on the side of the transcript, its top on the row's top,
+ * or its bottom on the row's bottom when there is no room below. With no room
+ * beside them, as in a maximized side pane, it sits under or over the row. `facts` are the further lines another
  * thread's card shows: its subagents, and its comments that wait on the user.
  *
  * While it is mounted, it names `anchor` and the Thread Card for CSS anchor
@@ -210,7 +212,7 @@ export function AgentCard({
   const rowName = `--agent-card-row-${id}`;
   const sideName = `--agent-card-side-${id}`;
   useEffect(() => {
-    const side = anchor.closest<HTMLElement>(".thread-card") ?? anchor;
+    const side = anchor.closest<HTMLElement>(".thread-card, .side-pane") ?? anchor;
     anchor.style.setProperty("anchor-name", rowName);
     side.style.setProperty("anchor-name", sideName);
     card.current?.showPopover();

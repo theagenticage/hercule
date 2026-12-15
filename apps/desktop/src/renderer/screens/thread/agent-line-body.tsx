@@ -8,6 +8,7 @@ import { createContext, useContext, type JSX, type ReactNode } from "react";
 import type { AgentLine } from "@hercule/client-core/thread-card";
 import { useAgeLabel } from "../../app/age-clock";
 import { AgentMark } from "./agent-mark";
+import "./agent-line-body.css";
 
 /**
  * Whether the fold a row sits in is open. A fold keeps its rows drawn while

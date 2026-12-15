@@ -22,12 +22,10 @@ import {
 } from "@hercule/client-core";
 import {
   buildSiblingLine,
-  buildSubagentLine,
   describeAgentLine,
   describeCardRow,
   describeSiblingRow,
   isWebUrl,
-  labelModels,
   labelSiblingModels,
   listSiblingFacts,
   listSiblingSubagents,
@@ -64,6 +62,7 @@ import { findAgentMarkKey } from "./agent-mark";
 import { AgentLineBody, FoldOpenContext } from "./agent-line-body";
 import { useLinkedUnfolded } from "./thread-card-state";
 import { useHeldValue, useHold } from "./use-hold";
+import { useSubagentLine } from "./use-subagent-line";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -351,25 +350,7 @@ function SubagentRow({
   readonly indent: number;
   readonly actions: CardActions;
 }): JSX.Element {
-  const line = buildSubagentLine(subagent, parent);
-  const { client } = useRouteContext({ from: "/_connected" }).controller;
-  const { providerId, modelName, modelLabel } = useSuspenseQuery({
-    ...providerAccountsQuery(client),
-    select: (accounts) => {
-      const account = accounts.find((each) => each.id === parent.providerAccountId);
-      const nameOf = (model: string): string => findModelName(account, parent.harnessId, model);
-      return {
-        providerId: account?.providerId,
-        modelName: subagent.model === undefined ? undefined : nameOf(subagent.model),
-        // A subagent draws its mark only on a model other than its thread's, so the mark then says
-        // "another model" and the label says which.
-        modelLabel:
-          subagent.model === undefined || !line.drawsMark
-            ? undefined
-            : labelModels([parent.model, subagent.model], nameOf).get(subagent.model),
-      };
-    },
-  }).data;
+  const { line, providerId, modelName, modelLabel, facts } = useSubagentLine(subagent, parent);
   const { anchor, triggerProps } = useAgentCard(`subagent:${sessionId}:${subagent.id}`);
   return (
     <>
@@ -389,14 +370,11 @@ function SubagentRow({
         }
       />
       {anchor === null ? null : (
-        <AgentCard line={line} providerId={providerId} anchor={anchor} facts={NO_FACTS} />
+        <AgentCard line={line} providerId={providerId} anchor={anchor} facts={facts} />
       )}
     </>
   );
 }
-
-/** What a subagent's card shows under its state: nothing more. */
-const NO_FACTS: readonly string[] = [];
 
 /**
  * The rows of another thread's subagents, which its row read as it unfolded:
