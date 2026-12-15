@@ -8,9 +8,13 @@
  *   and three beats;
  * - beats that come a little early still draw on the beat they belong to;
  * - after a pause, the frames go on at the cap, not in a burst.
+ *
+ * It also tests how a closed Office's WebGL context is lost: never at once
+ * while the window shows, so the main thread does not wait on the GPU, and
+ * always within a bounded time.
  */
-import { describe, expect, it } from "vitest";
-import { decideFrameSlot } from "./stage";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decideFrameSlot, loseContextWhenIdle } from "./stage";
 
 /**
  * Returns how many frames a display at `hz` draws in `seconds` at a cap of
@@ -64,5 +68,134 @@ describe("decideFrameSlot", () => {
     }
 
     expect(drawnAt).toEqual([2000, 2033, 2067, 2100, 2133, 2167]);
+  });
+});
+
+/**
+ * Returns a stand-in for a WebGL2 context, as far as `loseContextWhenIdle`
+ * uses one, with the names of the calls it received in `calls`. Its GPU
+ * finishes the queued work when `finishGpu` is called, and `loseOutside`
+ * loses the context the way a GPU reset does. With `fence: false`, it makes
+ * no fence, as a context out of memory does.
+ */
+function buildFakeContext(options: { readonly fence: boolean } = { fence: true }) {
+  const calls: string[] = [];
+  let finished = false;
+  let lost = false;
+  const context = {
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+    SYNC_STATUS: 0x9114,
+    SIGNALED: 0x9119,
+    UNSIGNALED: 0x9118,
+    getExtension: (name: string) =>
+      name === "WEBGL_lose_context"
+        ? {
+            loseContext: () => {
+              calls.push("loseContext");
+              lost = true;
+            },
+          }
+        : null,
+    isContextLost: () => lost,
+    fenceSync: () => {
+      calls.push("fenceSync");
+      return options.fence ? {} : null;
+    },
+    flush: () => calls.push("flush"),
+    getSyncParameter: () => (finished ? 0x9119 : 0x9118),
+    deleteSync: () => calls.push("deleteSync"),
+  };
+  return {
+    gl: context as unknown as WebGL2RenderingContext,
+    calls,
+    finishGpu: () => {
+      finished = true;
+    },
+    loseOutside: () => {
+      lost = true;
+    },
+  };
+}
+
+describe("loseContextWhenIdle", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("loses the context only after the GPU has finished, and then stops checking", () => {
+    const { gl, calls, finishGpu } = buildFakeContext();
+
+    loseContextWhenIdle(gl);
+    vi.advanceTimersByTime(500);
+    expect(calls).toEqual(["fenceSync", "flush"]);
+
+    finishGpu();
+    vi.advanceTimersByTime(50);
+    expect(calls).toEqual(["fenceSync", "flush", "deleteSync", "loseContext"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("loses the context after 2 s when the GPU never finishes", () => {
+    const { gl, calls } = buildFakeContext();
+
+    loseContextWhenIdle(gl);
+    vi.advanceTimersByTime(1_950);
+    expect(calls).not.toContain("loseContext");
+
+    vi.advanceTimersByTime(50);
+    expect(calls).toEqual(["fenceSync", "flush", "deleteSync", "loseContext"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("loses the context at the first check at or after 2 s, even when that check comes late", () => {
+    const { gl, calls } = buildFakeContext();
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+
+    loseContextWhenIdle(gl);
+    // A busy main thread delivers the first check 2.1 s after closing.
+    now.mockReturnValue(3_100);
+    vi.advanceTimersByTime(50);
+
+    expect(calls).toEqual(["fenceSync", "flush", "deleteSync", "loseContext"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("loses the context at once when no fence can be made", () => {
+    const { gl, calls } = buildFakeContext({ fence: false });
+
+    loseContextWhenIdle(gl);
+
+    expect(calls).toEqual(["fenceSync", "loseContext"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("loses the context at once in a hidden window, and at the next check once the window hides", () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const atClose = buildFakeContext();
+    loseContextWhenIdle(atClose.gl);
+    expect(atClose.calls).toEqual(["loseContext"]);
+
+    hidden.mockReturnValue(false);
+    const whileWaiting = buildFakeContext();
+    loseContextWhenIdle(whileWaiting.gl);
+    hidden.mockReturnValue(true);
+    vi.advanceTimersByTime(50);
+    expect(whileWaiting.calls).toEqual(["fenceSync", "flush", "deleteSync", "loseContext"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops checking, and loses nothing, when the context is lost meanwhile", () => {
+    const { gl, calls, loseOutside } = buildFakeContext();
+
+    loseContextWhenIdle(gl);
+    loseOutside();
+    vi.advanceTimersByTime(50);
+
+    expect(calls).toEqual(["fenceSync", "flush"]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
