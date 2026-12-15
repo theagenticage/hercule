@@ -24,7 +24,7 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { ConnectionTypes } from "../../connections";
-import { withTransaction } from "../../db";
+import { runAfterCommitUninterruptibly, withTransaction } from "../../db";
 import { PromotionState } from "../../promotion";
 import { createInvalidStateError } from "@hercule/contract";
 import {
@@ -136,24 +136,24 @@ const make = Effect.gen(function* () {
     dispatch: (runnerId: string): Effect.Effect<void, SqlError> =>
       promotion.whenServing(
         Effect.gen(function* () {
-          const ready = yield* withTransaction(
+          yield* withTransaction(
             sql,
             Effect.gen(function* () {
               const found = yield* runners.read(runnerId);
-              if (Option.isNone(found)) return [];
+              if (Option.isNone(found)) return;
               const runner = found.value;
-              if (runner.connectivity !== "online" || runner.lifecycle !== "active") return [];
+              if (runner.connectivity !== "online" || runner.lifecycle !== "active") return;
               // Online means the socket is up, not that the runner has reported
               // its sessions yet. A start sent before that report arrives would
               // be missing from the report, so the report would mark it exited.
-              if (!(yield* connections.hasReportedSessions(runnerId))) return [];
+              if (!(yield* connections.hasReportedSessions(runnerId))) return;
               if (isDiskBelowLimit(runner.metrics, runner.diskWatermarkBytes)) {
-                return [];
+                return;
               }
               const room =
                 runner.maxConcurrentSessions - (yield* runners.runningSessions(runnerId));
-              if (room <= 0) return [];
-              return yield* sessions.claimStarts(runnerId, room, {
+              if (room <= 0) return;
+              const ready = yield* sessions.claimStarts(runnerId, room, {
                 readGithubAccount: accounts.readGithubAccount,
                 readGitIdentity: accounts.readGitIdentity,
                 requireAccountRunnable: (providerAccountId, harnessId) =>
@@ -174,18 +174,26 @@ const make = Effect.gen(function* () {
                 runner,
                 localRunnerId: localRunnerId.read(),
               });
+              // Sent after the commit: a transaction never waits on a runner,
+              // and a runner must never be told about a row that could still
+              // roll back. The sends are forked by the commit itself, so a
+              // caller interrupted as the claim commits, such as a client
+              // that hangs up, cannot leave a session `starting` with no start
+              // sent (#917). Forking is all the commit waits for.
+              yield* runAfterCommitUninterruptibly(
+                Effect.sync(() => {
+                  for (const start of ready) {
+                    runInBackground(
+                      absorbFailures(
+                        "Sending a session's start, or recording the answer to it, failed",
+                        sendStart(runnerId, start),
+                      ),
+                    );
+                  }
+                }),
+              );
             }),
           );
-          // Send after the commit: a transaction never waits on a runner, and a
-          // runner must never be told about a row that could still roll back.
-          for (const start of ready) {
-            runInBackground(
-              absorbFailures(
-                "Sending a session's start, or recording the answer to it, failed",
-                sendStart(runnerId, start),
-              ),
-            );
-          }
         }),
       ),
   };

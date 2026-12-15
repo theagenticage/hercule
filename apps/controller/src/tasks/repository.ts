@@ -1156,6 +1156,13 @@ const make = Effect.gen(function* () {
         (rows) => rows.length > 0,
       ),
 
+    /** Returns true when the Task, taken as it is, links any outside thing. */
+    hasAnyLink: (taskId: string): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql`SELECT 1 FROM task_entity_links WHERE task_id = ${uuidFromString(taskId)} LIMIT 1`,
+        (rows) => rows.length > 0,
+      ),
+
     /**
      * Removes the Task's link to `ref` and records the write on the Task
      * (`updated_at` and `revision`), like any other edit. Returns false and

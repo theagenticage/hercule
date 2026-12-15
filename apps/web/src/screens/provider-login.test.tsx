@@ -16,7 +16,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { createClient, queryKeys, type Live, type LiveQueryKey } from "@hercule/client-core";
+import {
+  createClient,
+  queryKeys,
+  type Live,
+  type LiveInvalidatePush,
+  type LiveQueryKey,
+} from "@hercule/client-core";
 import { OPENAI_IDENTITY, buildProviderAccount } from "@hercule/client-core/testing";
 import type { CapabilitySnapshot } from "@hercule/contract";
 import { useLiveInvalidation } from "../app/live-invalidation";
@@ -61,12 +67,13 @@ const SIGNED_IN = { ...SNAPSHOT, probedAt: "2026-09-14T09:12:00.000Z" };
 
 /**
  * Returns a live connection that only records subscriptions. `announce`
- * delivers a push that lists `keys`, as the controller does when a topic's
- * records change.
+ * delivers a push that lists `keys`, with the push itself, as the controller
+ * does when a topic's records change.
  */
 const buildFakeLive = (): { live: Live; announce: (keys: readonly LiveQueryKey[]) => void } => {
-  const handlers = new Set<(keys: readonly LiveQueryKey[]) => void>();
-  const subscribe = (_topic: string, handler: (keys: readonly LiveQueryKey[]) => void) => {
+  type PushHandler = (keys: readonly LiveQueryKey[], push: LiveInvalidatePush) => void;
+  const handlers = new Set<PushHandler>();
+  const subscribe = (_topic: string, handler: PushHandler) => {
     handlers.add(handler);
     return () => {
       handlers.delete(handler);
@@ -82,7 +89,7 @@ const buildFakeLive = (): { live: Live; announce: (keys: readonly LiveQueryKey[]
   return {
     live,
     announce: (keys) => {
-      for (const handler of handlers) handler(keys);
+      for (const handler of handlers) handler(keys, { ids: [], kind: "updated", derived: false });
     },
   };
 };

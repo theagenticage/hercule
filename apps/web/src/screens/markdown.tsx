@@ -42,7 +42,7 @@ const HEADINGS = {
   6: `${HEADING} font-emph text-ink`,
 } as const;
 
-const PARAGRAPH = `${STACKED} leading-relaxed`;
+export const PARAGRAPH = `${STACKED} leading-relaxed`;
 
 const LINK = "underline decoration-line underline-offset-[3px]";
 

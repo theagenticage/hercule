@@ -241,13 +241,13 @@ const buildTranscriptRow = (position: number, event: TranscriptRow["event"]): Tr
 
 /**
  * Returns the element that holds one turn's whole answer: the prose blocks
- * and, while the agent is typing, the live tail next to them. `inside` can be
- * a block or the tail, because they are siblings in that element. Fails the
- * test when `inside` is neither a paragraph nor the live tail.
+ * and, while the agent is typing, the paragraph being written after them.
+ * `inside` is a paragraph, finished or being written, because they are
+ * siblings in that element. Fails the test when `inside` is in no paragraph.
  */
 const findAnswerArea = (inside: HTMLElement): HTMLElement => {
-  const paragraph = inside.tagName === "SPAN" ? inside : inside.closest("p");
-  expect(paragraph, "the answer is neither a paragraph nor the live tail").not.toBeNull();
+  const paragraph = inside.closest("p");
+  expect(paragraph, "the answer is not in a paragraph").not.toBeNull();
   return paragraph!.parentElement as HTMLElement;
 };
 
@@ -1040,36 +1040,165 @@ describe("Thread: token tap", () => {
     expect(answer.textContent).toBe("Hello world");
   });
 
-  it("removes a coalesced :stream row's text from a still-open item's tail, and keeps showing the taps after it", async () => {
+  it("keeps a word the 4KB :stream row cut in two whole, in the paragraph being written", async () => {
     // The store also flushes a `content.delta` row once 4KB of deltas build
-    // up, while the item is still open. Taps arrive before the row that holds
-    // their text, so when the row lands the tail holds the row's text and
-    // some text after it. The row's text leaves the tail and shows as prose;
-    // the rest stays in the tail. Any answer longer than 4KB goes through
-    // this path. Spec 04 §Streaming deltas are coalesced owns the rule.
+    // up, while the item is still open, and the cut falls anywhere, even
+    // inside a word. Taps arrive before the row that holds their text, so when
+    // the row lands the tail holds the row's text and some text after it. The
+    // row's text leaves the tail, and the stored text and the rest of the tail
+    // show as one paragraph. Spec 04 §Streaming deltas are coalesced owns the
+    // rule. A regression test for #292.
     const { runFrame } = stubFrames();
     const busy = buildSession({ status: "busy" });
     const { live } = await openApp(busy, buildOpenTurnRows());
     await startAssistantMessage(live);
 
-    pushAssistantTap(live, "Hello world, ag");
+    pushAssistantTap(live, "Intro.\n\nHello wor");
     await settle();
     runFrame();
-    await screen.findByText("Hello world, ag");
+    const answer = findAnswerArea(await screen.findByText("Hello wor", { selector: "p" }));
 
-    // The flush row alone: no `item.completed`, so a4 is still the open item.
-    pushRows(live, [buildAssistantTextRow(4, "Hello world")]);
+    // The row changes nothing on screen when it lands, so no query can wait
+    // for it. The cache tells React about new rows in a zero-delay timeout:
+    // with that timeout faked, flushing it renders the rows at a known point.
+    // Until then the hook paints nothing, by design, so a tap's frame before
+    // the render would paint nothing either.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // The flush row alone: no `item.completed`, so a4 is still the open item.
+      pushRows(live, [buildAssistantTextRow(4, "Intro.\n\nHel")]);
+      await settle();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      // Stored "Hel" and the tail's "lo wor" are one word in one paragraph.
+      expect(screen.getByText("Hello wor", { selector: "p" })).toBe(answer.lastElementChild);
 
-    const answer = findAnswerArea(await screen.findByText("Hello world", { selector: "p" }));
-    expect(answer.querySelector("span")?.textContent).toBe(", ag");
+      pushAssistantTap(live, "ld, again");
+      await settle();
+      runFrame();
 
-    pushAssistantTap(live, "ain");
+      // The text the row took over from the tail is neither repeated nor split.
+      expect(screen.getByText("Hello world, again", { selector: "p" })).toBeDefined();
+      expect(answer.textContent).toBe("Intro.Hello world, again");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("draws each finished paragraph as markdown, and only the paragraph being written as plain text", async () => {
+    const { runFrame } = stubFrames();
+    const busy = buildSession({ status: "busy" });
+    const { live } = await openApp(busy, buildOpenTurnRows());
+    await startAssistantMessage(live);
+
+    pushAssistantTap(live, "A **bold** start.\n\n- one\n- tw");
     await settle();
     runFrame();
 
-    // The row's text, then the taps that came after it. The text that the
-    // row took over from the tail is not repeated.
-    expect(answer.textContent).toBe("Hello world, again");
+    expect((await screen.findByText("bold")).tagName).toBe("STRONG");
+    expect(
+      screen.getByText("- one - tw", { selector: "p", collapseWhitespace: true }),
+    ).toBeDefined();
+    expect(screen.queryByRole("listitem")).toBeNull();
+
+    pushAssistantTap(live, "o\n\nNext **step**");
+    await settle();
+    runFrame();
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+        "one",
+        "two",
+      ]);
+    });
+    expect(screen.getByText("Next **step**", { selector: "p" })).toBeDefined();
+
+    // When the message completes, only its last paragraph turns into markdown.
+    pushRows(live, [
+      buildAssistantTextRow(4, "A **bold** start.\n\n- one\n- two\n\nNext **step**"),
+      buildAssistantCompletionRow(5),
+    ]);
+    expect((await screen.findByText("step")).tagName).toBe("STRONG");
+    expect(screen.queryByText(/\*\*/)).toBeNull();
+  });
+
+  it("draws a code block still being written as plain text, blank lines and all, until its fence closes", async () => {
+    // A blank line inside a fence does not finish a paragraph, so the block
+    // never shows half as code and half as prose, and is never coloured
+    // before it is finished.
+    const { runFrame } = stubFrames();
+    const busy = buildSession({ status: "busy" });
+    const { live } = await openApp(busy, buildOpenTurnRows());
+    await startAssistantMessage(live);
+    const column = findProseColumn(await screen.findByText("Say hi"));
+
+    pushAssistantTap(live, "Run:\n\n```sh\nmake\n\nmake te");
+    await settle();
+    runFrame();
+
+    await screen.findByText("Run:", { selector: "p" });
+    expect(column.querySelector("pre")).toBeNull();
+    expect(screen.getByText(/^```sh/, { selector: "p" }).textContent).toBe(
+      "```sh\nmake\n\nmake te",
+    );
+
+    pushAssistantTap(live, "st\n```\n\nDone");
+    await settle();
+    runFrame();
+
+    await waitFor(() => {
+      expect(column.querySelector("pre code")?.textContent).toBe("make\n\nmake test");
+    });
+    expect(screen.getByText("Done", { selector: "p" })).toBeDefined();
+  });
+
+  it("follows a reader at the bottom when a tap finishes a whole paragraph, though the paragraph being written stays empty", async () => {
+    // "New paragraph.\n\n" settles at once: the finished paragraphs grow, and
+    // the paragraph being written is empty before and after. The column grew
+    // through a React render of the turn alone, so the follow must come from
+    // the paint after that render, not from a change in the open text.
+    const geometry = fakeMainScrollGeometry();
+    try {
+      const { runFrame } = stubFrames();
+      const { live } = await openApp(buildSession({ status: "busy" }), buildOpenTurnRows());
+      await startAssistantMessage(live);
+      geometry.set({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 });
+      geometry.scroll();
+      await settle();
+
+      geometry.set({ scrollTop: 900, scrollHeight: 1200, clientHeight: 100 });
+      pushAssistantTap(live, "New paragraph.\n\n");
+      await settle();
+      runFrame();
+
+      await screen.findByText("New paragraph.", { selector: "p" });
+      expect(geometry.readScrollTop()).toBe(1200 - 100);
+    } finally {
+      geometry.restore();
+    }
+  });
+
+  it("leaves a reader who scrolled up where they are when a tap finishes a whole paragraph", async () => {
+    const geometry = fakeMainScrollGeometry();
+    try {
+      const { runFrame } = stubFrames();
+      const { live } = await openApp(buildSession({ status: "busy" }), buildOpenTurnRows());
+      await startAssistantMessage(live);
+      geometry.set({ scrollTop: 0, scrollHeight: 1000, clientHeight: 100 });
+      geometry.scroll();
+      await settle();
+
+      geometry.set({ scrollTop: 0, scrollHeight: 1200, clientHeight: 100 });
+      pushAssistantTap(live, "New paragraph.\n\n");
+      await settle();
+      runFrame();
+
+      await screen.findByText("New paragraph.", { selector: "p" });
+      expect(geometry.readScrollTop()).toBe(0);
+    } finally {
+      geometry.restore();
+    }
   });
 
   it("paints no tail for an item already open at mount, and shows its text when its rows land", async () => {
@@ -1820,6 +1949,57 @@ describe("Thread: input queue", () => {
     ).toBe(true);
   });
 
+  it.each([
+    { controller: "a controller that filters by status", filters: true, served: 2 },
+    { controller: "an older controller that ignores the filter", filters: false, served: 500 },
+  ])(
+    "shows the queued inputs, in the order they will run, on a thread whose input history is longer than one page, from $controller",
+    async ({ filters, served }) => {
+      // 500 delivered inputs, then two queued ones: one more than a page holds.
+      const minute = (index: number): string =>
+        new Date(Date.parse("2026-09-01T00:00:00.000Z") + index * 60_000).toISOString();
+      const history = [
+        ...Array.from({ length: 500 }, (_, index) =>
+          buildQueuedInput({
+            id: `01900000-0000-7000-8000-${String(index).padStart(12, "0")}`,
+            text: `Delivered message ${String(index + 1)}`,
+            status: "delivered",
+            createdAt: minute(index),
+            sentAt: minute(index),
+            deliveredAt: minute(index),
+          }),
+        ),
+        buildQueuedInput({ id: `${INPUT_ID.slice(0, -1)}a`, createdAt: minute(500) }),
+        buildQueuedInput({ text: "Then run the migration", createdAt: minute(501) }),
+      ];
+      // Pages the history as the controller does: only the inputs in the asked
+      // status when it knows the filter, oldest first unless the read sorts by
+      // `createdAt:desc`, at most `limit` rows.
+      const pages: number[] = [];
+      await openApp(buildSession({ status: "busy" }), buildTwoCompletedTurns(), {
+        [`GET /api/v1/sessions/${SESSION_ID}/inputs`]: (call) => {
+          const search = new URLSearchParams(call.search);
+          const status = filters ? search.get("status") : null;
+          const matching =
+            status === null ? history : history.filter((input) => input.status === status);
+          const ordered = search.getAll("sort").includes("createdAt:desc")
+            ? [...matching].reverse()
+            : matching;
+          const items = ordered.slice(0, Number(search.get("limit") ?? 50));
+          pages.push(items.length);
+          return { body: { items } };
+        },
+      });
+
+      const first = await screen.findByText("Also check the logs");
+      const second = screen.getByText("Then run the migration");
+      expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(screen.getAllByRole("button", { name: /steer/i })).toHaveLength(2);
+      // The page carries the queued inputs alone, not the delivered history.
+      expect(pages[0]).toBe(served);
+    },
+  );
+
   it("calls steer and removes the row from the list once the result is steered", async () => {
     const user = userEvent.setup();
     // The stub empties the list once steer has actually been called, not
@@ -2026,6 +2206,68 @@ describe("Thread: an exited thread that can be resumed", () => {
     // Nothing offers to steer or cancel a message the runner already has.
     expect(screen.queryByRole("button", { name: /steer/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /cancel/i })).toBeNull();
+  });
+});
+
+describe("Thread: a message on its way that reaches the transcript", () => {
+  // The inputs read below always answers the input as queued and handed to
+  // the runner: it is held, as when the transcript's row arrives before the
+  // next read of the inputs. Only the row can end the "sending…" bubble.
+  const SENT = buildQueuedInput({
+    text: "What about the tests?",
+    sentAt: "2026-09-08T10:02:00.010Z",
+  });
+  const TRANSCRIPT = buildTwoCompletedTurns();
+
+  /** Opens the idle thread with `SENT` on its way, and pushes `rows` on its stream once subscribed. */
+  const openAndPush = async (rows: readonly TranscriptRow[]): Promise<void> => {
+    const { live } = await openApp(buildSession({ status: "idle" }), TRANSCRIPT, {
+      [`GET /api/v1/sessions/${SESSION_ID}/inputs`]: { body: { items: [SENT] } },
+    });
+    // An earlier message with the same words does not stand in for this one.
+    expect(await screen.findByText("sending…")).toBeDefined();
+    expect(screen.getAllByText("What about the tests?")).toHaveLength(2);
+    await waitFor(() => {
+      expect(live.topics()).toContain(buildSessionStreamTopic(SESSION_ID));
+    });
+    act(() => {
+      live.push(buildSessionStreamTopic(SESSION_ID), {
+        _tag: "delta",
+        items: rows,
+        cursor: String(rows.at(-1)!.position),
+      });
+    });
+  };
+
+  /** Returns the rows of the turn `SENT` opens, its message's detail extended by `detail`. */
+  const buildSentTurn = (detail: Readonly<Record<string, unknown>>): TranscriptRow[] =>
+    [
+      ...buildTurnStart("t3", "2026-09-08T10:02:01.000Z"),
+      ...buildUserMessage("t3", "2026-09-08T10:02:01.100Z", "u3", SENT.text, detail),
+    ].map((event, index) =>
+      buildTranscriptRow(TRANSCRIPT.length + index, {
+        ...event,
+        eventId: `e${TRANSCRIPT.length + index}`,
+      }),
+    );
+
+  it("draws the message once, from the transcript, as soon as its row names the input", async () => {
+    await openAndPush(buildSentTurn({ inputId: SENT.id }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("sending…")).toBeNull();
+    });
+    // The earlier message and the one just delivered, each once.
+    expect(screen.getAllByText("What about the tests?")).toHaveLength(2);
+  });
+
+  it("keeps the bubble while the inputs read it queued when the row names no input, as an older runner writes it", async () => {
+    await openAndPush(buildSentTurn({}));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("What about the tests?")).toHaveLength(3);
+    });
+    expect(screen.getByText("sending…")).toBeDefined();
   });
 });
 

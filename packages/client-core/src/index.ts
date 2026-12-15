@@ -402,22 +402,28 @@ export {
   onAwaitingFirstPushChange,
   subscribeAwaitingFirstPush,
 } from "./live/first-push";
+export { writeSessionActivity } from "./live/session-activity";
+export { invalidateForWorkspacePush } from "./live/workspace-push";
+export { invalidateForSessionPush } from "./live/session-list-push";
 export { readEveryPage } from "./read-every-page";
 export { isAnswerSendRunning, isMutationRunning } from "./mutation-running";
 export { queryKeys, buildQueryKeys, type LiveQueryKey } from "./live/keys";
 export { buildFetchIdentityProbe, detectLocalRunner } from "./local-runner";
 export {
   buildBoundActionRows,
+  chooseNotificationDestination,
   chooseNotificationMark,
   describeProducer,
   describeFailedBuildCount,
   describeResolution,
   formatDescribeLine,
   formatUnseenCount,
+  isAnsweredInThread,
   isNotificationMuted,
   parseMuteKind,
   toggleMuteKey,
   type BoundActionRow,
+  type NotificationDestination,
   type NotificationMark,
 } from "./notifications";
 export { parsePluginId } from "./plugin-id";
@@ -457,6 +463,7 @@ export {
   type SignalAnswerStyle,
 } from "./signal-answers";
 export { listUrgentSignals, type UrgentSignal } from "./urgent-signals";
+export { listTurnResults, type TurnResult } from "./turn-results";
 export { describeIgnoreRuleCatches, listPluginIgnoreRules } from "./ignore-rules";
 export { describeRefusalReason } from "./plugin-refusal";
 export { describeCapacity, listQueuedSessions, RUNNING_STATUSES } from "./runner-capacity";
@@ -831,6 +838,7 @@ export { describeModelRow } from "./threads/model-menu-details";
 export { findOpenItem } from "./threads/open-item";
 export {
   canSteerQueuedInputs,
+  dropInputsInTranscript,
   splitQueuedInputs,
   type QueuedInputPlaces,
 } from "./threads/queued-inputs";
@@ -849,12 +857,14 @@ export {
   type ThreadRowStatus,
 } from "./threads/pose";
 export { createTailBuffer } from "./threads/tail-buffer";
-export { splitStreamingText } from "./threads/streaming-text";
+export { splitStreamingText, splitTurnProse } from "./threads/streaming-text";
 export { buildStreamCursor, decideStreamDelivery, decideTapDelivery } from "./threads/thread-live";
 export {
   classifyTranscriptPage,
+  collectLatestTurns,
   findTranscriptAfterPosition,
   mergeTranscript,
+  type TranscriptExtent,
 } from "./threads/transcript";
 export { isThreadCopy, ThreadCopy } from "./threads/thread-copy";
 export {
@@ -1094,7 +1104,8 @@ export {
   type SenderReading,
   waitForOptionalReads,
 } from "./threads/sender";
-export { HELD_EVENT_PREVIEW_LIMIT, UNSEEN_COUNT_READ_LIMIT } from "./read-limits";
+export { HELD_EVENT_PREVIEW_LIMIT } from "./read-limits";
+export { readUnseenNotificationCount, type NotificationCountClient } from "./notification-count";
 export {
   resolveBrowserTimezone,
   resolveDisplayTimezone,

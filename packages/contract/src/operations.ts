@@ -245,6 +245,11 @@ const TABLE = {
     method: "GET",
     path: "/api/v1/notifications",
   },
+  "notification.count": {
+    requires: "notification.read",
+    method: "GET",
+    path: "/api/v1/notifications/count",
+  },
   "notification.read": {
     requires: "notification.read",
     method: "GET",
@@ -440,12 +445,12 @@ const TABLE = {
     path: "/api/v1/external-entities/add-to-work",
   },
   "externalEntity.link": {
-    requires: "task.update",
+    requires: "entity.link",
     method: "POST",
     path: "/api/v1/external-entities/links",
   },
   "externalEntity.unlink": {
-    requires: "task.update",
+    requires: "entity.link",
     method: "POST",
     path: "/api/v1/external-entities/links/remove",
   },
@@ -627,6 +632,12 @@ const TABLE = {
   "run.cancel": { requires: "run.write", method: "POST", path: "/api/v1/runs/:id/cancel" },
   // A re-run starts a run, so it needs the grant that starting one needs.
   "run.rerun": { requires: "run.start", method: "POST", path: "/api/v1/runs/:id/rerun" },
+
+  // Triage is the user's: setting it up makes a profile that holds
+  // `entity.link`, a grant only the user gives. The service refuses sessions.
+  "triage.read": { requires: "workflow.read", method: "GET", path: "/api/v1/triage" },
+  "triage.setUp": { requires: "workflow.write", method: "POST", path: "/api/v1/triage/set-up" },
+  "triage.update": { requires: "workflow.write", method: "PATCH", path: "/api/v1/triage" },
 
   // Every trigger belongs to a workflow, so listing triggers needs the workflow
   // read grant. Triggers have no grant family of their own.
