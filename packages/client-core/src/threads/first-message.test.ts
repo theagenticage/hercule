@@ -116,16 +116,29 @@ describe("splitSendingTexts", () => {
     expect(plain).toEqual({ text: SENT });
   });
 
-  it("folds the first input in the moment after its message reached the transcript", () => {
+  it("folds the first input in the moment after an older runner's message, which names no input, reached the transcript", () => {
     expect(splitSendingTexts([buildMessageRow("u1", "t1", SENT)], [first])[0]).toMatchObject(
       FOLDED,
     );
+  });
+
+  it("keeps a later input with the same words as text when the first message names another input", () => {
+    const named = buildMessageRow("u1", "t1", SENT);
+    const row = { ...named, event: { ...named.event, detail: { text: SENT, inputId: "in-0" } } };
+    expect(splitSendingTexts([row], [second])).toEqual([{ text: SENT }]);
   });
 
   it("keeps a later input as text when the transcript's first message differs from it", () => {
     const later = buildSendingInput("in-3", `Another.\n\n${BLOCK}`);
     expect(splitSendingTexts([buildMessageRow("u1", "t1", SENT)], [later])).toEqual([
       { text: later.text },
+    ]);
+  });
+
+  it("keeps every sending input as text while the rows are only the latest turns, which say nothing of the session's first message", () => {
+    expect(splitSendingTexts([], [first], "latestTurns")).toEqual([{ text: SENT }]);
+    expect(splitSendingTexts([buildMessageRow("u1", "t1", SENT)], [first], "latestTurns")).toEqual([
+      { text: SENT },
     ]);
   });
 

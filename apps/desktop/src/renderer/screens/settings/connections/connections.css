@@ -167,18 +167,28 @@
   color: var(--fail-ink);
   font-weight: var(--w-medium);
 }
+/* Not in the book: the warning an event source left, about something the
+   user should check by hand, such as a time it was not connected. It is the
+   user's to act on, so it takes the amber of what waits on the user. */
+.connection-list .health--attention {
+  color: var(--you-ink);
+  font-weight: var(--w-medium);
+}
 /* Not in the book, whose status detail is short. Here it is the controller's
-   error message, of any length, and the user needs all of it, so it wraps
-   instead of ending in an ellipsis. The dot floats beside the first line,
-   centred on it, so the lines after it start under the dot, at the same left
-   edge as the rest of the row's text. On one line this draws as the book's
-   flex row does: the dot centred, then 8px, then the text. */
-.connection-list .health--fail {
+   error message or the source's warning, of any length, and the user needs
+   all of it, so it wraps instead of ending in an ellipsis. The dot floats
+   beside the first line, centred on it, so the lines after it start under
+   the dot, at the same left edge as the rest of the row's text. On one line
+   this draws as the book's flex row does: the dot centred, then 8px, then
+   the text. */
+.connection-list .health--fail,
+.connection-list .health--attention {
   display: block;
   overflow-wrap: anywhere;
   white-space: normal;
 }
-.connection-list .health--fail > .dot {
+.connection-list .health--fail > .dot,
+.connection-list .health--attention > .dot {
   float: left;
   margin: calc((1lh - 7px) / 2) 8px 0 0;
 }

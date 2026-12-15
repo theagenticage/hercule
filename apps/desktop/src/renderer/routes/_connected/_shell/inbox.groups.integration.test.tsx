@@ -131,7 +131,7 @@ describe("T on a group", () => {
 });
 
 describe("L on a selection", () => {
-  it("links the selected things from the first in one call, and Undo unlinks only what the call created", async () => {
+  it("links the selected things from the first in one call, and Undo unlinks only what the call created, as an undo", async () => {
     const inbox = defaultInbox();
     const { user, calls } = await (async () => {
       const opened = await openInbox(inbox, {
@@ -158,8 +158,9 @@ describe("L on a selection", () => {
     await pressUndo(user);
 
     await waitForUndoLine("Unlinked. The sources were never told.");
+    // `undoesLink` keeps an agent's link of the same pair: undoing a link is not "Not related".
     expect(callsTo(calls, UNLINK).map((call) => call.body)).toEqual([
-      { fromRef: SLOTS.ref, toRefs: [LOYALTY.ref] },
+      { fromRef: SLOTS.ref, toRefs: [LOYALTY.ref], undoesLink: true },
     ]);
   });
 });
