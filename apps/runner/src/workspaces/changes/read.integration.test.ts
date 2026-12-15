@@ -56,24 +56,30 @@ vi.mock("./safe-open", async (importOriginal) => {
   };
 });
 
-/** The paths whose patch git is made to fail on, while recording; every other git command runs for real. */
-const patchFailures = vi.hoisted(() => ({ paths: [] as Array<string> }));
+/**
+ * The paths whose patch git is made to fail on, and how many git runs read a
+ * patch; every git command still runs for real, but for those failures.
+ */
+const patchRuns = vi.hoisted(() => ({ failingPaths: [] as Array<string>, count: 0 }));
 
 vi.mock("../git", async (importOriginal) => {
   const original = await importOriginal<typeof import("../git")>();
   return {
     ...original,
-    runBoundedGit: (...call: Parameters<typeof original.runBoundedGit>) =>
-      call[0].includes("--patch") &&
-      patchFailures.paths.some((path) => call[0].includes(`:(literal)${path}`))
+    runBoundedGit: (...call: Parameters<typeof original.runBoundedGit>) => {
+      if (!call[0].includes("--patch")) return original.runBoundedGit(...call);
+      patchRuns.count += 1;
+      return patchRuns.failingPaths.some((path) => call[0].includes(`:(literal)${path}`))
         ? Effect.fail(new Error("git could not read the patch."))
-        : original.runBoundedGit(...call),
+        : original.runBoundedGit(...call);
+    },
   };
 });
 
 afterAll(cleanTemporaries);
 afterEach(() => {
-  patchFailures.paths.length = 0;
+  patchRuns.failingPaths.length = 0;
+  patchRuns.count = 0;
 });
 
 /** The runner storage every read makes its shadow Git directory in. */
@@ -569,6 +575,125 @@ describe("reading several paths in one pass", () => {
     expect(single[1]).toMatchObject({ change: "renamed", previousPath: "old-name.txt" });
   });
 
+  it("reads every patch of a batch in one git run, each the same as its own read, for every kind of change and unusual names", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    const unusualNames = [
+      "with space.txt",
+      "ünïcødé/文件.txt",
+      '"leading quote.txt',
+      "tab\there.txt",
+      "back\\slash.txt",
+      "new\nline.txt",
+    ];
+    write(path, "keep.txt", "one\ntwo\n");
+    write(path, "gone.txt", "bye\n");
+    write(path, "old-name.txt", "a rather long line that survives a rename\nsecond\nthird\n");
+    write(path, "mode.sh", "#!/bin/sh\n");
+    write(path, "typed", "a regular file that becomes a link\n");
+    for (const name of unusualNames) write(path, name, "before\n");
+    git(path, "add", ".");
+    git(path, "commit", "-m", "base");
+    write(path, "keep.txt", "one\nTWO\n");
+    rmSync(join(path, "gone.txt"));
+    git(path, "mv", "old-name.txt", "new-name.txt");
+    write(
+      path,
+      "new-name.txt",
+      "a rather long line that survives a rename\nsecond\nthird\nfourth\n",
+    );
+    chmodSync(join(path, "mode.sh"), 0o755);
+    rmSync(join(path, "typed"));
+    symlinkSync("keep.txt", join(path, "typed"));
+    write(path, "empty.txt", "");
+    write(path, "image.bin", new Uint8Array([0, 1, 2]));
+    for (const name of unusualNames) write(path, name, "after\n");
+    const changes = await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED));
+    const asked = changes.files.map((file) => file.path);
+    expect(asked).toHaveLength(13);
+    expect(changes.files.find((file) => file.path === "typed")?.change).toBe("modified");
+
+    patchRuns.count = 0;
+    const results = await run(readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, asked));
+
+    expect(patchRuns.count).toBe(1);
+    const single = await Promise.all(
+      asked.map((one) => run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, one))),
+    );
+    expect(results).toEqual(single.map((file) => ({ _tag: "read", file })));
+    const typed = single[asked.indexOf("typed")]!.patch!;
+    expect(typed).toContain("deleted file mode 100644");
+    expect(typed).toContain("new file mode 120000");
+  });
+
+  it("reads on its own a file whose own read excludes a folder, where a file became a folder holding its content and back", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    write(path, "place", "same contents\n");
+    write(path, "other.txt", "before\n");
+    write(path, "another.txt", "before\n");
+    git(path, "add", ".");
+    git(path, "commit", "-m", "base");
+    rmSync(join(path, "place"));
+    write(path, "place/child", "same contents\n");
+    write(path, "other.txt", "after\n");
+    write(path, "another.txt", "after\n");
+    git(path, "add", "-A");
+    git(path, "commit", "-m", "into a folder");
+    const intoFolder = git(path, "rev-parse", "HEAD");
+    rmSync(join(path, "place"), { recursive: true });
+    write(path, "place", "same contents\n");
+    write(path, "other.txt", "again\n");
+    write(path, "another.txt", "again\n");
+    git(path, "add", "-A");
+    git(path, "commit", "-m", "back to a file");
+    const backToFile = git(path, "rev-parse", "HEAD");
+
+    for (const [sha, moved, from] of [
+      [intoFolder, "place/child", "place"],
+      [backToFile, "place", "place/child"],
+    ] as const) {
+      const scope: DiffScope = { kind: "commit", sha };
+      const changes = await run(readChanges(STORAGE_DIR, checkout, scope));
+      expect(
+        changes.files.find((file) => file.path === moved),
+        moved,
+      ).toMatchObject({
+        change: "renamed",
+        previousPath: from,
+      });
+      const asked = [moved, "other.txt", "another.txt"];
+
+      patchRuns.count = 0;
+      const results = await run(readFileDiffs(STORAGE_DIR, checkout, scope, asked));
+
+      // The joint run for the two unrelated files, then the moved file alone. The single
+      // read's own patch for the moved file is wrong (#1539); the batch must answer the same.
+      expect(patchRuns.count, moved).toBe(2);
+      const single = await Promise.all(
+        asked.map((one) => run(readFileDiff(STORAGE_DIR, checkout, scope, one))),
+      );
+      expect(results, moved).toEqual(single.map((file) => ({ _tag: "read", file })));
+    }
+  });
+
+  it("reads on its own a file whose patch git had not finished when the joint run reached its cap", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    // Four patches of about 900 KiB pass the cap of the joint run, an answer's room and one patch, in the fourth.
+    const lines = `${"x".repeat(80)}\n`.repeat(11_000);
+    for (const name of ["a", "b", "c", "d"]) write(path, `${name}.txt`, lines);
+    const asked = ["d.txt", "c.txt", "b.txt", "a.txt"];
+
+    patchRuns.count = 0;
+    const results = await run(readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, asked));
+
+    // The joint run, then d.txt alone; b.txt no longer fits in the answer.
+    expect(patchRuns.count).toBe(2);
+    const single = await Promise.all(
+      ["d.txt", "c.txt"].map((one) => run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, one))),
+    );
+    expect(results).toEqual(single.map((file) => ({ _tag: "read", file })));
+    expect(single.map((file) => file.patchOmitted)).toEqual([undefined, undefined]);
+  });
+
   it("answers unchanged or git-failed paths as failed while still reading the others", async () => {
     {
       const { path, checkout } = makeManagedWorktree();
@@ -597,7 +722,7 @@ describe("reading several paths in one pass", () => {
     {
       const { path, checkout } = makeManagedWorktree();
       for (const name of ["a.txt", "b.txt", "c.txt"]) write(path, name, `${name}\n`);
-      patchFailures.paths.push("b.txt");
+      patchRuns.failingPaths.push("b.txt");
       const results = await run(
         readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, ["a.txt", "b.txt", "c.txt"]),
       );
