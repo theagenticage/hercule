@@ -26,10 +26,9 @@ import { useSenderReading } from "./use-sender-reading";
  * agent queued starts with "From" and its sender, set apart from the message
  * by a "·", so it never looks like one the owner queued; the owner can steer
  * or cancel it all the same.
- * The query returns the session's whole input history; this component shows
- * only the queued inputs that wait (`splitQueuedInputs`). One on its way into
- * the session shows under the transcript instead (`SendingMessages`), and
- * sent, delivered or cancelled ones can no longer be acted on.
+ * The query returns the session's queued inputs; this component shows only
+ * the ones that wait (`splitQueuedInputs`). One on its way into the session
+ * shows under the transcript instead (`SendingMessages`).
  *
  * On a session that answers an assistant's conversation, the rows have no
  * Steer and no Cancel: each queued input is a message the conversation
@@ -44,7 +43,7 @@ export function QueuedInputs({
 }): JSX.Element | null {
   const queryClient = useQueryClient();
   const session = useSuspenseQuery(sessionQuery(client, sessionId)).data;
-  const rows = useQuery(inputsQuery(client, sessionId)).data?.items ?? [];
+  const rows = useQuery(inputsQuery(client, sessionId)).data ?? [];
   const { waiting } = splitQueuedInputs(session, rows);
 
   const reread = (): Promise<void> =>

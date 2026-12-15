@@ -31,6 +31,9 @@ Element.prototype.setPointerCapture = () => {};
 Element.prototype.releasePointerCapture = () => {};
 Element.prototype.scrollIntoView = () => {};
 
+/** jsdom runs no animations, so an element has none. */
+Element.prototype.getAnimations = () => [];
+
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}

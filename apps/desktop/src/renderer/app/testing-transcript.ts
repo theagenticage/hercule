@@ -1,14 +1,49 @@
 /**
- * Helpers for tests of a thread that opens from its thread copy: a stubbed
- * controller that answers a transcript read for the rows after a position.
+ * Helpers for tests of how a thread's transcript is read: a stubbed
+ * controller that answers a transcript read as the controller pages it, and
+ * a thread long enough that its first open reads it in two steps.
  */
-import { buildErrorBody, type Answer, type Call, type ThreadRecords } from "./testing";
+import {
+  buildErrorBody,
+  buildTranscript,
+  pageTranscriptRows,
+  type Answer,
+  type Call,
+  type ThreadRecords,
+  type TranscriptStep,
+} from "./testing";
+
+/**
+ * Returns `thread` with a transcript of `turns` turns of 6 rows each, every
+ * turn a user message "Question N" and an answer: long enough that its first
+ * open reads the latest turns before the rest.
+ */
+export const buildLongThread = (thread: ThreadRecords, turns: number): ThreadRecords => ({
+  ...thread,
+  transcript: buildTranscript(
+    thread.session.id,
+    "2026-09-08T10:00:00.000Z",
+    Array.from({ length: turns }, (_, turn): TranscriptStep[] => {
+      const turnId = `t${String(turn)}`;
+      const user = { turnId, itemId: `${turnId}-user`, kind: "user_message" } as const;
+      const answer = { turnId, itemId: `${turnId}-answer`, kind: "assistant_message" } as const;
+      return [
+        [turn, { _tag: "turn.started", turnId }],
+        [turn, { _tag: "item.started", ...user, detail: { text: `Question ${String(turn)}` } }],
+        [turn, { _tag: "item.completed", ...user, status: "completed" }],
+        [turn, { _tag: "item.started", ...answer }],
+        [turn, { _tag: "item.completed", ...answer, status: "completed" }],
+        [turn, { _tag: "turn.completed", turnId, state: "completed" }],
+      ];
+    }).flat(),
+  ),
+});
 
 /**
  * Returns the handler for a read of a transcript that answers from `thread`
- * as the controller does: only the rows whose position is above `after` when
- * the read has one, the subagent's rows when it names a subagent, and
- * `not_found` for a subagent the thread has no transcript for.
+ * as the controller does: the subagent's rows when it names a subagent, paged
+ * as `pageTranscriptRows` pages them, and `not_found` for a subagent the
+ * thread has no transcript for.
  */
 export const answerTranscriptRead =
   (thread: ThreadRecords) =>
@@ -22,8 +57,7 @@ export const answerTranscriptRead =
         body: buildErrorBody("not_found", `no subagent ${String(subagentId)}`),
       };
     }
-    const after = Number(query.get("after") ?? 0);
-    return { body: { items: rows.filter((row) => row.position > after) } };
+    return { body: pageTranscriptRows(rows, call.search) };
   };
 
 /** Returns the `after` and `subagentId` of each transcript read in `calls`, as the app sent them. */

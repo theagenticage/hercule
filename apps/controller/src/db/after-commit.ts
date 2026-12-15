@@ -42,9 +42,10 @@ import type { SubagentId } from "@hercule/protocol";
  * reported, with no transaction involved.
  *
  * - A `record` change on the `session` topic with `countsOnly` changed
- *   nothing about the session but its counts: its Token Usage and its tool
- *   calls. These counts can change with almost every event, so the change is
- *   sent at a slower pace than other changes.
+ *   nothing about the session but its counts, its Token Usage and its tool
+ *   calls, and its last activity, which it carries. These can change with
+ *   almost every event, so the change is sent at a slower pace than other
+ *   changes.
  * - A `record` change on the `workflow` topic with `derived` says that a
  *   trigger changed in a way no definition edit causes: how many runs it used
  *   of its spawn bound, how many events it holds, when it fires next, or its
@@ -60,6 +61,10 @@ import type { SubagentId } from "@hercule/protocol";
  *   sent at the slower pace. A change a person makes to a Task is not
  *   `derived` and keeps the short window. The two paces collect independently,
  *   so one Task can be named by one push of each in the same moment.
+ * - A `record` change on the `task` topic with `linksNothing` says that the
+ *   Task linked no outside thing when the change was announced, after the
+ *   change's own link writes. The push then says so (see `Invalidate`).
+ *   Leave it out whenever the announcing code cannot tell.
  * - A `record` change on the `session` topic names the conversation the
  *   session answers, or `null` for a session in none, so the push can tell a
  *   client which conversations it touches. A session's conversation is set
@@ -77,10 +82,18 @@ export type Change =
     }
   | {
       readonly _tag: "record";
-      readonly topic: "task" | "workflow";
+      readonly topic: "workflow";
       readonly id: string;
       readonly kind: InvalidateKind;
       readonly derived?: true;
+    }
+  | {
+      readonly _tag: "record";
+      readonly topic: "task";
+      readonly id: string;
+      readonly kind: InvalidateKind;
+      readonly derived?: true;
+      readonly linksNothing?: true;
     }
   | {
       readonly _tag: "record";
@@ -88,7 +101,17 @@ export type Change =
       readonly id: string;
       readonly conversationId: string | null;
       readonly kind: InvalidateKind;
-      readonly countsOnly?: true;
+      readonly countsOnly?: undefined;
+    }
+  | {
+      readonly _tag: "record";
+      readonly topic: "session";
+      readonly id: string;
+      readonly conversationId: string | null;
+      readonly kind: InvalidateKind;
+      readonly countsOnly: true;
+      /** The session's last activity once the change was written. */
+      readonly lastActivityAt: string;
     }
   | { readonly _tag: "event" }
   /**

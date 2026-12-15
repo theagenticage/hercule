@@ -6,6 +6,8 @@
  *
  * - it is archived (even while the session is still waiting for its stop);
  * - its workspace was removed, or lost;
+ * - it never started, because its workspace could not be made: it has no
+ *   native session id, and its workspace failed;
  * - it has no native session id, so its transcript is gone;
  * - otherwise, the runner it ran on was retired.
  *
@@ -24,5 +26,8 @@ export const findResumeBlockedReason = (
   if (workspace?.status === "deleted" || workspace?.status === "lost") {
     return "its workspace was removed";
   }
-  return session.nativeSessionId === null ? "its transcript is gone" : "its runner was retired";
+  if (session.nativeSessionId !== null) return "its runner was retired";
+  return workspace?.status === "failed"
+    ? "its workspace could not be made"
+    : "its transcript is gone";
 };

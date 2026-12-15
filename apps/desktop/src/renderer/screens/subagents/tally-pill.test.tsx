@@ -16,9 +16,8 @@ import { renderThreadPart } from "../thread/testing";
 import { TallyPill } from "./tally-pill";
 import { forgetSidePaneLayouts, useSidePaneLayout } from "../side-pane/use-side-pane";
 
-// Once the side pane's code is loaded, which an earlier file in the same module registry may
-// have done, the pill's click draws the Subagents surface at once, and its rows watch what is
-// on screen.
+// The pill's click draws the Subagents surface, whose running row watches
+// what is on screen, and jsdom has no IntersectionObserver.
 beforeEach(() => {
   stubIntersectionObserver();
 });
@@ -57,6 +56,8 @@ describe("the tally pill", () => {
 
     await user.click(pill);
 
+    // The side pane's code loads on its first use, so wait for the surface.
+    await screen.findByRole("list", { name: "Started by the main agent · 1" });
     expect(screen.getByRole("status").textContent).toBe("subagents");
     expect(pill.getAttribute("aria-pressed")).toBe("true");
     expect(pill.title).toBe("Hide the side pane");

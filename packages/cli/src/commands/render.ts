@@ -61,6 +61,7 @@ import {
   type MemoryDocument,
   type MemoryEntry,
   type MemoryMatch,
+  type McpServer,
   type ProviderAccount,
   type Runner,
   type WikiPage,
@@ -78,6 +79,7 @@ import {
   type MintedPromotionToken,
   type EntityLinkResult,
   type InboxGroupDetail,
+  type InboxReply,
   type Post,
   type Resolution,
   type Run,
@@ -1027,6 +1029,17 @@ const countProblems = (runner: Runner): Record<string, unknown> => ({
 });
 
 /**
+ * Returns an MCP Server with its `tools` replaced by how many there are. Each
+ * tool carries its whole description, so the tools themselves would make one
+ * line of tens of kilobytes per server, and pad every other row to it.
+ * `mcp-server read` lists them, and `--json` keeps them.
+ */
+const countTools = (server: McpServer): Record<string, unknown> => ({
+  ...server,
+  tools: server.tools.length,
+});
+
+/**
  * The commands whose items are not printed as the generic table, by command
  * id. The derived client decoded each item with the operation's schema, so the
  * items of `run.query` are run summaries, those of `trigger.query` are
@@ -1059,6 +1072,8 @@ const ITEMS_RENDERERS: Partial<Record<OperationId, ItemsRenderer>> = {
     renderProviderAccountList(items as unknown as ReadonlyArray<ProviderAccount>),
   "runner.query": (items) =>
     renderTable((items as unknown as ReadonlyArray<Runner>).map(countProblems)),
+  "mcpServer.query": (items) =>
+    renderTable((items as unknown as ReadonlyArray<McpServer>).map(countTools)),
 };
 
 /**
@@ -1217,7 +1232,9 @@ const renderTaskEntityLinked = (
 /**
  * Returns the lines of `entity group`: the label, one line per member (the
  * ref, then its title or "restricted", then the words "Last known state - ..."
- * for a member that lost access), then one line per link with who claims it. A cut group says so on the last line.
+ * for a member that lost access), then one line per link with who claims it
+ * (`source <plugin>`, `you`, or `agent <name>` for an agent's link, such as
+ * triage's). A cut group says so on the last line.
  */
 const renderInboxGroup = (group: InboxGroupDetail): ReadonlyArray<string> => [
   `group  ${group.label} (${String(group.members.length)} ${group.members.length === 1 ? "thing" : "things"})`,
@@ -1233,8 +1250,13 @@ const renderInboxGroup = (group: InboxGroupDetail): ReadonlyArray<string> => [
   ),
   ...(group.links.length === 0 ? [] : ["links"]),
   ...group.links.map((link) => {
-    const by = link.claim.type === "source" ? `source ${link.claim.plugin ?? ""}`.trim() : "you";
-    const also = link.claim.type === "source" && link.hasPersonClaim ? ", you too" : "";
+    const by =
+      link.claim.type === "source"
+        ? `source ${link.claim.plugin ?? ""}`.trim()
+        : link.claim.type === "agent"
+          ? `agent ${link.claim.agentName ?? link.claim.actor ?? ""}`.trim()
+          : "you";
+    const also = link.claim.type !== "person" && link.hasPersonClaim ? ", you too" : "";
     return `  ${link.fromRef} - ${link.toRef}  ${by}${also}`;
   }),
   ...(group.complete ? [] : ["the group is larger than this reply: members or links were cut"]),
@@ -1747,12 +1769,37 @@ const VALUE_RENDERERS: Partial<
       nothing: "does not link it, nothing changed",
     }),
   "externalEntity.readInboxGroup": (value) => renderInboxGroup(value as InboxGroupDetail),
+  // In arrival order each thing is printed by its position, which is what
+  // --after takes; the other modes print as any reply does.
+  "externalEntity.queryInbox": (value) => {
+    const reply = value as InboxReply;
+    if (reply.mode !== "arrivals") return renderKeyValues(reply);
+    return reply.things.length === 0
+      ? ["nothing arrived after this position"]
+      : [
+          ...renderTable(
+            reply.things.map((thing) => ({
+              position: `${String(thing.arrival)}:${thing.ref}`,
+              noun: thing.noun,
+              title: thing.title,
+            })),
+          ),
+          ...(reply.more ? ["", "more arrived after these: --after the last position"] : []),
+        ];
+  },
+  // A target in neither list was linked already; the reply does not name it.
   "externalEntity.link": (value) => {
-    const { created } = value as EntityLinkResult;
+    const { created, refused = [] } = value as EntityLinkResult;
+    if (created.length === 0 && refused.length === 0) return ["Already linked. Nothing changed."];
     return [
       created.length === 0
-        ? "Already linked. Nothing changed."
+        ? "Nothing was linked."
         : `Linked ${String(created.length)}: ${created.join(", ")}.`,
+      ...(refused.length === 0
+        ? []
+        : [
+            `Refused ${String(refused.length)}, which the user called Not related: ${refused.join(", ")}. Never link them again.`,
+          ]),
     ];
   },
   "memory.list": (value) =>

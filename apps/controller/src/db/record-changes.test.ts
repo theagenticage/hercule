@@ -29,6 +29,7 @@ describe("RecordChanges", () => {
             conversationId: null,
             kind: "updated",
             countsOnly: true,
+            lastActivityAt: "2026-12-12T09:00:00.000Z",
           },
           {
             _tag: "record",

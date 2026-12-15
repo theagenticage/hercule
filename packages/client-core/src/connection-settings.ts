@@ -34,32 +34,37 @@ import { parseWholeNumber } from "./whole-number";
 export const SUGGESTED_TOPICS: ReadonlyArray<string> = ["Code", "Business", "Personal", "Ops"];
 
 /**
- * How a screen shows a Connection's health: the words, and whether they are
- * drawn as a failure.
+ * How a screen shows a Connection's health: the words, and their tone:
+ * `fail` for a failure, `attention` for something the user should check by
+ * hand, `plain` for the rest.
  */
 export interface ConnectionHealth {
   readonly text: string;
-  readonly failing: boolean;
+  readonly tone: "plain" | "attention" | "fail";
 }
 
 /**
  * Returns how a screen shows the Connection's health. Only an `error` is
  * drawn as a failure, and its words are the controller's `statusDetail`,
  * because that says what went wrong; "error" stands in when the controller
- * gave no detail.
+ * gave no detail. A `connected` Connection whose event source left a warning
+ * shows the warning instead of "healthy", because it works but may have
+ * missed something the user should look for.
  */
 export const describeConnectionHealth = (
-  connection: Pick<Connection, "status" | "statusDetail">,
+  connection: Pick<Connection, "status" | "statusDetail" | "sourceWarning">,
 ): ConnectionHealth => {
   switch (connection.status) {
-    case "connected":
-      return { text: "healthy", failing: false };
+    case "connected": {
+      const warning = connection.sourceWarning?.trim();
+      return warning ? { text: warning, tone: "attention" } : { text: "healthy", tone: "plain" };
+    }
     case "needs-reauth":
-      return { text: "needs sign-in", failing: false };
+      return { text: "needs sign-in", tone: "plain" };
     case "disabled":
-      return { text: "disabled", failing: false };
+      return { text: "disabled", tone: "plain" };
     case "error":
-      return { text: connection.statusDetail?.trim() || "error", failing: true };
+      return { text: connection.statusDetail?.trim() || "error", tone: "fail" };
   }
 };
 
@@ -113,7 +118,8 @@ export const summarizeConnections = (
   }
   return {
     eventCount,
-    failingCount: connections.filter((each) => describeConnectionHealth(each).failing).length,
+    failingCount: connections.filter((each) => describeConnectionHealth(each).tone === "fail")
+      .length,
     activity,
   };
 };
