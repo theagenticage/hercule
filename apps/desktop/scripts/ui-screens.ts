@@ -323,6 +323,17 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     ],
     reducedMotion: true,
   },
+  // The hover card of an agent row (#1458), opened by the keyboard on the review thread's row.
+  {
+    name: "thread-card-agent",
+    path: "thread-card.html?state=agent-card",
+    contentSelector: ".agent-card:popover-open .agent-card-summary",
+    nonTextParts: [
+      { selector: ".thread-card svg", kind: "mark" },
+      { selector: ".agent-card-mark svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
   // The Thread Card floating over the chat while the side pane is open.
   {
     name: "thread-card-floating",
@@ -399,6 +410,18 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     name: "wiki",
     path: "wiki.html",
     contentSelector: 'nav[aria-label="Wiki page list"] .virtual-list-items > *',
+    nonTextParts: [],
+  },
+  {
+    name: "notifications",
+    path: "notifications.html",
+    contentSelector: ".notif-col > .notif-sec",
+    nonTextParts: [{ selector: ".notif-mark .mark", kind: "mark" }],
+  },
+  {
+    name: "notifications-empty",
+    path: "notifications.html?state=empty",
+    contentSelector: ".notif-col > .notif-empty",
     nonTextParts: [],
   },
   {

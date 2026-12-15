@@ -103,6 +103,11 @@ const buildBridge = (
   goMenu: { set: () => Promise.resolve(undefined) },
   waiting: { set: () => Promise.resolve(undefined) },
   urgentSignals: { set: () => Promise.resolve(undefined) },
+  turnResults: { set: () => Promise.resolve(undefined) },
+  turnResultNotifications: {
+    read: () => Promise.resolve(true),
+    save: () => Promise.resolve({ _tag: "Saved" }),
+  },
   localController: { find: refuse("localController.find"), start: refuse("localController.start") },
   logsFolder: { show: refuse("logsFolder.show") },
   setupToken: { read: refuse("setupToken.read") },

@@ -89,7 +89,7 @@ describe("settings.read and settings.update", () => {
           },
           controller: {
             "session.inactivityTimeoutMinutes": 5,
-            "session.absoluteTimeoutMinutes": 60,
+            "session.idleUnloadMinutes": 60,
           },
         });
         const replaced = yield* settings.update({ user: { timezone: "Europe/Amsterdam" } });
@@ -113,7 +113,7 @@ describe("settings.read and settings.update", () => {
         "backup.keep": 14,
         "backup.time": "03:30",
         "session.inactivityTimeoutMinutes": 5,
-        "session.absoluteTimeoutMinutes": 60,
+        "session.idleUnloadMinutes": 60,
       },
       user: {
         timezone: "UTC",
@@ -183,7 +183,7 @@ describe("settings.read and settings.update", () => {
         }> = [];
         for (const key of [
           "session.inactivityTimeoutMinutes",
-          "session.absoluteTimeoutMinutes",
+          "session.idleUnloadMinutes",
         ] as const) {
           for (const value of [0, -1, 1.5]) {
             badTimeouts.push({

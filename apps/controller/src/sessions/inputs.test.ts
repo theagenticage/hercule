@@ -186,6 +186,101 @@ describe("an answer to the send that holds the row", () => {
   });
 });
 
+describe("listing one session's inputs", () => {
+  it("lists only the inputs in the status asked for, and every input when none is asked for", async () => {
+    const { delivered, waiting, queued, all } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inputs = yield* inputRepository;
+        const { sessionId, inputId: delivered } = yield* insertSessionWithInput;
+        yield* inputs.claim(delivered, FIRST_SEND);
+        yield* inputs.markDelivered(delivered, FIRST_SEND, "opened", at);
+        const { id: waiting } = yield* inputs.insert({
+          sessionId,
+          source: "user",
+          actor: "user",
+          text: "and the refund path",
+          at: SECOND_SEND,
+        });
+        const listIds = (status: "queued" | undefined) =>
+          Effect.map(
+            inputs.list({ sessionId, status, limit: 10, cursor: undefined, direction: "desc" }),
+            (page) => page.items.map((input) => input.id),
+          );
+        return {
+          delivered,
+          waiting,
+          queued: yield* listIds("queued"),
+          all: yield* listIds(undefined),
+        };
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(queued).toEqual([waiting]);
+    expect(all).toEqual([waiting, delivered]);
+  });
+});
+
+describe("paging one status of a session's inputs", () => {
+  it("pages within the status asked for, and refuses that cursor for a list of every status", async () => {
+    const { pages, crossed } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inputs = yield* inputRepository;
+        const { sessionId, inputId: delivered } = yield* insertSessionWithInput;
+        yield* inputs.claim(delivered, FIRST_SEND);
+        yield* inputs.markDelivered(delivered, FIRST_SEND, "opened", at);
+        const queue = [];
+        for (const [index, sentAt] of [SECOND_SEND, "2026-09-07T10:03:00.000Z"].entries()) {
+          queue.push(
+            (yield* inputs.insert({
+              sessionId,
+              source: "user",
+              actor: "user",
+              text: `queued ${String(index)}`,
+              at: sentAt,
+            })).id,
+          );
+        }
+        const first = yield* inputs.list({
+          sessionId,
+          status: "queued",
+          limit: 1,
+          cursor: undefined,
+          direction: "desc",
+        });
+        const second = yield* inputs.list({
+          sessionId,
+          status: "queued",
+          limit: 1,
+          cursor: first.nextCursor,
+          direction: "desc",
+        });
+        const crossed = yield* Effect.flip(
+          inputs.list({
+            sessionId,
+            status: undefined,
+            limit: 1,
+            cursor: first.nextCursor,
+            direction: "desc",
+          }),
+        );
+        return {
+          pages: {
+            first: first.items.map((input) => input.id),
+            second: second.items.map((input) => input.id),
+            end: second.nextCursor,
+            queue: queue.toReversed(),
+          },
+          crossed,
+        };
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect([pages.first, pages.second]).toEqual(pages.queue.map((id) => [id]));
+    expect(pages.end).toBeUndefined();
+    expect(crossed._tag).toBe("CursorError");
+  });
+});
+
 describe("claiming an input", () => {
   it("claims nothing once the session has exited, and leaves the input waiting", async () => {
     // A claim decided before an exit can land after it. The input then stays

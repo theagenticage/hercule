@@ -180,6 +180,8 @@ interface Stub {
   readonly sign: (payload: Uint8Array<ArrayBuffer>) => Promise<string>;
   /** Every frame the runner sent, in order. */
   readonly received: ReadonlyArray<RunnerMessage>;
+  /** The `Sec-WebSocket-Extensions` the runner's last upgrade offered, or null when it offered none. */
+  readonly extensionsOffered: () => string | null;
   /** Resolves once a runner has connected. */
   readonly connected: () => Promise<void>;
   /** Resolves once the connection has ended, however it ended. */
@@ -211,6 +213,7 @@ const stubController = async (
   const received: Array<RunnerMessage> = [];
   let open = false;
   let over = false;
+  let extensionsOffered: string | null = null;
   let live:
     | { close: (code?: number, reason?: string) => void; send: (data: string) => unknown }
     | undefined;
@@ -219,10 +222,13 @@ const stubController = async (
     hostname: "127.0.0.1",
     port: 0,
     fetch(request, server) {
+      extensionsOffered = request.headers.get("sec-websocket-extensions");
       if (server.upgrade(request)) return undefined;
       return new Response("not a websocket request", { status: 400 });
     },
     websocket: {
+      // As the controller does, so a runner that offered compression would get it.
+      perMessageDeflate: { compress: "dedicated", decompress: "dedicated" },
       open(socket) {
         open = true;
         live = socket;
@@ -258,6 +264,7 @@ const stubController = async (
     publicKey: controller.publicKey,
     sign: controller.sign,
     received,
+    extensionsOffered: () => extensionsOffered,
     connected: async () => {
       expect(await waitFor(() => open), "the runner never connected").toBe(true);
     },
@@ -743,6 +750,20 @@ describe("which controller a runner accepts", () => {
     // However the connection ended, it was not because the controller was
     // the wrong one.
     expect(readFailure(settled)).not.toBeInstanceOf(ControllerNotRecognised);
+  });
+});
+
+describe("compressing the socket", () => {
+  it("offers no compression, so neither end keeps a compressor for the runner's socket", async () => {
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub));
+    await stub.connected();
+    await waitUntilProven(stub);
+
+    expect(stub.extensionsOffered()).toBeNull();
+
+    stub.hangUp();
+    await pending;
   });
 });
 

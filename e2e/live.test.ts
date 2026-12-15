@@ -12,8 +12,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createClient, createLive, buildQueryKeys } from "../packages/client-core/src/index";
-import type { LiveQueryKey } from "../packages/client-core/src/index";
+import { createClient, createLive } from "../packages/client-core/src/index";
+import type { LiveInvalidatePush, LiveQueryKey } from "../packages/client-core/src/index";
 import {
   PASSWORD,
   ROOT,
@@ -145,15 +145,22 @@ describe("the binary serving live topics", () => {
     expect(ran.code).toBe(2);
   }, 30_000);
 
-  it("delivers the created task's query keys to a client-core subscriber", async () => {
+  it("delivers a Task's query keys to a client-core subscriber: narrow while it links nothing, broad once it links a thing", async () => {
     const client = createClient({ baseUrl: url, token });
     const live = createLive({ client, baseUrl: url });
-    const calls: Array<ReadonlyArray<LiveQueryKey>> = [];
+    const calls: Array<{ keys: ReadonlyArray<LiveQueryKey>; push: LiveInvalidatePush }> = [];
 
     live.start();
-    const unsubscribe = live.subscribe("task", (keys) => {
-      calls.push(keys);
+    const unsubscribe = live.subscribe("task", (keys, push) => {
+      calls.push({ keys, push });
     });
+    /** Waits for the first plain (not derived) push naming `taskId` after `from` calls, and returns its keys. */
+    const nextPlainPush = async (from: number, taskId: string, what: string) => {
+      const find = () =>
+        calls.slice(from).find(({ push }) => !push.derived && push.ids.includes(taskId));
+      await waitUntil(what, () => find() !== undefined);
+      return find()!.keys;
+    };
 
     try {
       // The greeting refreshes every mutable subscription, so the first call
@@ -165,8 +172,33 @@ describe("the binary serving live topics", () => {
         await runLoggedInCli(["task", "create", "--title", "live from the binary", "--json"], ""),
       ) as { readonly id: string };
 
-      await waitUntil("the task invalidation", () => calls.length > greeted);
-      expect(calls[greeted]).toEqual(buildQueryKeys("task", [created.id]));
+      // The new Task links nothing, so its push reads no Inbox and no entity pane.
+      expect(await nextPlainPush(greeted, created.id, "the creation's push")).toEqual([
+        ["tasks"],
+        ["task", created.id],
+        ["mergeCheck"],
+      ]);
+
+      const beforeLink = calls.length;
+      const linked = await runLoggedInCli([
+        "task",
+        "link",
+        created.id,
+        "--ref",
+        "github:pr:acme/webshop#87",
+      ]);
+      expect(linked.code, `${linked.stdout}\n${linked.stderr}`).toBe(0);
+
+      // Now it links a thing, so the edit's push reads the Inbox and the entity reads too.
+      expect(await nextPlainPush(beforeLink, created.id, "the link's push")).toEqual([
+        ["tasks"],
+        ["task", created.id],
+        ["inbox"],
+        ["inbox-count"],
+        ["external-entity"],
+        ["entity-suggestions"],
+        ["mergeCheck"],
+      ]);
     } finally {
       unsubscribe();
       await live.stop();
