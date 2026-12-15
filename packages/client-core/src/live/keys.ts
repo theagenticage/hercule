@@ -272,6 +272,14 @@ export const queryKeys = {
    * again on a push would be wasted.
    */
   endedWork: (): LiveQueryKey => ["ended-work"],
+  /**
+   * What the command palette finds Threads and projects in, read once for
+   * each opening, which `openedAt` names. Not a live topic, and kept out of
+   * the `sessions` and `projects` prefixes on purpose: an opening reads it
+   * fresh and keeps it steady while it is open, so a push must not read it
+   * again.
+   */
+  paletteCorpus: (openedAt: number): LiveQueryKey => ["palette-corpus", openedAt],
   /** Not a live topic: profiles change only through this browser's own writes. */
   profiles: (): LiveQueryKey => ["profiles"],
   /** The Skill Library's list. Live topic: `skill`. */

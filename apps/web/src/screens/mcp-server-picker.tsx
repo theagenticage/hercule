@@ -8,7 +8,7 @@ import {
   type RememberedAccounts,
   type ServerPickerRow,
 } from "@hercule/client-core/mcp-servers";
-import { Button, ChoiceInput, Input, Select } from "@hercule/ui";
+import { Button, ChoiceInput, Input, Select, useScrimGutter } from "@hercule/ui";
 import { McpServerStatusWord } from "./mcp-server-status";
 import { McpServerMark } from "./mcp-server-mark";
 
@@ -63,6 +63,7 @@ export function McpServerPicker({
   readonly onClose: () => void;
 }): JSX.Element {
   const dialogRef = useRef<HTMLDivElement>(null);
+  useScrimGutter(true);
   const [filter, setFilter] = useState("");
   const [order] = useState(() => orderMenuNames(views, mcpServerIds));
   // The account each name last showed, so a name switched off keeps offering the account the user chose.
