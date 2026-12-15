@@ -50,5 +50,5 @@ export {
 } from "./marks/marks";
 export { Logo } from "./marks/logo";
 export { MarksLegend } from "./marks/marks-legend";
-export { HarnessLogo } from "./marks/harness-logo";
+export { HarnessLogo, hasHarnessMark } from "./marks/harness-logo";
 export { ThemeSelector } from "./theme/theme-selector";
