@@ -12,6 +12,7 @@
 import {
   DONE_SHELF_STEP,
   canSnoozeRow,
+  findArchiveAllBlockReason,
   selectSidebar,
   type ArchivePlan,
   type DoneShelf,
@@ -211,11 +212,11 @@ export type SidebarItemContent =
       readonly count: number;
       readonly open: boolean;
       /**
-       * Whether "Archive all" has a row to archive: false when every row on
-       * the shelf works. Always false while the shelf is closed, which draws
-       * no such button.
+       * Why "Archive all" has no row to archive, as
+       * `findArchiveAllBlockReason` words it, or `null` when it has one.
+       * Always `null` while the shelf is closed, which draws no such button.
        */
-      readonly canArchiveAll: boolean;
+      readonly archiveAllBlockReason: string | null;
     }
   /**
    * A group on the Done shelf: every Thread of it is marked Done and every
@@ -839,7 +840,7 @@ const buildDoneContents = (doneShelf: DoneShelf, sources: SidebarSources): Sideb
       key: buildHeaderKey("done"),
       count: doneShelf.count,
       open: doneShelf.open,
-      canArchiveAll: doneShelf.open && sources.archiveAll.rows.length > 0,
+      archiveAllBlockReason: doneShelf.open ? findArchiveAllBlockReason(sources.archiveAll) : null,
     },
     ...doneShelf.rows.flatMap((shown) => buildDoneGroupContents(shown, sources)),
   ];

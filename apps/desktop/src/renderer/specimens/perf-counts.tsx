@@ -193,6 +193,7 @@ function buildInboxWorld(): {
         },
       }),
       "GET /api/v1/external-entities/inbox/outline": () => ({ body: inbox.outline }),
+      "GET /api/v1/notifications/count": { body: { count: 0 } },
       "POST /api/v1/external-entities/inbox/query": (call: Call) => ({
         body: answerFakeInboxQuery(inbox, call.body as InboxQuery),
       }),

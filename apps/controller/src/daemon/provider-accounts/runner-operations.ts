@@ -301,7 +301,10 @@ const make = Effect.gen(function* () {
      * Probes one account in one harness (left out: the account's default
      * harness) on one runner now, and returns the snapshot. The fleet is swept
      * hourly anyway; this is for when something changed outside Hercule and
-     * the user does not want to wait.
+     * the user does not want to wait. When the probe finds the account signed
+     * in, the account's Model Catalog is read, without waiting, as after a
+     * sign-in in Hercule: an account added before it was signed in outside
+     * Hercule would otherwise list no models until the next sweep.
      */
     probe: (input: ProbeInput): Effect.Effect<CapabilitySnapshot, AskError> =>
       Effect.gen(function* () {
@@ -318,6 +321,9 @@ const make = Effect.gen(function* () {
         const outcome = yield* probing.probe(runnerId, providerAccountId, probedHarnessId);
         switch (outcome._tag) {
           case "stored":
+            if (outcome.snapshot.auth.status === "ok") {
+              yield* Effect.forkDetach(probing.readCatalog(providerAccountId));
+            }
             return outcome.snapshot;
           case "superseded":
             return yield* Effect.fail(

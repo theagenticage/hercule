@@ -8,17 +8,30 @@
  * socket.
  *
  * A push never cancels a read that is already running:
- * `invalidateWithoutCancelling` explains why.
+ * `invalidateWithoutCancelling` explains why. A counts-only `session` push
+ * carries the named sessions' last activity, which is written into the cached
+ * sessions rather than read again (`writeSessionActivity`).
  */
-import { useEffect } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
-import { invalidateWithoutCancelling, type Live } from "@hercule/client-core";
+import {
+  invalidateForWorkspacePush,
+  invalidateWithoutCancelling,
+  isAwaitingFirstPush,
+  onAwaitingFirstPushChange,
+  subscribeAwaitingFirstPush,
+  writeSessionActivity,
+  type HerculeClient,
+  type Live,
+} from "@hercule/client-core";
 import type { MutableLiveTopic } from "@hercule/contract";
 
 /**
  * Subscribes to one topic while the calling component is mounted, and
  * invalidates the query keys each push lists. With `enabled` false it does
  * not subscribe, for a screen that needs the topic only for some records.
+ * Until the controller's first push on the subscription, `useAwaitingFirstPush`
+ * says so.
  */
 export const useLiveInvalidation = (
   live: Live,
@@ -26,10 +39,46 @@ export const useLiveInvalidation = (
   topic: MutableLiveTopic,
   enabled = true,
 ): void => {
-  useEffect(() => {
+  // A layout effect, so a component that reads `useAwaitingFirstPush` draws
+  // again before the screen is painted, and never shows the time between.
+  useLayoutEffect(() => {
     if (!enabled) return undefined;
-    return live.subscribe(topic, (keys) => {
+    return subscribeAwaitingFirstPush(live, topic, (keys, push) => {
+      if (push.lastActivityAt !== undefined) writeSessionActivity(queryClient, push.lastActivityAt);
       for (const queryKey of keys) invalidateWithoutCancelling(queryClient, queryKey);
     });
   }, [live, queryClient, topic, enabled]);
 };
+
+/**
+ * Subscribes to the `workspace` topic while the calling component is
+ * mounted, as `useLiveInvalidation` does, except that a push about one
+ * updated workspace reads that workspace into the list instead of the whole
+ * list (`invalidateForWorkspacePush`). A runner reports its workspace at
+ * every turn a session completes.
+ */
+export const useWorkspaceLiveInvalidation = (
+  live: Live,
+  queryClient: QueryClient,
+  client: HerculeClient,
+): void => {
+  useLayoutEffect(
+    () =>
+      subscribeAwaitingFirstPush(live, "workspace", (keys, push) => {
+        invalidateForWorkspacePush(queryClient, client, keys, push);
+      }),
+    [live, queryClient, client],
+  );
+};
+
+/**
+ * Checks whether a subscription `useLiveInvalidation` holds on `topic` still
+ * awaits the controller's first push (`isAwaitingFirstPush`). Until that push,
+ * the reads the topic covers may miss a change made before the subscription,
+ * and the push will mark them stale.
+ */
+export const useAwaitingFirstPush = (live: Live, topic: MutableLiveTopic): boolean =>
+  useSyncExternalStore(
+    (listener) => onAwaitingFirstPushChange(live, listener),
+    () => isAwaitingFirstPush(live, topic),
+  );
