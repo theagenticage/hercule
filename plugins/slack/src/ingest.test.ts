@@ -220,6 +220,21 @@ describe("a mention in a thread", () => {
       }),
     ));
 
+  it("kept twice in one poll, reaches the Inbox twice, once for each mention", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.messages.push(ROOT);
+        const newer: FakeMessage = { ...mention, ts: tsAt(20), text: `<@${ADA.id}> and now?` };
+        yield* post(mention);
+        yield* post(newer);
+        yield* poll();
+        expect(harness.events.map(({ dedupKey }) => dedupKey)).toEqual([
+          `slack.mentioned:${TEAM}/${LAUNCH.id}/${mention.ts}`,
+          `slack.mentioned:${TEAM}/${LAUNCH.id}/${newer.ts}`,
+        ]);
+      }),
+    ));
+
   it("keeps only the thread's first message and the last 8 before the mention", () =>
     withOpenHandle(({ slack, harness, post, poll }) =>
       Effect.gen(function* () {

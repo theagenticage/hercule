@@ -826,8 +826,10 @@ const raiseDirect = (
  * - a message that arrives after the user already wrote below it, or after a
  *   newer one on the same item, is not put on the Inbox, because the core
  *   replaces an item by the newest event it got, not the newest message;
- * - of several kept for the same item in one poll, only the newest is put
- *   there: the core would replace the older ones at once.
+ * - of several direct messages kept for the same conversation in one poll,
+ *   only the newest is put there: the core would replace the older ones at
+ *   once, and the newest carries them as context. Each mention in a channel
+ *   thread still gets its own event, which a workflow may start on.
  */
 export const pollMentions = (
   handle: Handle,
@@ -836,11 +838,11 @@ export const pollMentions = (
     const { me, context, names } = handle;
     names.startPoll();
     const kept = yield* readPending(context);
-    const newestAsked = new Map<string, number>();
+    const newestDirect = new Map<string, number>();
     for (const { item } of kept) {
-      if (item.kind !== "mention" && item.kind !== "direct") continue;
+      if (item.kind !== "direct") continue;
       const { ref } = placeOf(me, item);
-      newestAsked.set(ref, Math.max(newestAsked.get(ref) ?? 0, Number(item.ts)));
+      newestDirect.set(ref, Math.max(newestDirect.get(ref) ?? 0, Number(item.ts)));
     }
     for (const { key, item } of kept) {
       const { ref, entryKey } = placeOf(me, item);
@@ -855,7 +857,7 @@ export const pollMentions = (
           (entry?.question !== null &&
             entry?.question !== undefined &&
             Number(entry.question) > Number(item.ts)) ||
-          (newestAsked.get(ref) ?? 0) > Number(item.ts);
+          (item.kind === "direct" && (newestDirect.get(ref) ?? 0) > Number(item.ts));
         if (!answered && !superseded) {
           yield* item.kind === "mention"
             ? raiseMention(handle, item, ref)
