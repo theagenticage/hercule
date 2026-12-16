@@ -57,8 +57,10 @@ const UNKNOWN_COUNT = (
  *   the events of those 24 hours. Without `counts`, the bars are left out
  *   and every count reads "–", never 0, because the events are unknown;
  * - its health in words. A failing Connection reads its status detail in
- *   the fail colour, with a dot, on a tinted row. The detail wraps rather
- *   than end in an ellipsis, because the user needs all of it;
+ *   the fail colour, with a dot, on a tinted row. A connected one whose
+ *   event source left a warning reads the warning in the attention colour,
+ *   with a dot, on an untinted row. Either text wraps rather than end in an
+ *   ellipsis, because the user needs all of it;
  * - the ⋯ menu, whose items call `onReconnect`, `onConfigure`,
  *   `onOpenAgentTools` and `onDelete` with the Connection. Agent tools… leads
  *   to the first of the Connection's servers.
@@ -166,7 +168,7 @@ export function ConnectionTable({
           const activity = summary.activity.get(connection.id)!;
           const tools = agentTools?.get(connection.id);
           return (
-            <div key={connection.id} className={health.failing ? "conn is-fail" : "conn"}>
+            <div key={connection.id} className={health.tone === "fail" ? "conn is-fail" : "conn"}>
               <span className="mk">
                 <ConnectionTypeMark type={connection.type} plugins={plugins} />
               </span>
@@ -194,13 +196,13 @@ export function ConnectionTable({
               <span className="n">
                 {counts === undefined ? UNKNOWN_COUNT : formatCount(activity.total)}
               </span>
-              {health.failing ? (
-                <span className="health health--fail" title={health.text}>
-                  <i className="dot dot--fail" />
+              {health.tone === "plain" ? (
+                <span className="health">{health.text}</span>
+              ) : (
+                <span className={`health health--${health.tone}`} title={health.text}>
+                  <i className={`dot dot--${health.tone}`} />
                   {health.text}
                 </span>
-              ) : (
-                <span className="health">{health.text}</span>
               )}
               <ConnectionRowMenu
                 name={name}

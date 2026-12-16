@@ -325,7 +325,7 @@ export function RunFacts({
         >
           {workspaceLabel}
           {workspaceNote === undefined ? null : (
-            <span className="is-faint">{` · ${workspaceNote}`}</span>
+            <span className="is-muted">{` · ${workspaceNote}`}</span>
           )}
           {onDeleteWorkspace === undefined ? null : (
             <>

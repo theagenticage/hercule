@@ -223,6 +223,13 @@ const make = Effect.gen(function* () {
         WHERE id = ${uuidFromString(id)}
       `),
 
+    /** Moves the comments `ids` to `included`, all in one statement. */
+    markIncluded: (ids: ReadonlyArray<string>, at: string): Effect.Effect<void, SqlError> =>
+      Effect.asVoid(sql`
+        UPDATE review_comments SET state = 'included', updated_at = ${at}
+        WHERE id IN ${sql.in(ids.map(uuidFromString))}
+      `),
+
     /**
      * Writes the receipt of a comment posted at its entity's source, and
      * returns how many comments it wrote on: 0 when the comment is gone.

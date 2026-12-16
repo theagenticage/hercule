@@ -4,7 +4,7 @@
  * the lines they are about, in the diff's annotation slots, which are in the
  * page's own tree.
  */
-import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readActorSessionId, readErrorMessage } from "@hercule/client-core";
 import {
   describeCommentRange,
@@ -19,7 +19,8 @@ import { useReviewCommentActions } from "../review/use-review-comments";
 import { describeSaveKey } from "../save-key";
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../use-stable-callback";
-import { holdFormOpen } from "./draft-escape";
+import { DiffHoldContext } from "./diff-hold";
+import { takeEscapeFirst } from "./draft-escape";
 import { focusCard } from "./focus-card";
 
 /**
@@ -103,7 +104,7 @@ function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Eleme
  * Renders the form a comment is written in, under the lines `place` names:
  * the field, then Cancel and the save button `saveLabel`. ⌘↵ (Ctrl↵ off a
  * Mac, as its hint says, `describeSaveKey`) saves too, and
- * Esc cancels, wherever the focus is (`holdFormOpen`). `onSave` is given the
+ * Esc cancels, wherever the focus is (`takeEscapeFirst`). `onSave` is given the
  * text, trimmed; while it runs, the form waits, and when it fails, the form
  * keeps the text and says why. `initial` fills the field, for editing a
  * comment the user wrote. While `waiting`, such as while another write to the
@@ -130,7 +131,10 @@ export function CommentForm({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   // Esc anywhere in the page closes the form first, the focus in it or not (draft-escape.ts).
   const cancel = useStableCallback(onCancel);
-  useEffect(() => holdFormOpen(cancel), [cancel]);
+  useEffect(() => takeEscapeFirst(cancel), [cancel]);
+  // Its diff stays drawn while it is open, wherever the list scrolls, so its text is kept.
+  const holdDiff = useContext(DiffHoldContext);
+  useEffect(() => holdDiff?.(), [holdDiff]);
   useEffect(() => {
     const field = fieldRef.current!;
     field.focus({ preventScroll: true });

@@ -1,4 +1,4 @@
-import type { JSX } from "react";
+import { memo, type JSX } from "react";
 import type { PluginIdentity } from "@hercule/client-core";
 import {
   buildStackId,
@@ -27,6 +27,17 @@ const describeFoot = (cell: ArrangedLaneCell): string => {
 };
 
 /**
+ * Returns `tabStop` when it is one of the cards `cell` draws, else `null`. A
+ * lane passes each cell only its own tab stop, so a walk with J re-renders the
+ * cells it leaves and enters, not every cell of the board.
+ */
+export const findTabStopInCell = (
+  cell: ArrangedLaneCell,
+  tabStop: CardInLane | null,
+): CardInLane | null =>
+  tabStop !== null && cell.shownCards.some((card) => card.id === tabStop.cardId) ? tabStop : null;
+
+/**
  * Renders one cell of the board: the cards of one stage in one lane, top to
  * bottom, and under them the line that opens the rest in place ("13 more")
  * or closes it again ("Show fewer").
@@ -45,8 +56,12 @@ const describeFoot = (cell: ArrangedLaneCell): string => {
  * selected cards, which draw selected, and `onPressCard` is called when a card
  * is clicked. `initiativeFlags` holds, by id, the Initiatives whose small flag
  * a card of the Initiative draws; it is absent where no card draws one.
+ *
+ * The cell is memoized, like its cards: its lane passes it the tab stop only
+ * when the cell draws that card (`findTabStopInCell`), so a walk with J draws
+ * again only the cells it leaves and enters.
  */
-export function BoardCell({
+export const BoardCell = memo(function BoardCell({
   laneId,
   laneName,
   cell,
@@ -159,4 +174,4 @@ export function BoardCell({
       )}
     </div>
   );
-}
+});
