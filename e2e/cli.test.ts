@@ -200,9 +200,8 @@ describe("tasks, projects, the log and the plugins through the binary", () => {
     // linked repo Resources it watches, the reader of the issues and pull
     // requests that concern the user (entities), and the GitHub workflow
     // actions.
-    // sentry is github without Resources, linear is sentry without
-    // workflow actions, and slack is only a connection type and its MCP
-    // server.
+    // sentry is github without Resources, and linear and slack are sentry
+    // without workflow actions.
     const findCapabilities = (id: string) =>
       plugins.find((plugin) => plugin.id === id)?.capabilities;
     expect(findCapabilities("github")).toEqual([
@@ -222,14 +221,15 @@ describe("tasks, projects, the log and the plugins through the binary", () => {
       "workflow-actions",
       "mcp-servers",
     ]);
-    expect(findCapabilities("linear")).toEqual([
-      "connections",
-      "event-sources",
-      "events",
-      "entities",
-      "mcp-servers",
-    ]);
-    expect(findCapabilities("slack")).toEqual(["connections", "mcp-servers"]);
+    for (const id of ["linear", "slack"]) {
+      expect(findCapabilities(id), id).toEqual([
+        "connections",
+        "event-sources",
+        "events",
+        "entities",
+        "mcp-servers",
+      ]);
+    }
   }, 30_000);
 
   it("lists the five task verbs in help, each with its grant and a line of its own", async () => {
