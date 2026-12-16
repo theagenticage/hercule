@@ -112,13 +112,14 @@ data class OfficeField(
  *
  * - [presentation]: the group rows, one Office row each; the waiting sessions, of which each
  *   that no group row holds, an Agent session, gets an Office row of its own; and the sessions,
- *   which hold each row's Request and its runner. Its sessions, groupless Agent sessions
- *   included, count towards their runner's capacity;
+ *   which hold each row's Request and its runner;
  * - [assistants] and [currentSessions]: each assistant and the current session of its main
  *   conversation, keyed by assistant id. An assistant missing from the map has no session yet;
  * - [runners]: every runner, retired ones included. A retired runner gets no field. A runner
  *   missing from the list counts as connected when a pose is decided;
  * - [projects]: the projects, for each row's project name;
+ * - [liveSessions]: every session that has not exited, of every kind, which a runner's capacity
+ *   line counts, as the desktop's Fleet counts them: run sessions too, which no lane seats;
  * - [now]: the moment every age is measured from.
  *
  * Who goes where:
@@ -137,6 +138,7 @@ fun buildOffice(
     currentSessions: Map<String, Session>,
     runners: List<Runner>,
     projects: List<Project>,
+    liveSessions: List<Session>,
     now: Instant,
 ): Office {
     val runnersById = runners.associateBy { it.id }
@@ -234,14 +236,13 @@ fun buildOffice(
     }
 
     val seated = lanes.flatMap { (_, ordered) -> ordered }
-    val slotSessions = (presentation.sessions + currentSessions.values).distinctBy { it.id }
     val fields = runners
         .filter { it.lifecycle != RunnerLifecycle.Retired }
         .map { runner ->
             OfficeField(
                 runner = runner,
                 faces = seated.filter { it.runnerId == runner.id }.map { it.row.face },
-                capacity = describeCapacity(runner, slotSessions.filter { it.runnerId == runner.id }),
+                capacity = describeCapacity(runner, liveSessions.filter { it.runnerId == runner.id }),
             )
         }
 

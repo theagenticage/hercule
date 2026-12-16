@@ -129,6 +129,9 @@ value class SessionStatus(val wire: String) {
     }
 }
 
+/** The statuses of a session that has not exited, as the contract's `LIVE_SESSION_STATUSES` lists them. */
+val LIVE_SESSION_STATUSES = listOf(SessionStatus.Queued, SessionStatus.Starting, SessionStatus.Idle, SessionStatus.Busy)
+
 /** How much an agent may do without asking. Unknown modes decode to a value outside the constants. */
 @Serializable
 @JvmInline
