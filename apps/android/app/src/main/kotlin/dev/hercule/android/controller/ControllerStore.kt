@@ -143,6 +143,13 @@ class ControllerStore(
     val readFailures: StateFlow<Map<StoreList, String>> = mutableReadFailures.asStateFlow()
 
     /**
+     * Why the live connection's latest attempt to connect failed ([LiveConnection.failure]).
+     * Until a connection comes up, no list is read at all, so no read can fail: this is what a
+     * screen that has nothing yet shows instead.
+     */
+    val connectionFailure: StateFlow<String?> = live.failure
+
+    /**
      * The presentation of [sessions] ([prepareSessionPresentation]), the one result the Threads
      * tab and the Office are to read, so they agree on what exists and what each session is doing. It
      * is null until [sessions], [projects] and [runners] have all been read.
@@ -231,8 +238,11 @@ class ControllerStore(
     /**
      * Reads every list in [readFailures] again, through its follower, as a push naming
      * everything would, and takes the lists out of [readFailures] until their reads answer.
+     * When the live connection's latest attempt failed ([connectionFailure]), it also ends the
+     * connection's wait, so the next attempt starts at once ([LiveConnection.retryNow]).
      */
     fun retryFailedReads() {
+        if (live.failure.value != null) live.retryNow()
         val failed = mutableReadFailures.getAndUpdate { emptyMap() }
         for (list in failed.keys) listRereads[list]?.invoke()
     }
@@ -920,10 +930,13 @@ enum class StoreList(val words: String) {
     Projects("the projects"),
 }
 
+/** What the user is told when the controller could not be reached at all. */
+internal const val CONTROLLER_UNREACHABLE = "The controller could not be reached."
+
 /** Returns the sentence that tells the user why a read failed with [e], a call failure ([isCallFailure]). */
 internal fun describeReadFailure(e: Exception): String = when (e) {
     is ControllerApiException -> e.error.message
-    is IOException -> "The controller could not be reached."
+    is IOException -> CONTROLLER_UNREACHABLE
     else -> "The controller's answer could not be read. Updating the app may help."
 }
 

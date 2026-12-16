@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.scan
 
 /**
@@ -57,13 +56,15 @@ data class ReadFailure(val reason: String, val retrying: Boolean)
 
 /**
  * Returns why [lists] could not be read, for a screen to show while it has nothing to draw:
- * null until a read of one of them fails. A failure that clears before the screen can draw, as
- * [ControllerStore.retryFailedReads] clears it, keeps its reason with [ReadFailure.retrying]
- * set, so the page waits for the reads rather than going blank and coming back.
+ * null until a read of one of them fails, or the live connection fails to come up, which keeps
+ * every list from being read ([ControllerStore.connectionFailure]). A failed read's reason comes
+ * first. A failure that clears before the screen can draw, as [ControllerStore.retryFailedReads]
+ * clears it, keeps its reason with [ReadFailure.retrying] set, so the page waits for the reads
+ * rather than going blank and coming back.
  */
-fun ControllerStore.observeReadFailure(lists: List<StoreList>): Flow<ReadFailure?> = readFailures
-    .map { failures -> lists.firstNotNullOfOrNull { failures[it] } }
-    .scan(null) { shown: ReadFailure?, reason -> if (reason != null) ReadFailure(reason, retrying = false) else shown?.copy(retrying = true) }
+fun ControllerStore.observeReadFailure(lists: List<StoreList>): Flow<ReadFailure?> =
+    combine(readFailures, connectionFailure) { failures, connection -> lists.firstNotNullOfOrNull { failures[it] } ?: connection }
+        .scan(null) { shown: ReadFailure?, reason -> if (reason != null) ReadFailure(reason, retrying = false) else shown?.copy(retrying = true) }
 
 /**
  * Returns what [read] reads from the open client, read again whenever a client opens or closes.
