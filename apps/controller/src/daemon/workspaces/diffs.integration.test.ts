@@ -522,6 +522,115 @@ describe("workspace.readFileDiffs", () => {
   });
 });
 
+/** The diff read frames the runner has been sent so far, of every kind, in order. */
+const listDiffRequests = (
+  arranged: Arranged,
+): ReadonlyArray<WorkspaceChangesRequest | WorkspaceFileDiffRequest | WorkspaceFileDiffsRequest> =>
+  arranged.wire.frames.filter(
+    (frame) =>
+      frame._tag === "workspaceChangesRequest" ||
+      frame._tag === "workspaceFileDiffRequest" ||
+      frame._tag === "workspaceFileDiffsRequest",
+  );
+
+/** Answers a diff read frame of any kind as read. */
+const answerRead = (
+  arranged: Arranged,
+  checkoutId: string,
+  request: WorkspaceChangesRequest | WorkspaceFileDiffRequest | WorkspaceFileDiffsRequest,
+): void => {
+  const { requestId } = request;
+  switch (request._tag) {
+    case "workspaceChangesRequest":
+      return arranged.wire.send({
+        _tag: "workspaceChangesReport",
+        requestId,
+        result: { _tag: "read", changes: { checkoutId, ...CHANGES } },
+      });
+    case "workspaceFileDiffRequest":
+      return arranged.wire.send({
+        _tag: "workspaceFileDiffReport",
+        requestId,
+        result: { _tag: "read", file: { ...FILE, path: request.path } },
+      });
+    case "workspaceFileDiffsRequest":
+      return arranged.wire.send({
+        _tag: "workspaceFileDiffsReport",
+        requestId,
+        result: {
+          _tag: "read",
+          results: request.paths.map((path) => ({ _tag: "read", file: { ...FILE, path } })),
+        },
+      });
+  }
+};
+
+/** Resolves with the first `count` of `responses` to settle, in the order they settled. */
+const takeFirstSettled = (
+  responses: ReadonlyArray<Promise<Response>>,
+  count: number,
+): Promise<ReadonlyArray<Response>> =>
+  new Promise((resolve, reject) => {
+    const settled: Array<Response> = [];
+    for (const response of responses)
+      response.then((answered) => {
+        settled.push(answered);
+        if (settled.length === count) resolve(settled);
+      }, reject);
+  });
+
+describe("the turns of a runner's diff reads", () => {
+  it("refuses at once, without a frame, the reads of every kind past 4 answering and 16 waiting, and sends a waiting one as each answer comes", async () => {
+    await withFleet(async (arranged) => {
+      const workspace = await makeReadyPrimary(arranged);
+      const checkoutId = workspace.checkouts[0]!.checkoutId;
+
+      const responses = [
+        ...Array.from({ length: 5 }, () => readChanges(arranged, workspace.id)),
+        ...Array.from({ length: 10 }, (_, index) =>
+          readFileDiff(arranged, workspace.id, `?path=src/f${String(index)}.ts`),
+        ),
+        ...Array.from({ length: 10 }, (_, index) =>
+          readFileDiffs(arranged, workspace.id, { paths: [`src/b${String(index)}.ts`] }),
+        ),
+      ];
+      // Nothing is answered yet, so whichever 20 reads come first are admitted
+      // and the other 5 are refused, before any answer.
+      const refused = await takeFirstSettled(responses, 5);
+      for (const response of refused) {
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({
+          error: {
+            code: "invalid_state",
+            message:
+              "The workspace's runner is busy reading other changes. Read the changes again in a moment.",
+          },
+        });
+      }
+      await waitUntil("sent 4 diff reads", () =>
+        listDiffRequests(arranged).length === 4 ? true : undefined,
+      );
+
+      // Each answer ends a turn, and the next waiting read is sent.
+      for (let answered = 0; answered < 20; answered++) {
+        const request = await waitUntil(
+          `sent diff read ${String(answered + 1)}`,
+          () => listDiffRequests(arranged)[answered],
+        );
+        expect(listDiffRequests(arranged).length - answered).toBeLessThanOrEqual(4);
+        answerRead(arranged, checkoutId, request);
+      }
+
+      const statuses = await Promise.all(
+        responses.map(async (response) => (await response).status),
+      );
+      expect(statuses.filter((status) => status === 200)).toHaveLength(20);
+      expect(statuses.filter((status) => status === 409)).toHaveLength(5);
+      expect(listDiffRequests(arranged)).toHaveLength(20);
+    });
+  });
+});
+
 describe("a checkout's Change Totals", () => {
   it("are stored from a report, kept when a report leaves them out, and cleared by null", async () => {
     await withFleet(async (arranged) => {
