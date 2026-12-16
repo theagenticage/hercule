@@ -100,6 +100,9 @@ export function createUserDataDirForTest(): string {
  */
 export const ON_HOSTED_MAC = RUNS_ON_MAC && process.env["GITHUB_ACTIONS"] === "true";
 
+/** The sidebar's Office link, named with its shortcut as this platform writes it. */
+export const OFFICE_LINK = RUNS_ON_MAC ? "Office ⌘⇧O" : "Office Ctrl+Shift+O";
+
 /** A running test package, with its one window. */
 export interface LaunchedApp {
   readonly app: ElectronApplication;
