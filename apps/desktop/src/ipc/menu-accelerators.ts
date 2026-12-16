@@ -31,22 +31,27 @@ export const MENU_ACCELERATORS = {
   toggleChanges: "CmdOrCtrl+Shift+D",
 } as const satisfies Partial<Record<MenuCommand, string>>;
 
+/** The keys a Mac writes as a glyph rather than as their name. */
+const MAC_KEY_LABELS: Readonly<Record<string, string>> = { Enter: "↵", Plus: "+", "-": "−" };
+
 /**
  * Returns how `accelerator` reads on `platform`. A Mac writes the modifiers
  * as glyphs in the order its own menus use, ⌃⌥⇧⌘, then the key: `⌥⌘1`,
  * `⌘↵`. Linux spells them out, joined by "+": `Ctrl+Alt+1`. The primary
  * modifier, `CmdOrCtrl`, is ⌘ on a Mac and Ctrl on Linux. `accelerator`
- * uses the modifiers `CmdOrCtrl`, `Alt` and `Shift`, in any order.
+ * uses the modifiers `CmdOrCtrl`, `Alt` and `Shift`, in any order. Its key
+ * `Plus` reads "+" on both, and `-` reads as the minus sign "−" on a Mac, as
+ * a Mac's own menus write it: `⌘−`, `Ctrl+-`.
  */
 export const formatAccelerator = (accelerator: string, platform: DesktopPlatform): string => {
   const parts = accelerator.split("+");
   const key = parts.pop()!;
   const has = (modifier: string): boolean => parts.includes(modifier);
   if (platform === "mac") {
-    const keyLabel = key === "Enter" ? "↵" : key.toUpperCase();
+    const keyLabel = MAC_KEY_LABELS[key] ?? key.toUpperCase();
     return `${has("Alt") ? "⌥" : ""}${has("Shift") ? "⇧" : ""}${has("CmdOrCtrl") ? "⌘" : ""}${keyLabel}`;
   }
-  const keyLabel = key.length === 1 ? key.toUpperCase() : key;
+  const keyLabel = key === "Plus" ? "+" : key.length === 1 ? key.toUpperCase() : key;
   return [
     ...(has("CmdOrCtrl") ? ["Ctrl"] : []),
     ...(has("Alt") ? ["Alt"] : []),

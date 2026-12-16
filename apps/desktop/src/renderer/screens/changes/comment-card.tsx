@@ -4,6 +4,7 @@
  * lines they are about, in the diff's annotation slots.
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
 import {
   canRetryPost,
@@ -13,6 +14,7 @@ import {
   planInclusionToggle,
 } from "@hercule/client-core/changes";
 import type { ReviewComment } from "@hercule/contract";
+import { formatAccelerator, MENU_ACCELERATORS } from "../../../ipc/menu-accelerators";
 import { buildHueStyle } from "../../faces";
 import { CheckIcon } from "../../icons/check";
 import { ExternalIcon } from "../../icons/external";
@@ -85,6 +87,7 @@ export function CommentForm({
   readonly onSave: (body: string) => Promise<void>;
   readonly onCancel: () => void;
 }): JSX.Element {
+  const { platform } = useRouteContext({ from: "/_connected" }).bridge;
   const [body, setBody] = useState(initial ?? "");
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | undefined>(undefined);
@@ -145,7 +148,9 @@ export function CommentForm({
         </p>
       )}
       <div className="changes-form-foot">
-        <span className="changes-form-hint">⌘↵ saves it</span>
+        <span className="changes-form-hint">
+          {formatAccelerator(MENU_ACCELERATORS.send, platform)} saves it
+        </span>
         <button
           type="button"
           className="btn btn--quiet btn--sm"
