@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type JSX,
+  type ReactNode,
   type Ref,
 } from "react";
 import { findBody, isMotionReduced, trackBody } from "../../app/motion";
@@ -265,6 +266,9 @@ function LeavingCopy({
  *   The list animates only what changed between two renders; `listId` names
  *   the list, and a new one shows at once.
  *
+ * `end` is drawn under the last line, such as the line that says the next
+ * page could not be read.
+ *
  * `onViewportChange` is called with the index of the first and of the last
  * entry drawn in or near the view, each time either changes or the rows held
  * grow, so the caller can read the rows around the view and the next page.
@@ -284,6 +288,7 @@ export function InboxList({
   arriving,
   footReserve,
   focusRequest,
+  end,
   onViewportChange,
   handle,
 }: {
@@ -302,6 +307,7 @@ export function InboxList({
   readonly arriving?: ReadonlyArray<string>;
   readonly footReserve?: number;
   readonly focusRequest?: number;
+  readonly end?: ReactNode;
   readonly onViewportChange: (firstIndex: number, lastIndex: number) => void;
   readonly handle?: Ref<InboxListHandle> | undefined;
 }): JSX.Element {
@@ -485,6 +491,7 @@ export function InboxList({
               aria-hidden="true"
             />
           </div>
+          {end}
         </div>
       </div>
       <div className="ib-fade" style={{ height: foot }} aria-hidden="true" />

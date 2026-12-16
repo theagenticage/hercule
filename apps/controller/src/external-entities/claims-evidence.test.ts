@@ -476,10 +476,16 @@ describe("a poll that repeats what is stored", () => {
 
 describe("a person's link", () => {
   const link = (claims: Claims, fromRef: string, toRef: string) =>
-    claims.changePersonLink({ change: "link", fromRef, toRefs: [toRef], actor: "user", now: AT });
+    claims.changeLink({
+      change: "link",
+      fromRef,
+      toRefs: [toRef],
+      maker: { type: "person", actor: "user" },
+      now: AT,
+    });
   const unlink = (claims: Claims, fromRef: string, toRef: string) =>
     Effect.map(
-      claims.changePersonLink({ change: "unlink", fromRef, toRefs: [toRef] }),
+      claims.changeLink({ change: "unlink", fromRef, toRefs: [toRef], by: "person" }),
       (changes) => ({ ...changes, remaining: changes.pairs[0]?.remaining }),
     );
 

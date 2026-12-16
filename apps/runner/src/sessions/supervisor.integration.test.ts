@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -33,6 +34,7 @@ import {
   Logger,
   PubSub,
   Queue,
+  Scheduler,
   Scope,
   Stream,
 } from "effect";
@@ -63,6 +65,7 @@ import {
   HarnessNotInstalled,
   HarnessProtocolError,
   InputNotDelivered,
+  LOST_RUNNER_GRACE_MS,
   MAX_FRAME_BYTES,
   SessionAlreadyRunning,
   SessionNotRunning,
@@ -127,18 +130,26 @@ const SUBAGENT = "agent-1";
 const PARK = "0199e0e7-0000-7000-8000-0000000000fb";
 
 /**
- * The controller's default inactivity and absolute timeouts, 30 minutes and
- * 8 hours (spec 03 section 6.2). Only the test clock can reach them.
+ * The controller's default inactivity timeout, 30 minutes. Only the test
+ * clock can reach it.
  */
 const INACTIVITY_MS = 30 * 60 * 1000;
-const ABSOLUTE_MS = 8 * 60 * 60 * 1000;
+
+/**
+ * The `absoluteMs` a controller from before #621 sends by default. This
+ * runner must ignore it: no test below may see a session stopped for its age.
+ */
+const OLDER_CONTROLLER_ABSOLUTE_MS = 8 * 60 * 60 * 1000;
+
+/** Three days, far past eight hours. */
+const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 
 const SPEC: SessionSpec = {
   providerAccountId: ACCOUNT_ID,
   workspaceId: null,
   modelSelection: { model: "claude-haiku-4-5", options: {} },
   accessMode: "approval-required",
-  timeouts: { inactivityMs: INACTIVITY_MS, absoluteMs: ABSOLUTE_MS },
+  timeouts: { inactivityMs: INACTIVITY_MS, absoluteMs: OLDER_CONTROLLER_ABSOLUTE_MS },
 };
 
 const START: SessionStart = {
@@ -178,7 +189,10 @@ interface Fake {
   readonly contexts: Array<SessionStartContext>;
   /** How many markers have reached the watch. A count above zero proves the watch is listening. */
   readonly heard: () => number;
+  /** Every input the adapter delivered, without its Queued Input's id, which `inputIds` holds. */
   readonly inputs: Array<TurnInput>;
+  /** The Queued Input id of each input in `inputs`, in the same order. */
+  readonly inputIds: Array<string | undefined>;
   /** How many `sendInput` calls have begun, including ones still waiting on `inputGate`. */
   readonly inputsBegun: () => number;
   /**
@@ -208,6 +222,11 @@ interface Fake {
    * ignoring the signal. Its session is only ever abandoned, never seen out.
    */
   stopsSilently: boolean;
+  /**
+   * When set, `stopSession` takes the stop and waits for it to complete
+   * before the harness exits, like a harness that is slow to stop.
+   */
+  stopGate: Deferred.Deferred<void> | undefined;
 }
 
 const createFake = (): Fake => {
@@ -220,6 +239,7 @@ const createFake = (): Fake => {
   let inputsBegun = 0;
   const contexts: Array<SessionStartContext> = [];
   const inputs: Array<TurnInput> = [];
+  const inputIds: Array<string | undefined> = [];
   const interrupted: Array<{ readonly sessionId: string; readonly subagentId?: string }> = [];
   const answered: Array<readonly [string, string, RequestResolution]> = [];
   const stops: Array<{ readonly sessionId: string; readonly reason: ExitReason }> = [];
@@ -228,6 +248,7 @@ const createFake = (): Fake => {
     contexts,
     heard: () => heard,
     inputs,
+    inputIds,
     inputsBegun: () => inputsBegun,
     inputGate: undefined,
     interrupted,
@@ -237,6 +258,7 @@ const createFake = (): Fake => {
     answerFails: undefined,
     dies: false,
     stopsSilently: false,
+    stopGate: undefined,
     emit: (event) => {
       PubSub.publishUnsafe(events, event);
     },
@@ -293,7 +315,9 @@ const createFake = (): Fake => {
               );
             }
             if (fake.fails !== undefined) return Effect.fail(fake.fails);
-            inputs.push(input);
+            const { inputId, ...delivered } = input;
+            inputs.push(delivered);
+            inputIds.push(inputId);
             return Effect.succeed({ turnId: TURN, delivery: "opened" } as const);
           }),
         ),
@@ -322,8 +346,9 @@ const createFake = (): Fake => {
        * only place that reason can enter the stream.
        */
       stopSession: (sessionId, reason) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           stops.push({ sessionId, reason });
+          if (fake.stopGate !== undefined) yield* Deferred.await(fake.stopGate);
           if (fake.stopsSilently) return;
           held.delete(sessionId);
           fake.emit({
@@ -1351,7 +1376,7 @@ describe("a session that ended while the socket was down", () => {
     ]);
   });
 
-  it("is started again at once when the supervisor stopped it, as its absolute timeout does", async () => {
+  it("is started again at once when the supervisor stopped it, as its lost-controller stop does", async () => {
     const fake = createFake();
     const { supervisor, sent, machine } = buildConnection(fake);
 
@@ -1763,7 +1788,7 @@ describe("a session that cannot run here", () => {
 });
 
 describe("what the runner sends back for input, interrupts and answers", () => {
-  it("reports a delivered input with the delivery the adapter returned", async () => {
+  it("hands the adapter each input with its Queued Input's id, and reports it delivered with the delivery the adapter returned", async () => {
     const fake = createFake();
     const { supervisor, sent } = buildConnection(fake);
 
@@ -1782,6 +1807,8 @@ describe("what the runner sends back for input, interrupts and answers", () => {
     );
 
     expect(fake.inputs).toEqual([START_INPUT, { text: "hi" }]);
+    // Both frames name the Queued Input they carry by `requestId`.
+    expect(fake.inputIds).toEqual([START_REQUEST, REQUEST]);
     expect(listInputResults(sent)).toEqual([
       { _tag: "sessionInputResult", requestId: START_REQUEST, ok: true, delivery: "opened" },
       { _tag: "sessionInputResult", requestId: REQUEST, ok: true, delivery: "opened" },
@@ -2103,9 +2130,9 @@ describe("a harness that goes silent mid-turn", () => {
         yield* Effect.sync(() => emitTurnCompleted(fake, "t-1"));
         yield* awaitForwarded(sent, 3);
 
-        // An idle session is not stuck: it is waiting for its user, and only
-        // the absolute deadline may end it.
-        yield* TestClock.adjust(ABSOLUTE_MS - 1);
+        // An idle session is not stuck: it is waiting for its user, and
+        // nothing ends it, however long it waits.
+        yield* TestClock.adjust(THREE_DAYS_MS);
       }),
     );
 
@@ -2383,6 +2410,39 @@ describe("a session parked on an open request", () => {
       ],
       false,
     ],
+    // The late end of an earlier turn of an agent changes nothing: the
+    // agent's newer turn stays open and its Request stays open (#1328).
+    [
+      [
+        ["turn.started", "t-1"],
+        ["turn.started", "t-2"],
+        ["request.opened", "r-1"],
+        ["turn.completed", "t-1"],
+      ],
+      false,
+    ],
+    [
+      [
+        ["turn.started", "t-1"],
+        ["turn.started", "t-2", SUBAGENT],
+        ["turn.started", "t-3", SUBAGENT],
+        ["request.opened", "r-1", SUBAGENT],
+        ["turn.completed", "t-2", SUBAGENT],
+      ],
+      false,
+    ],
+    // The newer turn's own end still closes its Request.
+    [
+      [
+        ["turn.started", "t-1"],
+        ["turn.started", "t-2"],
+        ["request.opened", "r-1"],
+        ["turn.completed", "t-1"],
+        ["turn.completed", "t-2"],
+        ["turn.started", "t-3"],
+      ],
+      true,
+    ],
     // An async question does not make its agent wait, so the supervisor
     // ignores it and the clock keeps running.
     [
@@ -2511,8 +2571,8 @@ describe("a session that exits while a subagent's turn and Request are open", ()
   });
 });
 
-describe("a session that has run for as long as it may", () => {
-  it("is stopped at the absolute deadline, mid-turn and with events still arriving", async () => {
+describe("a connected session that runs past eight hours", () => {
+  it("is never stopped for its age, mid-turn and with events still arriving", async () => {
     const fake = createFake();
     const { supervisor, sent } = buildConnection(fake);
 
@@ -2525,29 +2585,24 @@ describe("a session that has run for as long as it may", () => {
         yield* awaitForwarded(sent, 2);
 
         // A busy session that never hits the inactivity timeout: an event
-        // every half of the inactivity timeout, until the absolute deadline.
+        // every half of the inactivity timeout, for three times the eight
+        // hours an older controller asks for.
         const step = Math.floor(INACTIVITY_MS / 2);
-        let elapsed = 0;
         let count = 2;
-        while (elapsed + step < ABSOLUTE_MS) {
+        for (let elapsed = 0; elapsed < 3 * OLDER_CONTROLLER_ABSOLUTE_MS; elapsed += step) {
           yield* TestClock.adjust(step);
-          elapsed += step;
           count += 1;
           yield* Effect.sync(() => emitDelta(fake, `d-${String(count)}`));
           yield* awaitForwarded(sent, count);
-          expect(fake.stops, `at ${String(elapsed)}ms`).toEqual([]);
         }
-
-        yield* TestClock.adjust(ABSOLUTE_MS - elapsed);
-        yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
       }),
     );
 
-    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "absolute_timeout" }]);
-    expect(listExitReasons(sent)).toEqual(["absolute_timeout"]);
+    expect(fake.stops).toEqual([]);
+    expect(listExitReasons(sent)).toEqual([]);
   });
 
-  it("is not stopped at all when it ended before the deadline", async () => {
+  it("is never stopped while it waits on its user's answer", async () => {
     const fake = createFake();
     const { supervisor, sent } = buildConnection(fake);
 
@@ -2556,49 +2611,215 @@ describe("a session that has run for as long as it may", () => {
       supervisor,
       Effect.gen(function* () {
         yield* supervisor.start(START);
-        yield* awaitForwarded(sent, 1);
-        yield* supervisor.stop({ _tag: "sessionStop", sessionId: SESSION });
+        yield* Effect.sync(() => emitTurnStarted(fake, "t-1"));
         yield* awaitForwarded(sent, 2);
-
-        // Both timers end with the session. A timer still running here would
-        // stop a session that is already gone, or the next one with its id.
-        yield* TestClock.adjust(ABSOLUTE_MS * 2);
-      }),
-    );
-
-    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "stopped" }]);
-    expect(listExitReasons(sent)).toEqual(["stopped"]);
-  });
-
-  it("gives a session started again under the same id its own deadline", async () => {
-    const fake = createFake();
-    const { supervisor, sent } = buildConnection(fake);
-
-    await runConnectedOnTestClock(
-      fake,
-      supervisor,
-      Effect.gen(function* () {
-        yield* supervisor.start(START);
-        yield* awaitForwarded(sent, 1);
-        yield* supervisor.stop({ _tag: "sessionStop", sessionId: SESSION });
-        yield* awaitForwarded(sent, 2);
-
-        yield* TestClock.adjust(ABSOLUTE_MS / 2);
-        yield* supervisor.start(START);
+        yield* Effect.sync(() => emitRequestOpened(fake, "r-1"));
         yield* awaitForwarded(sent, 3);
 
-        // The first session's deadline, which this one must not inherit.
-        yield* TestClock.adjust(ABSOLUTE_MS / 2);
-        expect(fake.stops).toHaveLength(1);
-
-        yield* TestClock.adjust(ABSOLUTE_MS / 2);
-        yield* waitOnWallClock("stopped the second session", () => fake.stops.length === 2);
+        yield* TestClock.adjust(THREE_DAYS_MS);
       }),
+    );
+
+    expect(fake.stops).toEqual([]);
+    expect(listExitReasons(sent)).toEqual([]);
+  });
+});
+
+/**
+ * Makes a scheduler that counts the work queued on it, and an effect that runs
+ * that work synchronously until none is left. Fibers forked under the
+ * scheduler queue their first step, and every yield once they have used their
+ * operation budget, on it. A suspended fiber is resumed by whatever wakes it,
+ * not through the scheduler, so once nothing is queued, no fiber forked under
+ * it can move on its own: each has finished or waits on something outside it.
+ */
+const makeQuietScheduler = () => {
+  const base = new Scheduler.MixedScheduler();
+  const dispatchers: Array<Scheduler.SchedulerDispatcher> = [];
+  let queued = 0;
+  const scheduler: Scheduler.Scheduler = {
+    executionMode: base.executionMode,
+    shouldYield: (fiber) => base.shouldYield(fiber),
+    makeDispatcher: () => {
+      const inner = base.makeDispatcher();
+      const dispatcher: Scheduler.SchedulerDispatcher = {
+        scheduleTask: (task, priority) => {
+          queued += 1;
+          inner.scheduleTask(() => {
+            queued -= 1;
+            task();
+          }, priority);
+        },
+        flush: () => inner.flush(),
+      };
+      dispatchers.push(dispatcher);
+      return dispatcher;
+    },
+  };
+  const runUntilQuiet = Effect.sync(() => {
+    while (queued > 0) for (const dispatcher of dispatchers) dispatcher.flush();
+  });
+  return { scheduler, runUntilQuiet };
+};
+
+/**
+ * Runs `connected` on the test clock with the supervisor attached, then
+ * detaches it, as a dropped socket does, and runs `disconnected` with no
+ * connection attached. Everything runs on a quiet scheduler, and
+ * `disconnected` gets the effect that runs it until no fiber can move.
+ */
+const runThenDisconnectOnTestClock = <A>(
+  fake: Fake,
+  supervisor: SessionSupervisor,
+  connected: Effect.Effect<void>,
+  disconnected: (runUntilQuiet: Effect.Effect<void>) => Effect.Effect<A>,
+): Promise<A> => {
+  const quiet = makeQuietScheduler();
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* startWatching(fake);
+          yield* TestClock.withLive(awaitMarker(fake));
+          yield* Effect.scoped(
+            Effect.andThen(supervisor.attach({ controllerReadsFilesEdited: true }), connected),
+          );
+          return yield* disconnected(quiet.runUntilQuiet);
+        }),
+      ).pipe(Effect.provideService(Scheduler.Scheduler, quiet.scheduler)),
+      TestClock.layer(),
+    ),
+  );
+};
+
+describe("a runner that has lost its controller", () => {
+  it("stops its sessions once it has had no controller for the lost-runner grace", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+
+    const stopsBeforeGrace = await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
+          const before = [...fake.stops];
+          yield* TestClock.adjust(1);
+          yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
+          return before;
+        }),
+    );
+
+    expect(stopsBeforeGrace).toEqual([]);
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "runner_restart" }]);
+  });
+
+  it("keeps its sessions when it reconnects within the grace, and counts again from the next drop", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const attachFor = (body: Effect.Effect<void>) =>
+      Effect.scoped(Effect.andThen(supervisor.attach({ controllerReadsFilesEdited: true }), body));
+
+    const stopsBeforeGrace = await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
+      () =>
+        Effect.gen(function* () {
+          // Out of reach for most of the grace, then connected for three days.
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 60_000);
+          yield* attachFor(TestClock.adjust(THREE_DAYS_MS));
+          // Dropped again: the grace counts from this drop, not the first.
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
+          const before = [...fake.stops];
+          yield* TestClock.adjust(1);
+          yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
+          return before;
+        }),
+    );
+
+    expect(stopsBeforeGrace).toEqual([]);
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "runner_restart" }]);
+  });
+
+  it("stops only the sessions it held when the grace ran out, not one started while a slow stop runs", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Effect.runSync(Deferred.make<void>());
+
+    await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
+      (runUntilQuiet) =>
+        Effect.gen(function* () {
+          fake.stopGate = gate;
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS);
+          yield* waitOnWallClock("asked to stop the first session", () => fake.stops.length === 1);
+          // The controller comes back while the first harness is still stopping,
+          // and starts a second session.
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* supervisor.attach({ controllerReadsFilesEdited: true });
+              yield* supervisor.start(OTHER_START);
+              yield* awaitForwarded(sent, 2);
+              yield* Deferred.succeed(gate, undefined);
+              // The first stop ends, and the stop of the lost sessions runs on
+              // until it has finished or waits on another harness.
+              yield* runUntilQuiet;
+            }),
+          );
+        }),
+    );
+
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "runner_restart" }]);
+  });
+
+  it("leaves a session alone that exited and was started again while a slow stop runs", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Effect.runSync(Deferred.make<void>());
+
+    await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* supervisor.start(OTHER_START);
+        yield* awaitForwarded(sent, 2);
+      }),
+      (runUntilQuiet) =>
+        Effect.gen(function* () {
+          fake.stopGate = gate;
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS);
+          yield* waitOnWallClock("asked to stop the first session", () => fake.stops.length === 1);
+          // The controller comes back while the first harness is still stopping.
+          // The second session's harness exits on its own, and the controller
+          // starts it again under the same id.
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* supervisor.attach({ controllerReadsFilesEdited: true });
+              // The first stop still waits on the gate it took.
+              fake.stopGate = undefined;
+              yield* fake.adapter.stopSession(OTHER_SESSION, "process_exit");
+              yield* waitOnWallClock("sent the second session's exit", () =>
+                listExitReasons(sent).includes("process_exit"),
+              );
+              yield* supervisor.start(OTHER_START);
+              yield* awaitForwarded(sent, 4);
+              yield* Deferred.succeed(gate, undefined);
+              // The first stop ends, and the stop of the lost sessions runs on
+              // until it has finished or waits on another harness.
+              yield* runUntilQuiet;
+            }),
+          );
+        }),
     );
 
     expect(fake.stops).toEqual([
-      { sessionId: SESSION, reason: "stopped" },
-      { sessionId: SESSION, reason: "absolute_timeout" },
+      { sessionId: SESSION, reason: "runner_restart" },
+      { sessionId: OTHER_SESSION, reason: "process_exit" },
     ]);
   });
 });
@@ -3046,8 +3267,8 @@ describe("a session that sits idle between turns", () => {
         yield* Effect.sync(() => emitTurnCompleted(fake, "t-1"));
         yield* awaitForwarded(sent, 3);
 
-        // Up to the absolute deadline, which is the only limit left.
-        yield* TestClock.adjust(ABSOLUTE_MS - 1);
+        // No limit is left that could stop it.
+        yield* TestClock.adjust(THREE_DAYS_MS);
       }),
     );
 
@@ -3109,6 +3330,52 @@ describe("an announced shutdown", () => {
       { sessionId: OTHER_SESSION, reason: "runner_restart" },
       { sessionId: SESSION, reason: "runner_restart" },
     ]);
+  });
+
+  it("leaves no timer behind when its connection closes after it, so the process can exit", async () => {
+    const fake = createFake();
+    const { supervisor, runner } = buildConnection(fake);
+    const quiet = makeQuietScheduler();
+    let pendingSleeps = 0;
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const counting: Clock.Clock = {
+          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+          currentTimeMillis: clock.currentTimeMillis,
+          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+          currentTimeNanos: clock.currentTimeNanos,
+          monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+          monotonicTimeNanos: clock.monotonicTimeNanos,
+          sleep: (duration) =>
+            Effect.suspend(() => {
+              pendingSleeps += 1;
+              return Effect.ensuring(
+                clock.sleep(duration),
+                Effect.sync(() => {
+                  pendingSleeps -= 1;
+                }),
+              );
+            }),
+        };
+        // The order the runner's exit takes: the shutdown first, then the
+        // socket closes, which detaches the connection.
+        yield* Effect.scoped(
+          Effect.andThen(
+            supervisor.attach({ controllerReadsFilesEdited: true }),
+            runner.shutdown("runner_restart"),
+          ),
+        ).pipe(
+          Effect.provideService(Clock.Clock, counting),
+          Effect.provideService(Scheduler.Scheduler, quiet.scheduler),
+        );
+        // A fiber the detach forked has now run as far as it can by itself.
+        yield* quiet.runUntilQuiet;
+      }),
+    );
+
+    expect(pendingSleeps).toBe(0);
   });
 
   it("still returns when a harness accepts the stop and never exits", async () => {
@@ -3767,6 +4034,199 @@ describe("an agent step's turn", () => {
       status: "completed",
       output: { text: "Asked a helper.", exitStatus: "completed" },
     });
+  });
+
+  it("is not settled by the end of another turn that comes while the harness still takes the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        // The start's own input was the first.
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        // Antigravity closes the turn it opened for output nobody asked for
+        // when it opens the input's turn, before the input is answered.
+        yield* Effect.sync(() => emitTurnCompleted(fake, "t-synthetic"));
+        yield* waitUntil(
+          "sent the other turn's end",
+          () => findEventIndex(sent, "turn.completed") >= 0,
+        );
+        expect(listStepResults(sent)).toEqual([]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* Effect.sync(() => {
+          emitText(fake, "i-1", "All tests pass.");
+          emitStepTurnEnd(fake, { state: "completed" });
+        });
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+      }),
+    );
+
+    expect(listStepResults(sent)[0]?.outcome).toEqual({
+      status: "completed",
+      output: { text: "All tests pass.", exitStatus: "completed" },
+    });
+  });
+
+  it("is settled once the harness answers the step's input, when the step's turn ended before that answer", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        yield* Effect.sync(() => {
+          emitText(fake, "i-1", "All tests pass.");
+          emitStepTurnEnd(fake, { state: "completed" });
+        });
+        yield* waitUntil("sent the turn's end", () => findEventIndex(sent, "turn.completed") >= 0);
+        // Which turn is the step's is not known until the harness answers.
+        expect(listStepResults(sent)).toEqual([]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+      }),
+    );
+
+    expect(listStepResults(sent)[0]?.outcome).toEqual({
+      status: "completed",
+      output: { text: "All tests pass.", exitStatus: "completed" },
+    });
+  });
+
+  it("is settled once from its own turn's end when the session exits before the harness answers the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+    let begun = false;
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("answered the start's input", () => listInputResults(sent).length === 1);
+        // A harness that still answers the input after its process ended.
+        Object.assign(fake.adapter, {
+          sendInput: () =>
+            Effect.suspend(() => {
+              begun = true;
+              return Deferred.await(gate);
+            }).pipe(Effect.as({ turnId: TURN, delivery: "opened" } as const)),
+        });
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => begun);
+        yield* Effect.sync(() => {
+          emitText(fake, "i-1", "All tests pass.");
+          emitStepTurnEnd(fake, { state: "completed" });
+        });
+        yield* waitUntil("sent the turn's end", () => findEventIndex(sent, "turn.completed") >= 0);
+        // The idle unload that the turn's end armed, say.
+        yield* fake.adapter.stopSession(SESSION, "idle_unload");
+        yield* waitUntil("sent the exit", () => listExitReasons(sent).length === 1);
+        expect(listStepResults(sent)).toEqual([]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+        // Read past the answer, so a second result would already be sent.
+        yield* awaitMarker(fake);
+      }),
+    );
+
+    expect(listStepResults(sent).map((frame) => frame.outcome)).toEqual([
+      { status: "completed", output: { text: "All tests pass.", exitStatus: "completed" } },
+    ]);
+  });
+
+  it("fails the step at once when the session exits before any turn ended, while the harness still takes the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        yield* fake.adapter.stopSession(SESSION, "stopped");
+        yield* waitUntil("sent the exit", () => listExitReasons(sent).length === 1);
+        expect(listStepResults(sent).map((frame) => frame.outcome)).toEqual([
+          {
+            status: "failed",
+            code: "session_failed",
+            message: "The session ended before the step's turn finished, because it was stopped.",
+          },
+        ]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* awaitMarker(fake);
+      }),
+    );
+
+    expect(listStepResults(sent)).toHaveLength(1);
+  });
+
+  it("fails the step with the session's exit when a turn ended, the session exited, and then the harness refused the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        yield* Effect.sync(() => emitTurnCompleted(fake, "t-synthetic"));
+        yield* waitUntil(
+          "sent the other turn's end",
+          () => findEventIndex(sent, "turn.completed") >= 0,
+        );
+        yield* fake.adapter.stopSession(SESSION, "stopped");
+        yield* waitUntil("sent the exit", () => listExitReasons(sent).length === 1);
+        expect(listStepResults(sent)).toEqual([]);
+
+        // The fake refuses input for a session it no longer holds.
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+        yield* awaitMarker(fake);
+      }),
+    );
+
+    expect(readRefusalTag(listInputResults(sent)[1])).toBe("SessionNotRunning");
+    expect(listStepResults(sent).map((frame) => frame.outcome)).toEqual([
+      {
+        status: "failed",
+        code: "session_failed",
+        message: "The session ended before the step's turn finished, because it was stopped.",
+      },
+    ]);
   });
 
   it("fails the step with schema_failure when the result does not match the schema", async () => {

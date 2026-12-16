@@ -3,7 +3,7 @@
  * named, and how a page of the Inbox is cut into units.
  *
  * A group is a connected component of the things on the Inbox, joined by the
- * links a source or a person made. This module is pure: the statements that
+ * links a source, a person or an agent made. This module is pure: the statements that
  * read the links and place the units are in `inbox-query.ts`.
  *
  * A unit is what a page is made of: a whole group, or a thing that is in no

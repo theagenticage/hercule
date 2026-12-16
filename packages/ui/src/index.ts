@@ -7,6 +7,7 @@ export { cn } from "./primitives/cn";
 export { Button, buildButtonClassName, type ButtonVariant } from "./primitives/button";
 export { Checkbox, ChoiceInput } from "./primitives/checkbox";
 export { Drawer } from "./primitives/drawer";
+export { useScrimGutter } from "./primitives/scrim-gutter";
 export { ImageLightbox, type LightboxImage } from "./primitives/image-lightbox";
 export { Input } from "./primitives/input";
 export { Label } from "./primitives/label";
@@ -50,5 +51,5 @@ export {
 } from "./marks/marks";
 export { Logo } from "./marks/logo";
 export { MarksLegend } from "./marks/marks-legend";
-export { HarnessLogo } from "./marks/harness-logo";
+export { HarnessLogo, hasHarnessMark } from "./marks/harness-logo";
 export { ThemeSelector } from "./theme/theme-selector";

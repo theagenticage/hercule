@@ -1,7 +1,8 @@
 /**
  * Tests a sent message's images against the stubbed controller: each image
  * is read from the controller and drawn above the bubble as its thumbnail, a
- * tile whose thumbnail cannot be built stays empty, a message with no text
+ * tile whose thumbnail cannot be built says the image did not load and opens
+ * nothing, a message with no text
  * draws no bubble, and a click opens the image in the lightbox.
  *
  * jsdom cannot decode images, so the thumbnail builder is stubbed; the
@@ -106,11 +107,12 @@ describe("a sent message's images", () => {
       expect.any(Blob),
       210,
       158,
+      "cover",
       expect.any(AbortSignal),
     );
   });
 
-  it("leaves a tile empty when its thumbnail cannot be built", async () => {
+  it("says an image did not load when its thumbnail cannot be built", async () => {
     buildThumbnail.mockRejectedValue(new Error("The image cannot be decoded."));
     await renderMessage("");
 
@@ -119,8 +121,8 @@ describe("a sent message's images", () => {
     });
     // Lets the failed builds reach the tiles before they are checked.
     await act(async () => {});
-    const tiles = screen.getAllByRole("button", { name: /^Preview / });
-    expect(tiles.map((tile) => tile.querySelector("img"))).toEqual([null, null]);
+    expect(await screen.findAllByText("Image did not load")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /^Preview / })).toBeNull();
   });
 
   it("draws no bubble for a message with images and no text", async () => {

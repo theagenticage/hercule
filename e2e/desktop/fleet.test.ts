@@ -325,6 +325,8 @@ describe("the scripted fleet", () => {
     // assistant's current session is read again.
     await expect
       .poll(() => pushes.slice(settled))
-      .toContainEqual(buildQueryKeys("session", [thread!.id], { [thread!.id]: null }));
+      .toContainEqual(
+        buildQueryKeys("session", [thread!.id], { conversationIds: { [thread!.id]: null } }),
+      );
   });
 });

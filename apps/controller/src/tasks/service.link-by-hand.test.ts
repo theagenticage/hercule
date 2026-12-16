@@ -474,3 +474,63 @@ describe("who may link and unlink, and what they announce", () => {
     }
   });
 });
+
+describe("what a Task's announcement says about its links", () => {
+  it("marks a creation or an edit linksNothing only while the Task links no thing", async () => {
+    const { listener, announced } = buildAnnouncementRecorder();
+    const { bare, linked, changes } = await run(
+      Effect.gen(function* () {
+        yield* arrangeConnection;
+        yield* arrange({ ref: pr(1), lifecycle: "open" });
+        return yield* Effect.provide(
+          Effect.gen(function* () {
+            const bare = yield* createBareTask;
+            const linked = yield* createTaskLinking("A linked task", pr(1));
+            const tasks = yield* minuteLater;
+            yield* tasks.update({ taskId: bare.id, title: "A renamed task" });
+            yield* tasks.update({ taskId: linked.id, title: "A renamed linked task" });
+            return { bare: bare.id, linked: linked.id, changes: [...announced] };
+          }),
+          listener,
+        );
+      }),
+    );
+    // The derived pushes a summary falling due causes are not about links.
+    const ofTask = (id: string) =>
+      changes.filter(
+        (change) =>
+          change._tag === "record" &&
+          change.topic === "task" &&
+          change.id === id &&
+          change.derived !== true,
+      );
+    expect(ofTask(bare)).toEqual([
+      { _tag: "record", topic: "task", id: bare, kind: "created", linksNothing: true },
+      { _tag: "record", topic: "task", id: bare, kind: "updated", linksNothing: true },
+    ]);
+    expect(ofTask(linked)).toEqual([
+      { _tag: "record", topic: "task", id: linked, kind: "created" },
+      { _tag: "record", topic: "task", id: linked, kind: "updated" },
+    ]);
+  });
+
+  it("does not mark the edit that names a Task's first thing", async () => {
+    const { listener, announced } = buildAnnouncementRecorder();
+    const { taskId, changes } = await run(
+      Effect.gen(function* () {
+        yield* arrangeConnection;
+        yield* arrange({ ref: pr(1), lifecycle: "open" });
+        const task = yield* createBareTask;
+        const tasks = yield* minuteLater;
+        return yield* Effect.provide(
+          Effect.gen(function* () {
+            yield* tasks.update({ taskId: task.id, provenance: [{ ref: pr(1) }] });
+            return { taskId: task.id, changes: [...announced] };
+          }),
+          listener,
+        );
+      }),
+    );
+    expect(changes).toContainEqual({ _tag: "record", topic: "task", id: taskId, kind: "updated" });
+  });
+});

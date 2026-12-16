@@ -14,10 +14,15 @@ import {
   type JSX,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useMatch, useRouteContext, useSearch } from "@tanstack/react-router";
 import {
   ARTIFACTS_TAB,
+  MIN_MAIN_PANE_WIDTH,
+  MIN_SIDE_PANE_WIDTH,
+  closeSidePane,
+  findDefaultSidePaneWidth,
   openSidePaneTab,
   resolveWorkKey,
   toggleChangesTab,
@@ -35,21 +40,44 @@ import { HeaderEnd, type ThreadCardToggle } from "../thread/header-end";
 import { ThreadCard } from "../thread/thread-card";
 import { useThreadCardShown } from "../thread/thread-card-state";
 import { useThreadCard } from "../thread/use-thread-card";
+import { SurfaceLoadFailure } from "./surface-load-failure";
 import {
   MainPaneCoveredContext,
   SidePaneHostContext,
   changeSidePaneLayout,
   showPaneArtifact,
   useSidePaneLayout,
+  useSidePaneWidth,
 } from "./use-side-pane";
 import "./thread-split.css";
+
+/** What the side pane takes from the split. */
+type SidePaneProps = Parameters<typeof import("./side-pane").SidePane>[0];
 
 /**
  * The side pane, loaded the first time a thread's pane opens, so its code
  * and its surfaces' code stay out of the first screen's chunk (spec 17
- * §What subagents cost).
+ * §What subagents cost). When its code fails to load, the pane says so in
+ * its place (`FailedSidePane`) rather than throwing, which would take the
+ * thread with it. The failure is kept, as Chromium keeps the failed import,
+ * until the window reloads.
+ *
+ * It stays a `React.lazy` part rather than `createSurfaceLoader`'s, so the
+ * pane still appears after React's reveal throttle. Drawn the moment its code
+ * arrived, the pane narrowed the main pane during the thread's first frames,
+ * and the captures of the thread beside it then often ended with the
+ * transcript off its bottom and the composer shrunk.
  */
-const SidePane = lazy(() => import("./side-pane").then((module) => ({ default: module.SidePane })));
+const SidePane = lazy(() =>
+  import("./side-pane").then(
+    (module) => ({ default: module.SidePane }),
+    (error: unknown) => ({
+      default: function SidePaneLoadFailure({ workKey }: SidePaneProps) {
+        return <FailedSidePane workKey={workKey} error={error} />;
+      },
+    }),
+  ),
+);
 
 /** The transcript column's width, as session/transcript.css draws it. */
 const TRANSCRIPT_COLUMN_WIDTH = 760;
@@ -243,6 +271,51 @@ export function ThreadSplit({
         </div>
       </ArtifactHostContext>
     </SidePaneHostContext>
+  );
+}
+
+/**
+ * Renders the pane drawn in place of the side pane of the work `workKey`
+ * when the pane's code failed with `error`: as wide as the pane would be,
+ * or covering the split while the layout is maximized, so the main pane is
+ * never left inert behind nothing. Its Close side pane closes the pane and
+ * moves the focus to the dock pill's Side Pane toggle, as closing the last
+ * tab does.
+ */
+function FailedSidePane({
+  workKey,
+  error,
+}: {
+  readonly workKey: string;
+  readonly error: unknown;
+}): JSX.Element {
+  const { layout } = useSidePaneLayout(workKey);
+  const [storedWidth] = useSidePaneWidth();
+  const paneRef = useRef<HTMLElement>(null);
+  const width = storedWidth ?? findDefaultSidePaneWidth(layout.shown);
+  const close = (): void => {
+    const split = paneRef.current!.parentElement!;
+    flushSync(() => {
+      changeSidePaneLayout(workKey, closeSidePane);
+    });
+    split.querySelector<HTMLElement>('.header-end button[aria-label="Side pane"]')?.focus();
+  };
+  return (
+    <aside
+      ref={paneRef}
+      aria-label="Side pane"
+      className={layout.maximized ? "side-pane-failed is-maximized" : "side-pane-failed"}
+      style={
+        layout.maximized
+          ? undefined
+          : {
+              // The fit the side pane's own width gets (side-pane.tsx).
+              width: `max(${String(MIN_SIDE_PANE_WIDTH)}px, min(${String(width)}px, 100% - ${String(MIN_MAIN_PANE_WIDTH)}px))`,
+            }
+      }
+    >
+      <SurfaceLoadFailure part="pane" error={error} onClose={close} />
+    </aside>
   );
 }
 
