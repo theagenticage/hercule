@@ -332,6 +332,8 @@ export const answerFakeInboxQuery = (inbox: FakeInbox, query: InboxQuery): Inbox
   if (query.mode === "find") {
     return { mode: "find", things: things.slice(0, query.limit ?? inbox.pageSize), offerSets };
   }
+  if (query.mode === "arrivals")
+    throw new Error("the fake Inbox reads no arrivals: no app reads them");
   const from = query.mode === "next" ? Number(query.after) : 0;
   const page = things.slice(from, from + inbox.pageSize);
   const next = from + inbox.pageSize;

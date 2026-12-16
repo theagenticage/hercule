@@ -26,7 +26,7 @@ const CLOSED: RoomContents = {
   wing: null,
   yourDesk: false,
   assistant: null,
-  triage: null,
+  triageDesk: false,
   gitHubAccount: null,
 };
 
@@ -43,7 +43,7 @@ const FURNISHED_WING = { ...WING, note: "this Mac · 6 desks", deskCount: 6 };
 const GITHUB: RoomContents = { ...PROVIDERS, wing: FURNISHED_WING };
 const PROJECT: RoomContents = {
   ...GITHUB,
-  triage: { note: "reads GitHub" },
+  triageDesk: true,
   gitHubAccount: "rogier",
 };
 const DONE: RoomContents = {

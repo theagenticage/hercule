@@ -26,6 +26,19 @@ const shipIt = buildWorkflowOffer("Ship it", [], {
 const BOT: ActingConnection = { id: "conn-bot", label: "northwind-bot" };
 const AVA: ActingConnection = { id: "conn-ava", label: "ava-northwind" };
 
+/**
+ * The elements the current test appended to the page, removed after it. The
+ * renderer's tests share one page per worker, so one left behind is in the
+ * next file's page.
+ */
+const appended: HTMLElement[] = [];
+
+/** Appends `element` to the page until the current test ends. */
+const appendToPage = (element: HTMLElement): void => {
+  document.body.append(element);
+  appended.push(element);
+};
+
 const renderMenu = (
   options: {
     readonly offers?: ReturnType<typeof partitionOffers>;
@@ -40,7 +53,7 @@ const renderMenu = (
   const outside = options.anchor ?? document.createElement("div");
   if (!options.anchor) {
     outside.setAttribute("data-card-id", "card-1");
-    document.body.append(outside);
+    appendToPage(outside);
   }
   const view = render(
     <HandToMenu
@@ -59,7 +72,7 @@ const renderMenu = (
 
 describe("HandToMenu", () => {
   afterEach(() => {
-    document.querySelector("[data-card-id]")?.remove();
+    for (const element of appended.splice(0)) element.remove();
   });
 
   it("ranks workflows by fit, marks ineligible ones disabled, hands via number/arrow/click, and closes on Esc without leaking keys", async () => {
@@ -119,7 +132,7 @@ describe("HandToMenu", () => {
     const card = document.createElement("div");
     card.setAttribute("data-card-id", "card-1");
     card.append(row);
-    document.body.append(card);
+    appendToPage(card);
     row.getBoundingClientRect = () => new DOMRect(100, 40, 400, 52);
 
     renderMenu({ offers: partitionOffers([review]), anchor: row });

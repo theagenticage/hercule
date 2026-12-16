@@ -17,16 +17,7 @@
  * Like the transcript, the Conversation is not a live region: the
  * assistant's streaming text would flood a screen reader.
  */
-import {
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type JSX,
-  type Ref,
-} from "react";
+import { useCallback, useEffect, useImperativeHandle, useState, type JSX, type Ref } from "react";
 import { useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
@@ -145,16 +136,6 @@ interface EarlierFailureBlock {
  * applies.
  */
 type ListBlock = EarlierFailureBlock | ConversationBlock | UnreadableStreamBlock;
-
-/** Returns the key of the first stored message among `blocks`, or `undefined` when there is none. */
-const findFirstMessageKey = (blocks: readonly ListBlock[]): string | undefined =>
-  blocks.find(
-    (block) =>
-      block.kind !== "stamp" &&
-      block.kind !== "open-reply" &&
-      block.kind !== "unreadable-stream" &&
-      block.kind !== "earlier-failure",
-  )?.key;
 
 /** What the assistant screen can ask of the Conversation. */
 export interface ConversationHandle {
@@ -299,17 +280,6 @@ function ConversationList({
   // would keep showing stale items. The compiler already skips the hook that
   // creates the virtualizer, but not this component, so it is opted out by
   // hand.
-  /**
-   * The first stored message drawn at the last commit, where it started in
-   * the column, and the key of the list's first block then. When blocks are
-   * added above it or removed from above it (earlier messages, or the line
-   * that says they could not be read), the view moves by as much as it did.
-   */
-  const anchorRef = useRef<{
-    readonly key: string;
-    readonly start: number;
-    readonly firstBlockKey: string;
-  } | null>(null);
 
   // Memoized by hand, as the thread's transcript explains: the React
   // Compiler is told to leave this component alone.
@@ -319,22 +289,18 @@ function ConversationList({
     [blocks],
   );
 
-  const {
-    virtualizer,
-    scrollRef,
-    columnRef,
-    showsScrollbar,
-    noteScroll,
-    scrollToBottom,
-    keepReadingPlace,
-  } = useMessageList({
-    count: blocks.length,
-    estimateSize,
-    getItemKey,
-    scrollMargin: SCROLL_MARGIN,
-    composerStack,
-    onBottomChange,
-  });
+  const { virtualizer, scrollRef, columnRef, showsScrollbar, noteScroll, scrollToBottom } =
+    useMessageList({
+      count: blocks.length,
+      estimateSize,
+      getItemKey,
+      scrollMargin: SCROLL_MARGIN,
+      composerStack,
+      onBottomChange,
+      // A day stamp is keyed by its day, not by its place: it goes up above
+      // the day's earlier messages when they arrive.
+      canKeepInPlace: (index) => blocks[index]!.kind !== "stamp",
+    });
 
   // A list mounted for a new current session opens at the bottom, while the
   // screen may still hold the last list's place higher up; the greeting,
@@ -344,29 +310,6 @@ function ConversationList({
     // Only on mount: later changes are reported by `noteScroll`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Runs before the browser paints the blocks added above, so the reader
-  // never sees the view jump. Blocks were added or removed above the first
-  // message when it, or the list's first block, is another than at the last
-  // commit. A reader above the bottom has the view moved by the height the
-  // added blocks take, or the removed ones took; a reader at the bottom is kept there
-  // by the observer in `useMessageList`, so `keepReadingPlace` does nothing.
-  // The added blocks start at their estimated heights; when they are
-  // measured, the virtualizer moves a reading view by the difference itself,
-  // because they sit above it. The anchor is updated in both states.
-  useLayoutEffect(() => {
-    const key = findFirstMessageKey(blocks);
-    const measurements = virtualizer.measurementsCache;
-    const previous = anchorRef.current;
-    const firstBlockKey = blocks[0]!.key;
-    if (previous !== null && (previous.key !== key || previous.firstBlockKey !== firstBlockKey)) {
-      const moved = measurements[blocks.findIndex((block) => block.key === previous.key)];
-      if (moved !== undefined) keepReadingPlace(moved.start - previous.start);
-    }
-    const first = measurements[blocks.findIndex((block) => block.key === key)];
-    anchorRef.current =
-      key === undefined || first === undefined ? null : { key, start: first.start, firstBlockKey };
-  });
 
   // Decided while rendering, not in the scroll handler: the query re-renders
   // only for the fields read during a render, so a field first read in the

@@ -40,6 +40,7 @@ import {
   type InboxEmptyState,
 } from "../../../screens/inbox/inbox-states";
 import type { InboxLeaveHow } from "../../../screens/inbox/use-inbox-list-motion";
+import { NextPageFailure } from "../../../screens/next-page-read";
 import type { InboxListRow, InboxListSnapshot, InboxListVisit } from "./-inbox-visit";
 import { useInboxClock, useInboxNow } from "./-inbox-clock";
 import {
@@ -460,6 +461,21 @@ export function InboxListPart({
           arriving={arriving}
           footReserve={selectionSize > 0 ? SELECTION_BAR_RESERVE : 0}
           focusRequest={focusRequest}
+          end={
+            snapshot.nextPageFailure !== null && (
+              <NextPageFailure
+                read={{
+                  isFetchNextPageError: true,
+                  isFetchingNextPage: snapshot.nextPageFailure.isRetrying,
+                  error: snapshot.nextPageFailure.error,
+                  fetchNextPage: () => {
+                    visit.retryNextPage();
+                    return Promise.resolve();
+                  },
+                }}
+              />
+            )
+          }
           onViewportChange={visit.viewportChanged}
           handle={ref}
         />

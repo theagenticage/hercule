@@ -182,6 +182,12 @@ const readSent = (calls: readonly Call[], thread: ThreadRecords): readonly unkno
     .filter((call) => `${call.method} ${call.path}` === buildInputOperation(thread))
     .map((call) => call.body);
 
+/** Returns the writes to Review Comments in `calls`, in order, as method, path and body. */
+const readCommentWrites = (calls: readonly Call[]): readonly unknown[] =>
+  calls
+    .filter((call) => call.method !== "GET" && call.path.includes("review-comments"))
+    .map((call) => [call.method, call.path, call.body]);
+
 const countInterrupts = (calls: readonly Call[], thread: ThreadRecords): number =>
   calls.filter((call) => `${call.method} ${call.path}` === buildInterruptOperation(thread)).length;
 
@@ -1273,11 +1279,13 @@ describe("the Review Comments in the composer", () => {
       );
       await user.click(await screen.findByRole("button", { name: "Add 3 kept comments" }));
       await waitFor(() => {
-        expect(
-          calls.filter((call) => call.method === "PATCH").map((call) => [call.path, call.body]),
-        ).toEqual(
-          [A, B, C].map((each) => [`/api/v1/review-comments/${each.id}`, { state: "included" }]),
-        );
+        expect(readCommentWrites(calls)).toEqual([
+          [
+            "POST",
+            `/api/v1/sessions/${IDLE.session.id}/review-comments/include`,
+            { commentIds: [A.id, B.id, C.id] },
+          ],
+        ]);
       });
       const chips = await screen.findByRole("group", {
         name: "Review comments in the next message",
@@ -1294,16 +1302,60 @@ describe("the Review Comments in the composer", () => {
         {
           handlers: {
             ...buildReviewCommentHandlers(IDLE.session.id, partialStore),
-            [`PATCH /api/v1/review-comments/${B.id}`]: {
-              status: 500,
-              body: buildErrorBody("internal", "Nope."),
+            [`POST /api/v1/sessions/${IDLE.session.id}/review-comments/include`]: () => {
+              partialStore[0] = { ...A, state: "included" };
+              partialStore[2] = { ...C, state: "included" };
+              return {
+                body: {
+                  results: [
+                    { _tag: "included", comment: partialStore[0] },
+                    { _tag: "refused", commentId: B.id, message: "It was sent meanwhile." },
+                    { _tag: "included", comment: partialStore[2] },
+                  ],
+                },
+              };
             },
           },
         },
       );
       await user.click(await screen.findByRole("button", { name: "Add 3 kept comments" }));
       expect((await screen.findByRole("alert")).textContent).toBe(
-        "1 of 3 comments could not be added.",
+        "1 of 3 comments could not be added: It was sent meanwhile.",
+      );
+      expect(
+        screen.getByRole("group", { name: "Review comments in the next message" }).textContent,
+      ).toContain("Review · 2 comments");
+    });
+
+    it("includes one comment after another when the controller is older and has no include", async () => {
+      const user = userEvent.setup();
+      const store = [A, B, C];
+      const { calls } = await renderComposer(
+        { ...IDLE, reviewComments: store },
+        {
+          handlers: {
+            ...buildReviewCommentHandlers(IDLE.session.id, store),
+            [`POST /api/v1/sessions/${IDLE.session.id}/review-comments/include`]: {
+              status: 404,
+              body: buildErrorBody("not_found", "no such route"),
+            },
+            [`PATCH /api/v1/review-comments/${B.id}`]: {
+              status: 409,
+              body: buildErrorBody("invalid_state", "It was sent meanwhile."),
+            },
+          },
+        },
+      );
+      await user.click(await screen.findByRole("button", { name: "Add 3 kept comments" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "1 of 3 comments could not be added: It was sent meanwhile.",
+      );
+      expect(readCommentWrites(calls).slice(1)).toEqual(
+        [A, B, C].map((each) => [
+          "PATCH",
+          `/api/v1/review-comments/${each.id}`,
+          { state: "included" },
+        ]),
       );
       expect(
         screen.getByRole("group", { name: "Review comments in the next message" }).textContent,
@@ -1320,7 +1372,7 @@ describe("the Review Comments in the composer", () => {
         {
           handlers: {
             ...buildReviewCommentHandlers(IDLE.session.id, store1),
-            [`PATCH /api/v1/review-comments/${A.id}`]: heldAdd.handler,
+            [`POST /api/v1/sessions/${IDLE.session.id}/review-comments/include`]: heldAdd.handler,
           },
         },
       );
@@ -1331,8 +1383,10 @@ describe("the Review Comments in the composer", () => {
         fireEvent.keyDown(readField(), { key: "Enter" });
       });
       expect(readSent(r1.calls, IDLE)).toEqual([]);
-      store1[0] = { ...A, state: "included" as const };
-      heldAdd.answer({ body: store1[0] });
+      store1.splice(0, 3, ...[A, B, C].map((each) => ({ ...each, state: "included" as const })));
+      heldAdd.answer({
+        body: { results: store1.map((comment) => ({ _tag: "included", comment })) },
+      });
       await waitFor(() => {
         expect(
           screen.getByRole("group", { name: "Review comments in the next message" }).textContent,
@@ -1364,7 +1418,7 @@ describe("the Review Comments in the composer", () => {
         expect(readText()).toBe("");
       });
       expect(readSent(r2.calls, IDLE)).toEqual([{ text: "Go" }]);
-      expect(r2.calls.filter((call) => call.method === "PATCH")).toEqual([]);
+      expect(readCommentWrites(r2.calls)).toEqual([]);
       cleanup();
 
       // Plans from fresh read when stale so message never exceeds 50 comments.
@@ -1391,7 +1445,13 @@ describe("the Review Comments in the composer", () => {
           screen.getByRole("group", { name: "Review comments in the next message" }).textContent,
         ).toContain("Review · 50 comments");
       });
-      expect(r3.calls.filter((call) => call.method === "PATCH")).toHaveLength(2);
+      expect(readCommentWrites(r3.calls)).toEqual([
+        [
+          "POST",
+          `/api/v1/sessions/${IDLE.session.id}/review-comments/include`,
+          { commentIds: [A.id, B.id] },
+        ],
+      ]);
     });
   });
 

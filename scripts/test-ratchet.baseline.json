@@ -792,9 +792,6 @@
   "packages/client-core/src/changes/file-diff-reads.test.ts": {
     "setTimeout": 1
   },
-  "packages/client-core/src/changes/review-comments.test.ts": {
-    "wallClock": 2
-  },
   "packages/protocol/src/skill-reference.test.ts": {
     "wallClock": 2
   },
