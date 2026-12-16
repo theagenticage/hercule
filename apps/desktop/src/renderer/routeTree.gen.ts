@@ -17,6 +17,7 @@ import { Route as ConnectedLoginRouteImport } from './routes/_connected/login'
 import { Route as ConnectedShellIndexRouteImport } from './routes/_connected/_shell/index'
 import { Route as ConnectedShellDiscussionsRouteRouteImport } from './routes/_connected/_shell/discussions/route'
 import { Route as ConnectedShellInboxRouteImport } from './routes/_connected/_shell/inbox'
+import { Route as ConnectedShellNotificationsRouteImport } from './routes/_connected/_shell/notifications'
 import { Route as ConnectedShellOfficeRouteImport } from './routes/_connected/_shell/office'
 import { Route as ConnectedShellSettingsRouteRouteImport } from './routes/_connected/_shell/settings/route'
 import { Route as ConnectedShellWikiRouteRouteImport } from './routes/_connected/_shell/wiki/route'
@@ -37,6 +38,7 @@ import { Route as ConnectedShellSettingsSignalsRouteImport } from './routes/_con
 import { Route as ConnectedShellSettingsSkillsRouteRouteImport } from './routes/_connected/_shell/settings/skills/route'
 import { Route as ConnectedShellSettingsSystemRouteImport } from './routes/_connected/_shell/settings/system'
 import { Route as ConnectedShellSettingsThreadCardRouteImport } from './routes/_connected/_shell/settings/thread-card'
+import { Route as ConnectedShellSettingsTriageRouteImport } from './routes/_connected/_shell/settings/triage'
 import { Route as ConnectedShellThreadsSessionIdRouteRouteImport } from './routes/_connected/_shell/threads/$sessionId/route'
 import { Route as ConnectedShellWikiPageIdRouteImport } from './routes/_connected/_shell/wiki/$pageId'
 import { Route as ConnectedShellWorkflowsWorkflowIdRouteImport } from './routes/_connected/_shell/workflows/$workflowId'
@@ -91,6 +93,12 @@ const ConnectedShellInboxRoute = ConnectedShellInboxRouteImport.update({
   path: '/inbox',
   getParentRoute: () => ConnectedShellRoute,
 } as any)
+const ConnectedShellNotificationsRoute =
+  ConnectedShellNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => ConnectedShellRoute,
+  } as any)
 const ConnectedShellOfficeRoute = ConnectedShellOfficeRouteImport.update({
   id: '/office',
   path: '/office',
@@ -207,6 +215,12 @@ const ConnectedShellSettingsThreadCardRoute =
     path: '/thread-card',
     getParentRoute: () => ConnectedShellSettingsRouteRoute,
   } as any)
+const ConnectedShellSettingsTriageRoute =
+  ConnectedShellSettingsTriageRouteImport.update({
+    id: '/triage',
+    path: '/triage',
+    getParentRoute: () => ConnectedShellSettingsRouteRoute,
+  } as any)
 const ConnectedShellThreadsSessionIdRouteRoute =
   ConnectedShellThreadsSessionIdRouteRouteImport.update({
     id: '/threads/$sessionId',
@@ -302,6 +316,7 @@ export interface FileRoutesByFullPath {
   '/wiki': typeof ConnectedShellWikiRouteRouteWithChildren
   '/workflows': typeof ConnectedShellWorkflowsRouteRouteWithChildren
   '/inbox': typeof ConnectedShellInboxRoute
+  '/notifications': typeof ConnectedShellNotificationsRoute
   '/office': typeof ConnectedShellOfficeRoute
   '/work': typeof ConnectedShellWorkRoute
   '/settings/mcp-servers': typeof ConnectedShellSettingsMcpServersRouteRouteWithChildren
@@ -318,6 +333,7 @@ export interface FileRoutesByFullPath {
   '/settings/signals': typeof ConnectedShellSettingsSignalsRoute
   '/settings/system': typeof ConnectedShellSettingsSystemRoute
   '/settings/thread-card': typeof ConnectedShellSettingsThreadCardRoute
+  '/settings/triage': typeof ConnectedShellSettingsTriageRoute
   '/wiki/$pageId': typeof ConnectedShellWikiPageIdRoute
   '/workflows/$workflowId': typeof ConnectedShellWorkflowsWorkflowIdRoute
   '/fleet/': typeof ConnectedShellFleetIndexRoute
@@ -343,6 +359,7 @@ export interface FileRoutesByTo {
   '/wiki': typeof ConnectedShellWikiRouteRouteWithChildren
   '/workflows': typeof ConnectedShellWorkflowsRouteRouteWithChildren
   '/inbox': typeof ConnectedShellInboxRoute
+  '/notifications': typeof ConnectedShellNotificationsRoute
   '/office': typeof ConnectedShellOfficeRoute
   '/work': typeof ConnectedShellWorkRoute
   '/assistants/$assistantId': typeof ConnectedShellAssistantsAssistantIdRoute
@@ -356,6 +373,7 @@ export interface FileRoutesByTo {
   '/settings/signals': typeof ConnectedShellSettingsSignalsRoute
   '/settings/system': typeof ConnectedShellSettingsSystemRoute
   '/settings/thread-card': typeof ConnectedShellSettingsThreadCardRoute
+  '/settings/triage': typeof ConnectedShellSettingsTriageRoute
   '/wiki/$pageId': typeof ConnectedShellWikiPageIdRoute
   '/workflows/$workflowId': typeof ConnectedShellWorkflowsWorkflowIdRoute
   '/fleet': typeof ConnectedShellFleetIndexRoute
@@ -384,6 +402,7 @@ export interface FileRoutesById {
   '/_connected/_shell/wiki': typeof ConnectedShellWikiRouteRouteWithChildren
   '/_connected/_shell/workflows': typeof ConnectedShellWorkflowsRouteRouteWithChildren
   '/_connected/_shell/inbox': typeof ConnectedShellInboxRoute
+  '/_connected/_shell/notifications': typeof ConnectedShellNotificationsRoute
   '/_connected/_shell/office': typeof ConnectedShellOfficeRoute
   '/_connected/_shell/work': typeof ConnectedShellWorkRoute
   '/_connected/_shell/': typeof ConnectedShellIndexRoute
@@ -401,6 +420,7 @@ export interface FileRoutesById {
   '/_connected/_shell/settings/signals': typeof ConnectedShellSettingsSignalsRoute
   '/_connected/_shell/settings/system': typeof ConnectedShellSettingsSystemRoute
   '/_connected/_shell/settings/thread-card': typeof ConnectedShellSettingsThreadCardRoute
+  '/_connected/_shell/settings/triage': typeof ConnectedShellSettingsTriageRoute
   '/_connected/_shell/wiki/$pageId': typeof ConnectedShellWikiPageIdRoute
   '/_connected/_shell/workflows/$workflowId': typeof ConnectedShellWorkflowsWorkflowIdRoute
   '/_connected/_shell/fleet/': typeof ConnectedShellFleetIndexRoute
@@ -429,6 +449,7 @@ export interface FileRouteTypes {
     | '/wiki'
     | '/workflows'
     | '/inbox'
+    | '/notifications'
     | '/office'
     | '/work'
     | '/settings/mcp-servers'
@@ -445,6 +466,7 @@ export interface FileRouteTypes {
     | '/settings/signals'
     | '/settings/system'
     | '/settings/thread-card'
+    | '/settings/triage'
     | '/wiki/$pageId'
     | '/workflows/$workflowId'
     | '/fleet/'
@@ -470,6 +492,7 @@ export interface FileRouteTypes {
     | '/wiki'
     | '/workflows'
     | '/inbox'
+    | '/notifications'
     | '/office'
     | '/work'
     | '/assistants/$assistantId'
@@ -483,6 +506,7 @@ export interface FileRouteTypes {
     | '/settings/signals'
     | '/settings/system'
     | '/settings/thread-card'
+    | '/settings/triage'
     | '/wiki/$pageId'
     | '/workflows/$workflowId'
     | '/fleet'
@@ -510,6 +534,7 @@ export interface FileRouteTypes {
     | '/_connected/_shell/wiki'
     | '/_connected/_shell/workflows'
     | '/_connected/_shell/inbox'
+    | '/_connected/_shell/notifications'
     | '/_connected/_shell/office'
     | '/_connected/_shell/work'
     | '/_connected/_shell/'
@@ -527,6 +552,7 @@ export interface FileRouteTypes {
     | '/_connected/_shell/settings/signals'
     | '/_connected/_shell/settings/system'
     | '/_connected/_shell/settings/thread-card'
+    | '/_connected/_shell/settings/triage'
     | '/_connected/_shell/wiki/$pageId'
     | '/_connected/_shell/workflows/$workflowId'
     | '/_connected/_shell/fleet/'
@@ -606,6 +632,13 @@ declare module '@tanstack/react-router' {
       path: '/inbox'
       fullPath: '/inbox'
       preLoaderRoute: typeof ConnectedShellInboxRouteImport
+      parentRoute: typeof ConnectedShellRoute
+    }
+    '/_connected/_shell/notifications': {
+      id: '/_connected/_shell/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof ConnectedShellNotificationsRouteImport
       parentRoute: typeof ConnectedShellRoute
     }
     '/_connected/_shell/office': {
@@ -746,6 +779,13 @@ declare module '@tanstack/react-router' {
       path: '/thread-card'
       fullPath: '/settings/thread-card'
       preLoaderRoute: typeof ConnectedShellSettingsThreadCardRouteImport
+      parentRoute: typeof ConnectedShellSettingsRouteRoute
+    }
+    '/_connected/_shell/settings/triage': {
+      id: '/_connected/_shell/settings/triage'
+      path: '/triage'
+      fullPath: '/settings/triage'
+      preLoaderRoute: typeof ConnectedShellSettingsTriageRouteImport
       parentRoute: typeof ConnectedShellSettingsRouteRoute
     }
     '/_connected/_shell/threads/$sessionId': {
@@ -910,6 +950,7 @@ interface ConnectedShellSettingsRouteRouteChildren {
   ConnectedShellSettingsSignalsRoute: typeof ConnectedShellSettingsSignalsRoute
   ConnectedShellSettingsSystemRoute: typeof ConnectedShellSettingsSystemRoute
   ConnectedShellSettingsThreadCardRoute: typeof ConnectedShellSettingsThreadCardRoute
+  ConnectedShellSettingsTriageRoute: typeof ConnectedShellSettingsTriageRoute
   ConnectedShellSettingsIndexRoute: typeof ConnectedShellSettingsIndexRoute
   ConnectedShellSettingsPermissionProfilesIdRoute: typeof ConnectedShellSettingsPermissionProfilesIdRoute
   ConnectedShellSettingsAssistantsIndexRoute: typeof ConnectedShellSettingsAssistantsIndexRoute
@@ -933,6 +974,7 @@ const ConnectedShellSettingsRouteRouteChildren: ConnectedShellSettingsRouteRoute
     ConnectedShellSettingsSystemRoute: ConnectedShellSettingsSystemRoute,
     ConnectedShellSettingsThreadCardRoute:
       ConnectedShellSettingsThreadCardRoute,
+    ConnectedShellSettingsTriageRoute: ConnectedShellSettingsTriageRoute,
     ConnectedShellSettingsIndexRoute: ConnectedShellSettingsIndexRoute,
     ConnectedShellSettingsPermissionProfilesIdRoute:
       ConnectedShellSettingsPermissionProfilesIdRoute,
@@ -1002,6 +1044,7 @@ interface ConnectedShellRouteChildren {
   ConnectedShellWikiRouteRoute: typeof ConnectedShellWikiRouteRouteWithChildren
   ConnectedShellWorkflowsRouteRoute: typeof ConnectedShellWorkflowsRouteRouteWithChildren
   ConnectedShellInboxRoute: typeof ConnectedShellInboxRoute
+  ConnectedShellNotificationsRoute: typeof ConnectedShellNotificationsRoute
   ConnectedShellOfficeRoute: typeof ConnectedShellOfficeRoute
   ConnectedShellWorkRoute: typeof ConnectedShellWorkRoute
   ConnectedShellIndexRoute: typeof ConnectedShellIndexRoute
@@ -1022,6 +1065,7 @@ const ConnectedShellRouteChildren: ConnectedShellRouteChildren = {
   ConnectedShellWorkflowsRouteRoute:
     ConnectedShellWorkflowsRouteRouteWithChildren,
   ConnectedShellInboxRoute: ConnectedShellInboxRoute,
+  ConnectedShellNotificationsRoute: ConnectedShellNotificationsRoute,
   ConnectedShellOfficeRoute: ConnectedShellOfficeRoute,
   ConnectedShellWorkRoute: ConnectedShellWorkRoute,
   ConnectedShellIndexRoute: ConnectedShellIndexRoute,

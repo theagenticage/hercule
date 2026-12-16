@@ -29,7 +29,7 @@ const DARK_ROOM: RoomContents = {
   wing: null,
   yourDesk: false,
   assistant: null,
-  triage: null,
+  triageDesk: false,
   gitHubAccount: null,
 };
 

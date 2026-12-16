@@ -3,7 +3,10 @@ import { Outlet, createFileRoute, useMatch } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { findAnsweredAssistantId, resolveWorkKey } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
-import { useLiveInvalidation } from "../../../../app/live-invalidation";
+import {
+  useLiveInvalidation,
+  useWorkspaceLiveInvalidation,
+} from "../../../../app/live-invalidation";
 import { useEntityAttention } from "../../../../app/entity-attention";
 import {
   answeredAssistantQuery,
@@ -145,7 +148,7 @@ function ThreadLayout(): JSX.Element {
   const showsCard = subagentId === undefined;
 
   useLiveInvalidation(live, queryClient, "session");
-  useLiveInvalidation(live, queryClient, "workspace");
+  useWorkspaceLiveInvalidation(live, queryClient, client);
   useLiveInvalidation(live, queryClient, "subagent");
   // The card's own pushes are held only while someone can see the card, or the side pane,
   // which offers the entities the card promotes and draws the comments on its tabs' diffs, on

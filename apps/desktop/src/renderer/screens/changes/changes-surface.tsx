@@ -60,6 +60,7 @@ import { useDiffLayout } from "./use-diff-layout";
 import { useFileViewed } from "./use-file-viewed";
 import "./changes.css";
 
+import { DiffList } from "./diff-view";
 export { preloadDiffHighlighter } from "./diff-view";
 
 /** One file of the virtual list: its Changed File, and whether it is unfolded. */
@@ -135,7 +136,9 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  * - the compact file list, while "N files" shows it;
  * - each Changed File (`DiffFile`), in path order, in a virtual list: only
  *   the files in and near the view are drawn, so a list of 500 costs about
- *   what a list of 20 does. A file over 400 changed lines, a lockfile and a
+ *   what a list of 20 does, and of a drawn file only its lines in and near the
+ *   view (`DiffList`), so a file of 3,000 lines costs about what a screen of
+ *   them does. A file over 400 changed lines, a lockfile and a
  *   generated file start folded, and so does a file marked Viewed.
  *
  * It reads the file list when it opens and again 2 seconds after the thread
@@ -469,7 +472,7 @@ export function ChangesSurface({
     body = <ChangesNotice title="No changes" detail={describeNoChanges(read.scope)} />;
   } else {
     body = (
-      <div className="changes-files" style={{ minHeight: virtual.totalSize }}>
+      <DiffList className="changes-files" style={{ minHeight: virtual.totalSize }}>
         {virtual.lines.map((line) =>
           line.kind === "gap" ? (
             <div key={line.key} style={{ height: line.height }} />
@@ -505,7 +508,7 @@ export function ChangesSurface({
             </div>
           ),
         )}
-      </div>
+      </DiffList>
     );
   }
 
