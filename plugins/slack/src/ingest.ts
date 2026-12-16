@@ -1,26 +1,33 @@
 /**
- * The ingest handle of one "Slack mentions" Connection.
+ * The ingest handle of one "Slack mentions and DMs" Connection.
  *
  * `open` starts the Socket Mode loop (`socket.ts`). Slack pushes every message
- * of the channels the user is in, because it has no event for "a message
- * mentions you". Each one is looked at in memory as it arrives (`accept`):
+ * of the channels and direct message conversations the user is in, because it
+ * has no event for "a message mentions you". Each one is looked at in memory
+ * as it arrives (`accept`):
  *
- * - a message from another workspace than the Connection's, or one not sent
- *   for this user, is dropped and counted, so the user learns that the two
- *   tokens do not match;
- * - a message that mentions the user, written by someone else, is kept;
- * - the user's own reply in a thread is kept as a place, without its text,
- *   because it may end a mention there;
+ * - an event Slack does not deliver for the user's own installation in the
+ *   Connection's workspace is dropped unread and counted, so the user learns
+ *   that the tokens do not match or that someone else installed the app;
+ * - a message in a channel that mentions the user, written by someone else,
+ *   is kept;
+ * - a direct message written by another person, one-to-one or in a group,
+ *   is kept, mention or not;
+ * - the user's own reply in a channel thread, and the user's own message in a
+ *   direct message conversation, are kept as places, without their text,
+ *   because they may end what is on the Inbox there;
  * - anything else is dropped at once, never stored and never logged.
  *
  * What is kept goes to the Connection's state, one key per message, before
- * Slack's event is acknowledged, so a mention survives a restart of the
- * controller. The `mentions` feed's poll, every few seconds, then turns each
- * kept message into the Inbox's thread and event: it reads the names, the
- * link and the thread from Slack, reports the thread as an External Entity,
- * emits the event, and removes the key. A reply ends a mention only when it
- * came after that mention, which a small entry per thread remembers across
- * polls (see `ThreadEntry`).
+ * Slack's event is acknowledged, so it survives a restart of the controller.
+ * The `mentions` feed's poll, every few seconds, then turns each kept message
+ * into the Inbox's thread and event: it reads the names, the link and the
+ * messages before it from Slack, reports the thread or conversation as an
+ * External Entity, emits the event, and removes the key. The ref of a channel
+ * mention is its thread; the ref of a direct message is its conversation, so
+ * one conversation is one item on the Inbox, whoever writes and however often.
+ * The user's message ends what came before it only, which a small entry per
+ * thread or conversation remembers across polls (see `ThreadEntry`).
  *
  * The poll is also where the user hears about what went wrong:
  *
@@ -51,10 +58,15 @@ import {
   type PollResult,
 } from "@hercule/plugin-host";
 import {
+  buildConversationRef,
   buildThreadRef,
+  CONVERSATION_KIND,
   MENTIONED_KIND,
+  MESSAGED_KIND,
+  nameConversation,
   REPLIED_KIND,
   THREAD_KIND,
+  type DirectMessagePayload,
   type EarlierMessage,
   type MentionPayload,
   type RepliedPayload,
@@ -71,6 +83,7 @@ import {
 } from "./text";
 import {
   readChannelName,
+  readHistory,
   readPermalink,
   readThread,
   readUserName,
@@ -81,7 +94,7 @@ import {
 /** The one feed of the source. */
 export const MENTIONS_FEED = "mentions";
 
-/** The most messages kept and not yet on the Inbox. Past it, a mention is counted and reported. */
+/** The most messages kept and not yet on the Inbox. Past it, a mention or direct message is counted and reported. */
 export const MAX_PENDING = 500;
 
 /** How long the socket may be down before every poll says so, in milliseconds. */
@@ -90,13 +103,16 @@ const DOWN_REPORT_MS = 60_000;
 /** The state key prefix of a kept message. */
 const PENDING_PREFIX = "pending/";
 
-/** The state key prefix of a thread's entry (see `ThreadEntry`). */
+/** The state key prefix of a channel thread's entry (see `ThreadEntry`). */
 const THREAD_PREFIX = "thread/";
+
+/** The state key prefix of a direct message conversation's entry (see `ThreadEntry`). */
+const CONVERSATION_PREFIX = "conversation/";
 
 /** The state key of the last time the socket was known to be connected, in milliseconds since the epoch. */
 const LIVE_KEY = "live";
 
-/** The state key of the times mentions may have been missed (see `Missed`). */
+/** The state key of the times mentions and direct messages may have been missed (see `Missed`). */
 const MISSED_KEY = "missed";
 
 /** How often the handle notes that the socket is connected, so a restart knows since when it was not. */
@@ -117,8 +133,24 @@ const QUESTION_MEMORY_MS = 24 * 60 * 60 * 1000;
 /** How often the thread entries are pruned, in milliseconds. */
 const PRUNE_EVERY_MS = 10 * 60 * 1000;
 
-/** The most messages of the thread kept before a mention, beside the thread's first. */
+/**
+ * The most messages kept before a mention, beside its thread's first, and
+ * before a direct message.
+ */
 const MAX_EARLIER_MESSAGES = 8;
+
+/**
+ * How many of a conversation's latest messages are read for a direct
+ * message's burst: room for `MAX_EARLIER_MESSAGES` from people among bots,
+ * joins and the like.
+ */
+const HISTORY_READ_LIMIT = 20;
+
+/** How far back before a direct message the others' messages are kept with it, in milliseconds: a day. */
+const BURST_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Slackbot's user id. Its messages are Slack's own, not a person's, so they never count. */
+const SLACKBOT = "USLACKBOT";
 
 /** The most characters kept of one message's text. */
 const MAX_TEXT_LENGTH = 4000;
@@ -145,7 +177,7 @@ const readMe = (connection: IngestConnection): Effect.Effect<Me, PluginError> =>
     ? Effect.fail(
         new PluginError({
           message:
-            "The Slack mentions Connection's account is not a workspace and a user. Reconnect it.",
+            "The Slack mentions and DMs Connection's account is not a workspace and a user. Reconnect it.",
         }),
       )
     : Effect.succeed({ team, user });
@@ -162,7 +194,19 @@ const PendingMention = Schema.Struct({
   text: Schema.String,
 });
 
-/** The user's own reply in a thread, as `accept` keeps it: a place, no text. */
+/** A direct message from another person, as `accept` keeps it. */
+const PendingDirect = Schema.Struct({
+  kind: Schema.Literal("direct"),
+  channel: Schema.String,
+  /** True in a group direct message. */
+  group: Schema.Boolean,
+  ts: Schema.String,
+  threadTs: Schema.NullOr(Schema.String),
+  user: Schema.String,
+  text: Schema.String,
+});
+
+/** The user's own reply in a channel thread, as `accept` keeps it: a place, no text. */
 const PendingReply = Schema.Struct({
   kind: Schema.Literal("reply"),
   channel: Schema.String,
@@ -170,7 +214,14 @@ const PendingReply = Schema.Struct({
   threadTs: Schema.String,
 });
 
-const Pending = Schema.Union([PendingMention, PendingReply]);
+/** The user's own message in a direct message conversation, as `accept` keeps it: a place, no text. */
+const PendingDirectReply = Schema.Struct({
+  kind: Schema.Literal("direct-reply"),
+  channel: Schema.String,
+  ts: Schema.String,
+});
+
+const Pending = Schema.Union([PendingMention, PendingDirect, PendingReply, PendingDirectReply]);
 
 type Pending = Schema.Schema.Type<typeof Pending>;
 
@@ -211,7 +262,17 @@ const decodeEventEnvelope = Schema.decodeUnknownOption(EventEnvelope);
 const decodeMessageEvent = Schema.decodeUnknownOption(Schema.Struct({ event: MessageEvent }));
 
 /**
- * Returns what to keep of one pushed event: a mention, a reply, `foreign` for
+ * Whether a message of this subtype is one a person wrote: a plain message, a
+ * thread reply also sent to the channel, or a message that shares a file,
+ * whose text counts and whose file is never read. Edits, deletions, joins and
+ * the like are not.
+ */
+const isPersonMessage = (subtype: string | undefined): boolean =>
+  subtype === undefined || subtype === "thread_broadcast" || subtype === "file_share";
+
+/**
+ * Returns what to keep of one pushed event: a mention, a direct message, the
+ * user's own reply, `foreign` for
  * an event that is not plainly this user's, or nothing.
  *
  * An event is the user's only when it comes from the Connection's workspace
@@ -234,17 +295,34 @@ export const sortEvent = (me: Me, payload: unknown): Pending | "foreign" | undef
   if (decoded === undefined) return undefined;
   const { event } = decoded;
   if (event.type !== "message" || event.bot_id !== undefined) return undefined;
-  // A reply also sent to the channel is still a message; edits, joins and the like are not.
-  if (event.subtype !== undefined && event.subtype !== "thread_broadcast") return undefined;
-  if (event.channel_type !== "channel" && event.channel_type !== "group") return undefined;
+  if (!isPersonMessage(event.subtype)) return undefined;
+  const direct = event.channel_type === "im" || event.channel_type === "mpim";
+  if (!direct && event.channel_type !== "channel" && event.channel_type !== "group") {
+    return undefined;
+  }
   const { channel, user, ts } = event;
-  if (channel === undefined || user === undefined || ts === undefined) return undefined;
+  if (channel === undefined || user === undefined || ts === undefined || user === SLACKBOT) {
+    return undefined;
+  }
+  const text = event.text ?? "";
+  if (direct) {
+    return user === me.user
+      ? { kind: "direct-reply", channel, ts }
+      : {
+          kind: "direct",
+          channel,
+          group: event.channel_type === "mpim",
+          ts,
+          threadTs: event.thread_ts ?? null,
+          user,
+          text: cutText(text, MAX_TEXT_LENGTH),
+        };
+  }
   if (user === me.user) {
     return event.thread_ts === undefined
       ? undefined
       : { kind: "reply", channel, ts, threadTs: event.thread_ts };
   }
-  const text = event.text ?? "";
   if (!listMentionedUsers(text).includes(me.user)) return undefined;
   return {
     kind: "mention",
@@ -265,7 +343,7 @@ interface Dropped {
    * the two tokens do not match, which only connecting again fixes.
    */
   readonly foreignSince: number | null;
-  /** Mentions acknowledged but not kept, because `MAX_PENDING` were waiting. */
+  /** Mentions and direct messages acknowledged but not kept, because `MAX_PENDING` were waiting. */
   readonly overflow: number;
   /** When the first and the last of those arrived, in milliseconds since the epoch, or null when none did. */
   readonly overflowFrom: number | null;
@@ -336,7 +414,7 @@ const readEarlier = (
     (messages) => {
       const readable = messages.filter(
         (message) =>
-          (message.subtype === undefined || message.subtype === "thread_broadcast") &&
+          isPersonMessage(message.subtype) &&
           (message.text ?? "").trim() !== "" &&
           Number(message.ts) < Number(mention.ts),
       );
@@ -347,9 +425,60 @@ const readEarlier = (
   );
 };
 
+/**
+ * Returns the burst a direct message belongs to: the messages other people
+ * sent just before it, oldest first, read from its thread when it is in one,
+ * else from the conversation. It stops at the user's own last message, at the
+ * first message more than `BURST_WINDOW_MS` older than the direct message, and
+ * after `MAX_EARLIER_MESSAGES`, so it holds none of the user's words and no
+ * older history. Bots, Slackbot, joins and empty messages are left out.
+ */
+const readBurst = (
+  me: Me,
+  token: string,
+  direct: Schema.Schema.Type<typeof PendingDirect>,
+): Effect.Effect<ReadonlyArray<ThreadMessage>, SlackCallError, HttpClient.HttpClient> => {
+  const { channel, threadTs, ts } = direct;
+  const read =
+    threadTs !== null && threadTs !== ts
+      ? readThread(token, { channel, threadTs, latest: ts })
+      : readHistory(token, { channel, latest: ts, limit: HISTORY_READ_LIMIT });
+  return Effect.map(orFallback(read, []), (messages) => {
+    const newestFirst = messages
+      .filter((message) => Number(message.ts) < Number(ts))
+      .sort((a, b) => Number(b.ts) - Number(a.ts));
+    const burst: Array<ThreadMessage> = [];
+    for (const message of newestFirst) {
+      if (message.user === me.user) break;
+      if ((Number(ts) - Number(message.ts)) * 1000 > BURST_WINDOW_MS) break;
+      const fromPerson =
+        message.user !== undefined &&
+        message.user !== SLACKBOT &&
+        message.bot_id === undefined &&
+        isPersonMessage(message.subtype);
+      if (!fromPerson || (message.text ?? "").trim() === "") continue;
+      burst.unshift(message);
+      if (burst.length === MAX_EARLIER_MESSAGES) break;
+    }
+    return burst;
+  });
+};
+
 /** Returns Slack's link that opens a channel, for a message whose permalink Slack did not give. */
 const buildChannelUrl = (team: string, channel: string): string =>
   `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(channel)}`;
+
+/**
+ * Returns how a payload shows a text, readable and cut, and a person, named,
+ * from the names the poll looked up.
+ */
+const readWith = (names: NameBook) => ({
+  render: (text: string) => renderSlackText(cutText(text, MAX_TEXT_LENGTH), names.nameOf),
+  person: (id: string | undefined) => ({
+    id: id ?? "",
+    name: (id === undefined ? undefined : names.nameOf(id)) ?? UNKNOWN_PERSON,
+  }),
+});
 
 /**
  * Builds the payload of a mention: the message and the earlier messages of
@@ -379,11 +508,7 @@ const buildMentionPayload = (
       ...earlier.flatMap((message) => (message.user === undefined ? [] : [message.user])),
       ...texts.flatMap(listMentionedUsers),
     ]);
-    const render = (text: string) => renderSlackText(cutText(text, MAX_TEXT_LENGTH), names.nameOf);
-    const person = (id: string | undefined) => ({
-      id: id ?? "",
-      name: (id === undefined ? undefined : names.nameOf(id)) ?? UNKNOWN_PERSON,
-    });
+    const { render, person } = readWith(names);
     return {
       team: me.team,
       channel: { id: mention.channel, name: channelName, private: mention.private },
@@ -424,6 +549,73 @@ const buildObservation = (payload: MentionPayload, ref: string, url: string): En
   };
 };
 
+/**
+ * Builds the payload of a direct message: the message and the burst before
+ * it, every text made readable and every author named.
+ */
+const buildDirectPayload = (
+  me: Me,
+  token: string,
+  direct: Schema.Schema.Type<typeof PendingDirect>,
+  names: NameBook,
+): Effect.Effect<DirectMessagePayload, SlackCallError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const earlier = yield* readBurst(me, token, direct);
+    const permalink = yield* orFallback(
+      readPermalink(token, { channel: direct.channel, ts: direct.ts }),
+      null,
+    );
+    const texts = [direct.text, ...earlier.map((message) => message.text ?? "")];
+    yield* names.lookUp([
+      direct.user,
+      ...earlier.flatMap((message) => (message.user === undefined ? [] : [message.user])),
+      ...texts.flatMap(listMentionedUsers),
+    ]);
+    const { render, person } = readWith(names);
+    return {
+      team: me.team,
+      conversation: { id: direct.channel, group: direct.group },
+      message: {
+        ts: direct.ts,
+        threadTs: direct.threadTs,
+        author: person(direct.user),
+        text: render(direct.text),
+        permalink,
+      },
+      earlier: earlier.map((message): EarlierMessage => ({
+        ts: message.ts,
+        author: person(message.user),
+        text: render(message.text ?? ""),
+      })),
+    };
+  });
+
+/**
+ * Builds what the poll reports of a direct message's conversation: titled by
+ * who wrote in the burst, newest last.
+ */
+const buildDirectObservation = (
+  payload: DirectMessagePayload,
+  ref: string,
+  url: string,
+): EntityObservation => {
+  const { conversation, message } = payload;
+  const writers = [
+    ...new Set([...payload.earlier.map(({ author }) => author.name), message.author.name]),
+  ];
+  const place = nameConversation(conversation.group);
+  return {
+    ref,
+    url,
+    kind: CONVERSATION_KIND,
+    title: cutText(`${place} with ${writers.join(", ")}`, MAX_THING_TITLE_LENGTH),
+    lifecycle: "open",
+    concerns: [],
+    sourceUpdatedAt: slackTsToIso(message.ts),
+    fields: { place, author: message.author.name },
+  };
+};
+
 /** The months as a warning names them. */
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -444,7 +636,7 @@ const formatSpan = (from: number, until: number): string =>
     : `from ${formatTime(from)} on ${formatDay(from)} to ${formatTime(until)} on ${formatDay(until)}`;
 
 /**
- * What the Connection's warning says: the times mentions may have been
+ * What the Connection's warning says: the times mentions and DMs may have been
  * missed, kept in the Connection's state so a restart does not forget them.
  * Several are summed up into one span, so the warning stays one sentence.
  */
@@ -455,7 +647,7 @@ const Missed = Schema.Struct({
   until: Schema.Number,
   /** How many times Hercule was not connected to Slack for longer than `GAP_THRESHOLD_MS`. */
   offline: Schema.Number,
-  /** How many mentions were dropped because `MAX_PENDING` were waiting. */
+  /** How many mentions and direct messages were dropped because `MAX_PENDING` were waiting. */
   dropped: Schema.Number,
 });
 
@@ -463,29 +655,29 @@ type Missed = Schema.Schema.Type<typeof Missed>;
 
 /**
  * Returns the warning for `missed`. It says what Hercule knows and no more:
- * mentions may be missing while it was not connected, and were dropped when
+ * messages may be missing while it was not connected, and were dropped when
  * the queue was full, which it counted.
  */
 export const describeMissed = ({ from, until, offline, dropped }: Missed): string => {
   const span = formatSpan(from, until);
-  const check = "Check Slack for mentions from then.";
+  const check = "Check Slack for mentions and DMs from then.";
   if (offline === 1 && dropped === 0) {
     return `Hercule was not connected to Slack ${span}. ${check}`;
   }
   if (offline === 0) {
-    return `Hercule dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} that arrived ${span}, as ${String(MAX_PENDING)} were already waiting. ${check}`;
+    return `Hercule dropped ${String(dropped)} ${dropped === 1 ? "message" : "messages"} that arrived ${span}, as ${String(MAX_PENDING)} were already waiting. ${check}`;
   }
   const times = offline === 1 ? "once" : `${String(offline)} times`;
   const alsoDropped =
     dropped === 0
       ? ""
-      : `, and dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} as ${String(MAX_PENDING)} were already waiting`;
-  return `Some mentions sent ${span} may be missing: Hercule was not connected to Slack ${times} in that time${alsoDropped}. ${check}`;
+      : `, and dropped ${String(dropped)} ${dropped === 1 ? "message" : "messages"} as ${String(MAX_PENDING)} were already waiting`;
+  return `Some mentions and DMs sent ${span} may be missing: Hercule was not connected to Slack ${times} in that time${alsoDropped}. ${check}`;
 };
 
 /** Returns the Connection's warning about events from another workspace or for another user. */
 export const describeForeign = (since: number): string =>
-  `Since ${formatTime(since)} on ${formatDay(since)}, Slack has sent events for another workspace or person, which Hercule dropped unread, so your mentions may not arrive. Connect again with both tokens from the Hercule mentions app you installed.`;
+  `Since ${formatTime(since)} on ${formatDay(since)}, Slack has sent events for another workspace or person, which Hercule dropped unread, so your mentions and DMs may not arrive. Use a Slack app that only you installed, and connect again with both of its tokens.`;
 
 /** Adds one more time to `missed`. */
 const addMissed = (missed: Missed | undefined, more: Missed): Missed =>
@@ -499,9 +691,11 @@ const addMissed = (missed: Missed | undefined, more: Missed): Missed =>
       };
 
 /**
- * What the ingest remembers of one thread, under `thread/<channel>/<thread
- * ts>`: the newest mention put on the Inbox and not yet answered, and the
- * user's newest reply. Only ids and times, never text.
+ * What the ingest remembers of one channel thread, under
+ * `thread/<channel>/<thread ts>`, or of one direct message conversation,
+ * under `conversation/<channel>`: the newest message put on the Inbox and not
+ * yet answered, and the user's newest message there. Only ids and times,
+ * never text.
  */
 const ThreadEntry = Schema.Struct({
   question: Schema.NullOr(Schema.String),
@@ -551,57 +745,121 @@ const readPending = (context: IngestContext) =>
     return kept.sort((a, b) => Number(a.item.ts) - Number(b.item.ts));
   });
 
+/** Where a kept message belongs: the ref of its Inbox item, and the state key of the entry that orders it. */
+const placeOf = (me: Me, item: Pending): { readonly ref: string; readonly entryKey: string } => {
+  if (item.kind === "direct" || item.kind === "direct-reply") {
+    return {
+      ref: buildConversationRef(me.team, item.channel),
+      entryKey: `${CONVERSATION_PREFIX}${item.channel}`,
+    };
+  }
+  const threadTs = item.threadTs ?? item.ts;
+  return {
+    ref: buildThreadRef(me.team, item.channel, threadTs),
+    entryKey: `${THREAD_PREFIX}${item.channel}/${threadTs}`,
+  };
+};
+
+/** Puts one mention on the Inbox: reports its thread and emits its event. */
+const raiseMention = (
+  handle: Handle,
+  mention: Schema.Schema.Type<typeof PendingMention>,
+  ref: string,
+): Effect.Effect<void, SlackCallError | PluginError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const { me, token, context, entities, names } = handle;
+    const payload = yield* buildMentionPayload(me, token, mention, names, handle.channelNames);
+    const url = payload.message.permalink ?? buildChannelUrl(me.team, mention.channel);
+    yield* entities.refresh([buildObservation(payload, ref, url)]);
+    const who = payload.message.author.name;
+    yield* context.emit({
+      kind: MENTIONED_KIND,
+      dedupKey: `${MENTIONED_KIND}:${me.team}/${mention.channel}/${mention.ts}`,
+      occurredAt: slackTsToIso(mention.ts),
+      payload,
+      refs: [ref],
+      url,
+      title: cutText(
+        `${who} mentioned you in #${payload.channel.name ?? "a channel"}`,
+        MAX_EVENT_TITLE_LENGTH,
+      ),
+      author: who,
+    });
+  });
+
+/** Puts one direct message on the Inbox: reports its conversation and emits its event. */
+const raiseDirect = (
+  handle: Handle,
+  direct: Schema.Schema.Type<typeof PendingDirect>,
+  ref: string,
+): Effect.Effect<void, SlackCallError | PluginError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const { me, token, context, entities, names } = handle;
+    const payload = yield* buildDirectPayload(me, token, direct, names);
+    const url = payload.message.permalink ?? buildChannelUrl(me.team, direct.channel);
+    yield* entities.refresh([buildDirectObservation(payload, ref, url)]);
+    const who = payload.message.author.name;
+    yield* context.emit({
+      kind: MESSAGED_KIND,
+      dedupKey: `${MESSAGED_KIND}:${me.team}/${direct.channel}/${direct.ts}`,
+      occurredAt: slackTsToIso(direct.ts),
+      payload,
+      refs: [ref],
+      url,
+      title: cutText(
+        direct.group ? `${who} wrote in a group DM` : `${who} sent you a direct message`,
+        MAX_EVENT_TITLE_LENGTH,
+      ),
+      author: who,
+    });
+  });
+
 /**
  * Turns every kept message into the Inbox's thread and event, oldest first,
  * then sets the Connection's warning and fails for what is still wrong.
  *
- * A thread's entry orders a mention and the user's replies across polls,
- * whatever the core has done with the mention yet: a reply ends a mention
- * only when it came after it, and a mention that arrives after the user
- * already replied below it, or after a newer mention there, is not put on
- * the Inbox.
+ * An entry per thread or conversation orders the messages that raise an item
+ * and the user's own messages across polls, whatever the core has done with
+ * the item yet:
+ *
+ * - the user's message ends an item only when it came after it;
+ * - a message that arrives after the user already wrote below it, or after a
+ *   newer one on the same item, is not put on the Inbox, because the core
+ *   replaces an item by the newest event it got, not the newest message;
+ * - of several kept for the same item in one poll, only the newest is put
+ *   there: the core would replace the older ones at once.
  */
 export const pollMentions = (
   handle: Handle,
 ): Effect.Effect<PollResult, AuthError | PluginError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const { me, token, context, entities, names } = handle;
+    const { me, context, names } = handle;
     names.startPoll();
-    for (const { key, item } of yield* readPending(context)) {
-      const threadTs = item.threadTs ?? item.ts;
-      const ref = buildThreadRef(me.team, item.channel, threadTs);
-      const entryKey = `${THREAD_PREFIX}${item.channel}/${threadTs}`;
+    const kept = yield* readPending(context);
+    const newestAsked = new Map<string, number>();
+    for (const { item } of kept) {
+      if (item.kind !== "mention" && item.kind !== "direct") continue;
+      const { ref } = placeOf(me, item);
+      newestAsked.set(ref, Math.max(newestAsked.get(ref) ?? 0, Number(item.ts)));
+    }
+    for (const { key, item } of kept) {
+      const { ref, entryKey } = placeOf(me, item);
       const entry = yield* readState(context, entryKey, ThreadEntry);
       const now = yield* Clock.currentTimeMillis;
-      if (item.kind === "mention") {
+      if (item.kind === "mention" || item.kind === "direct") {
         const answered =
           entry?.replied !== null &&
           entry?.replied !== undefined &&
           Number(entry.replied) > Number(item.ts);
-        // The core replaces a thread's signal by the newest event it got, not the
-        // newest mention, so an older mention Slack delivers late is not emitted.
         const superseded =
-          entry?.question !== null &&
-          entry?.question !== undefined &&
-          Number(entry.question) > Number(item.ts);
+          (entry?.question !== null &&
+            entry?.question !== undefined &&
+            Number(entry.question) > Number(item.ts)) ||
+          (newestAsked.get(ref) ?? 0) > Number(item.ts);
         if (!answered && !superseded) {
-          const payload = yield* buildMentionPayload(me, token, item, names, handle.channelNames);
-          const url = payload.message.permalink ?? buildChannelUrl(me.team, item.channel);
-          yield* entities.refresh([buildObservation(payload, ref, url)]);
-          const who = payload.message.author.name;
-          yield* context.emit({
-            kind: MENTIONED_KIND,
-            dedupKey: `${MENTIONED_KIND}:${me.team}/${item.channel}/${item.ts}`,
-            occurredAt: slackTsToIso(item.ts),
-            payload,
-            refs: [ref],
-            url,
-            title: cutText(
-              `${who} mentioned you in #${payload.channel.name ?? "a channel"}`,
-              MAX_EVENT_TITLE_LENGTH,
-            ),
-            author: who,
-          });
+          yield* item.kind === "mention"
+            ? raiseMention(handle, item, ref)
+            : raiseDirect(handle, item, ref);
           const next: ThreadEntry = {
             question: laterTs(entry?.question, item.ts),
             replied: entry?.replied ?? null,
@@ -610,7 +868,7 @@ export const pollMentions = (
           yield* context.state.set(entryKey, next);
         }
       } else {
-        // An old reply never ends a newer mention.
+        // An old reply never ends a newer mention or direct message.
         const ends =
           entry?.question !== null &&
           entry?.question !== undefined &&
@@ -619,7 +877,7 @@ export const pollMentions = (
           const payload: RepliedPayload = {
             team: me.team,
             channel: { id: item.channel },
-            message: { ts: item.ts, threadTs: item.threadTs },
+            message: { ts: item.ts, threadTs: item.kind === "reply" ? item.threadTs : null },
           };
           yield* context.emit({
             kind: REPLIED_KIND,
@@ -627,7 +885,8 @@ export const pollMentions = (
             occurredAt: slackTsToIso(item.ts),
             payload,
             refs: [ref],
-            title: "You replied in a Slack thread",
+            title:
+              item.kind === "reply" ? "You replied in a Slack thread" : "You replied in a Slack DM",
             author: null,
           });
         }
@@ -656,17 +915,27 @@ export const pollMentions = (
     ),
   );
 
+/** Returns the ref of the thread or conversation an entry's state key orders, or undefined for any other key. */
+const refOfEntry = (me: Me, key: string): string | undefined => {
+  if (key.startsWith(CONVERSATION_PREFIX)) {
+    return buildConversationRef(me.team, key.slice(CONVERSATION_PREFIX.length));
+  }
+  if (!key.startsWith(THREAD_PREFIX)) return undefined;
+  const [channel = "", threadTs = ""] = key.slice(THREAD_PREFIX.length).split("/");
+  return buildThreadRef(me.team, channel, threadTs);
+};
+
 /**
- * Removes the thread entries that can no longer matter, at most once every
- * `PRUNE_EVERY_MS`:
+ * Removes the thread and conversation entries that can no longer matter, at
+ * most once every `PRUNE_EVERY_MS`:
  *
- * - an entry with no unanswered mention, `REPLY_MEMORY_MS` after it last
- *   changed. Its reply only stops a mention Slack delivers late, and Slack
+ * - an entry with nothing unanswered, `REPLY_MEMORY_MS` after it last
+ *   changed. Its reply only stops a message Slack delivers late, and Slack
  *   delivers a delayed event within two hours;
- * - an entry whose mention is older than `QUESTION_MEMORY_MS` and has no open
- *   signal: the user is done with it, or it was never raised. The day is far
- *   longer than the core takes to raise a signal, so a mention whose signal
- *   is still on its way keeps its entry.
+ * - an entry whose unanswered message is older than `QUESTION_MEMORY_MS` and
+ *   has no open signal: the user is done with it, or it was never raised. The
+ *   day is far longer than the core takes to raise a signal, so a message
+ *   whose signal is still on its way keeps its entry.
  */
 const pruneThreads = (handle: Handle): Effect.Effect<void> =>
   Effect.gen(function* () {
@@ -676,7 +945,8 @@ const pruneThreads = (handle: Handle): Effect.Effect<void> =>
     yield* Ref.set(handle.lastPrune, now);
     let openRefs: ReadonlySet<string> | undefined;
     for (const key of yield* context.state.list()) {
-      if (!key.startsWith(THREAD_PREFIX)) continue;
+      const ref = refOfEntry(me, key);
+      if (ref === undefined) continue;
       const entry = yield* readState(context, key, ThreadEntry);
       if (entry === undefined) {
         yield* context.state.delete(key);
@@ -688,10 +958,7 @@ const pruneThreads = (handle: Handle): Effect.Effect<void> =>
       }
       if (now - Number(entry.question) * 1000 <= QUESTION_MEMORY_MS) continue;
       openRefs ??= new Set((yield* context.openSignals()).map((signal) => signal.threadRef));
-      const [channel = "", threadTs = ""] = key.slice(THREAD_PREFIX.length).split("/");
-      if (!openRefs.has(buildThreadRef(me.team, channel, threadTs))) {
-        yield* context.state.delete(key);
-      }
+      if (!openRefs.has(ref)) yield* context.state.delete(key);
     }
   });
 
@@ -759,11 +1026,11 @@ const failForTrouble = (handle: Handle): Effect.Effect<void, AuthError | PluginE
       ...(watch.acceptFailure === null
         ? []
         : [
-            `A mention could not be kept, and Slack will send it again: ${watch.acceptFailure.message}`,
+            `A message could not be kept, and Slack will send it again: ${watch.acceptFailure.message}`,
           ]),
       ...(!watch.connected && watch.downSince !== null && now - watch.downSince > DOWN_REPORT_MS
         ? [
-            `Hercule has not been connected to Slack since ${formatTime(watch.downSince)} on ${formatDay(watch.downSince)}, so mentions sent since then may be missing. It keeps trying.`,
+            `Hercule has not been connected to Slack since ${formatTime(watch.downSince)} on ${formatDay(watch.downSince)}, so mentions and DMs sent since then may be missing. It keeps trying.`,
           ]
         : []),
     ];
@@ -788,9 +1055,9 @@ const acceptEvent = (
       yield* Ref.update(dropped, (now) => ({ ...now, foreignSince: now.foreignSince ?? at }));
       return;
     }
-    // A reply is always kept: it may end a mention on the Inbox, and the user
-    // writes replies by hand, so they cannot fill the queue.
-    if (sorted.kind === "mention") {
+    // The user's own message is always kept: it may end an item on the Inbox,
+    // and the user writes by hand, so it cannot fill the queue.
+    if (sorted.kind === "mention" || sorted.kind === "direct") {
       const waiting = (yield* context.state.list()).filter((key) =>
         key.startsWith(PENDING_PREFIX),
       ).length;
@@ -809,7 +1076,7 @@ const acceptEvent = (
   });
 
 /**
- * Opens the ingest handle for one Slack mentions Connection, calling Slack's
+ * Opens the ingest handle for one Slack mentions and DMs Connection, calling Slack's
  * Web API through `httpClient`: starts the Socket Mode loop, and returns the
  * poll that puts what it kept on the Inbox. Fails with an `AuthError` when
  * the Connection holds no tokens.
@@ -835,7 +1102,7 @@ export const openWithClient = (
     if (token === undefined || token === "" || appToken === undefined || appToken === "") {
       return yield* new AuthError({
         message:
-          "The Connection is missing a Slack token. Reconnect Slack mentions in Settings > Connections.",
+          "The Connection is missing a Slack token. Reconnect Slack mentions and DMs in Settings > Connections.",
       });
     }
     const lastLive = yield* readState(context, LIVE_KEY, Schema.Number);
@@ -871,7 +1138,9 @@ export const openWithClient = (
         feed === MENTIONS_FEED
           ? pollMentions(handle).pipe(Effect.provide(httpClient))
           : Effect.fail(
-              new PluginError({ message: `The Slack mentions source has no feed "${feed}".` }),
+              new PluginError({
+                message: `The Slack mentions and DMs source has no feed "${feed}".`,
+              }),
             ),
       // The last checkpoint is written before the socket closes, so the next
       // open counts the time Hercule was stopped from now. The host refuses
@@ -884,6 +1153,6 @@ export const openWithClient = (
     };
   });
 
-/** Opens the ingest handle for one Slack mentions Connection, with the real fetch client. */
+/** Opens the ingest handle for one Slack mentions and DMs Connection, with the real fetch client. */
 export const openMentionsIngest: EventSourceContribution["open"] = (connection, context) =>
   openWithClient(connection, context, FetchHttpClient.layer);

@@ -1,8 +1,9 @@
 /**
- * The Slack Web API calls the "Slack mentions" Connection makes: who the user
- * token belongs to, the Socket Mode address the app token opens, and the reads
- * that name a person and a channel, link a message and fetch the thread a
- * mention is in. Every call only reads: the plugin never writes to Slack.
+ * The Slack Web API calls the "Slack mentions and DMs" Connection makes: who
+ * the user token belongs to and which scopes it has, the Socket Mode address
+ * the app token opens, and the reads that name a person and a channel, link a
+ * message, and fetch the thread or the latest messages of a conversation.
+ * Every call only reads: the plugin never writes to Slack.
  */
 import { Duration, Effect, Schema, Stream } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -105,6 +106,19 @@ export const callSlack = <S extends Schema.Decoder<unknown>>(
   args: Readonly<Record<string, SlackArgument>>,
   schema: S,
 ): Effect.Effect<S["Type"], SlackCallError, HttpClient.HttpClient> =>
+  Effect.map(callSlackWithHeaders(method, token, args, schema), ({ answer }) => answer);
+
+/** Calls the method as `callSlack` does, and returns the answer with the response's headers. */
+const callSlackWithHeaders = <S extends Schema.Decoder<unknown>>(
+  method: string,
+  token: string,
+  args: Readonly<Record<string, SlackArgument>>,
+  schema: S,
+): Effect.Effect<
+  { readonly answer: S["Type"]; readonly headers: Readonly<Record<string, string>> },
+  SlackCallError,
+  HttpClient.HttpClient
+> =>
   Effect.gen(function* () {
     const request = HttpClientRequest.post(`${SLACK_API}/${method}`, {
       headers: { authorization: `Bearer ${token}`, accept: "application/json" },
@@ -146,7 +160,7 @@ export const callSlack = <S extends Schema.Decoder<unknown>>(
       // Slack's error codes are fixed words, never the user's data.
       return yield* new PluginError({ message: `Slack answered ${method} with "${code}".` });
     }
-    return yield* Schema.decodeUnknownEffect(schema)(json).pipe(
+    const answer = yield* Schema.decodeUnknownEffect(schema)(json).pipe(
       Effect.mapError(
         () =>
           new PluginError({
@@ -154,6 +168,7 @@ export const callSlack = <S extends Schema.Decoder<unknown>>(
           }),
       ),
     );
+    return { answer, headers: response.headers };
   }).pipe(
     Effect.scoped,
     Effect.catchTag("HttpClientError", () =>
@@ -177,14 +192,35 @@ const IdentityAnswer = Schema.Struct({
   user: Schema.optionalKey(Schema.String),
 });
 
-/** Who a user token belongs to, as `auth.test` says. */
-export type SlackIdentity = Schema.Schema.Type<typeof IdentityAnswer>;
+/**
+ * Who a user token belongs to, as `auth.test` says, and the scopes it has, as
+ * the `x-oauth-scopes` header of Slack's answer lists them: undefined when
+ * the answer has no such header.
+ */
+export type SlackIdentity = Schema.Schema.Type<typeof IdentityAnswer> & {
+  readonly scopes: ReadonlyArray<string> | undefined;
+};
 
-/** Returns the workspace and the user a user token belongs to. */
+/** Returns the workspace and the user a user token belongs to, and its scopes. */
 export const readIdentity = (
   token: string,
 ): Effect.Effect<SlackIdentity, SlackCallError, HttpClient.HttpClient> =>
-  callSlack("auth.test", token, {}, IdentityAnswer);
+  Effect.map(
+    callSlackWithHeaders("auth.test", token, {}, IdentityAnswer),
+    ({ answer, headers }) => {
+      const scopes = headers["x-oauth-scopes"];
+      return {
+        ...answer,
+        scopes:
+          scopes === undefined
+            ? undefined
+            : scopes
+                .split(",")
+                .map((scope) => scope.trim())
+                .filter((scope) => scope !== ""),
+      };
+    },
+  );
 
 const SocketAnswer = Schema.Struct({ url: Schema.String });
 
@@ -242,9 +278,9 @@ export const readChannelName = (
 export const THREAD_PAGE_SIZE = 200;
 
 /**
- * One message of a thread, as `conversations.replies` returns it. Only the
- * fields the plugin reads: the rest, such as blocks and files, is dropped by
- * decoding and never stored.
+ * One message of a thread or a conversation, as `conversations.replies` and
+ * `conversations.history` return it. Only the fields the plugin reads: the
+ * rest, such as blocks and files, is dropped by decoding and never stored.
  */
 const ThreadMessage = Schema.Struct({
   ts: Schema.String,
@@ -298,4 +334,28 @@ export const readPermalink = (
       PermalinkAnswer,
     ),
     ({ permalink }) => permalink,
+  );
+
+/**
+ * Returns the latest messages of a conversation up to and including the
+ * message `latest`, newest first: at most `limit`, never thread replies that
+ * stayed in their thread.
+ */
+export const readHistory = (
+  token: string,
+  conversation: { readonly channel: string; readonly latest: string; readonly limit: number },
+): Effect.Effect<ReadonlyArray<ThreadMessage>, SlackCallError, HttpClient.HttpClient> =>
+  Effect.map(
+    callSlack(
+      "conversations.history",
+      token,
+      {
+        channel: conversation.channel,
+        latest: conversation.latest,
+        inclusive: true,
+        limit: conversation.limit,
+      },
+      RepliesAnswer,
+    ),
+    ({ messages }) => messages,
   );

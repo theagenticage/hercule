@@ -1,8 +1,10 @@
 /**
- * "Slack mentions", the connection type that puts Slack messages mentioning
- * the user on the Inbox. It is apart from the "Slack" type on purpose: that
- * one signs in to Slack's MCP server for agents, and this one receives
- * Slack's events over Socket Mode, on a Slack app of its own.
+ * "Slack mentions and DMs", the connection type that puts Slack messages
+ * mentioning the user, and direct messages to the user, on the Inbox. Its id
+ * stays `slack/mentions`, the id it had before it took direct messages, so
+ * the Connections made with it keep working. It is apart from the "Slack"
+ * type on purpose: that one signs in to Slack's MCP server for agents, and
+ * this one receives Slack's events over Socket Mode, on a Slack app of its own.
  *
  * The app is separate because Slack's guide for the Real-time Search API,
  * which the MCP app uses, asks apps that search not to subscribe to message
@@ -11,10 +13,11 @@
  * So the user creates the app from Hercule's manifest with one link, installs
  * it, and pastes two tokens.
  *
- * The app asks for the least that a mention needs: the messages of the
- * channels the user is in (Slack sends no event for "a message mentions you",
- * only "a message was posted"), the names of channels and people, and no
- * direct messages, no search, no files and no write.
+ * The app asks for the least that a mention and a direct message need: the
+ * messages of the channels and direct message conversations the user is in
+ * (Slack sends no event for "a message mentions you", only "a message was
+ * posted"), the names of channels and people, and no search, no files, no
+ * email and no write.
  */
 import { Effect } from "effect";
 import { ConnectionValidationFailed, type ConnectionTypeContribution } from "@hercule/plugin-host";
@@ -31,14 +34,26 @@ export const APP_TOKEN_FIELD = "appToken";
 
 /**
  * The user scopes of the app: the messages of the public and private channels
- * the user is in, and the names of those channels and of people.
+ * and of the one-to-one and group direct messages the user is in, and the
+ * names of those channels and of people. A direct message needs no name of
+ * its conversation: the Inbox calls it by who wrote.
  */
 export const MENTIONS_USER_SCOPES = [
   "channels:history",
   "groups:history",
+  "im:history",
+  "mpim:history",
   "channels:read",
   "groups:read",
   "users:read",
+];
+
+/** The user events of the app: a message posted in each kind of conversation it reads. */
+export const MENTIONS_USER_EVENTS = [
+  "message.channels",
+  "message.groups",
+  "message.im",
+  "message.mpim",
 ];
 
 /**
@@ -49,13 +64,13 @@ export const MENTIONS_USER_SCOPES = [
  */
 export const MENTIONS_APP_MANIFEST = {
   display_information: {
-    name: "Hercule mentions",
+    name: "Hercule Inbox",
     description:
-      "Puts Slack messages that mention you on your Hercule Inbox. It reads, and never posts.",
+      "Puts Slack messages that mention you, and direct messages to you, on your Hercule Inbox. It reads, and never posts.",
   },
   oauth_config: { scopes: { user: MENTIONS_USER_SCOPES } },
   settings: {
-    event_subscriptions: { user_events: ["message.channels", "message.groups"] },
+    event_subscriptions: { user_events: MENTIONS_USER_EVENTS },
     socket_mode_enabled: true,
     org_deploy_enabled: false,
     token_rotation_enabled: false,
@@ -66,29 +81,37 @@ export const MENTIONS_APP_MANIFEST = {
 export const CREATE_APP_URL = `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(MENTIONS_APP_MANIFEST))}`;
 
 /**
- * What the user reads before pasting the tokens: what Hercule receives and
- * keeps, what it does not, and the three steps in Slack.
+ * What the user reads before pasting the tokens: the steps in Slack, how to
+ * bring an app made before direct messages up to date, and what Hercule
+ * receives, keeps, for how long, and from when.
  */
 const SETUP_INSTRUCTIONS = [
-  "Puts Slack messages that @mention you in a channel on your Inbox, with their thread and a link back to Slack. It uses a Slack app of its own, apart from the Slack Connection for agents.",
+  "Puts Slack messages that @mention you in a channel, and direct messages to you, one-to-one or in a group, on your Inbox, with a link back to Slack. It uses a Slack app of its own, apart from the Slack Connection for agents.",
   "",
   `1. [Create the app in Slack](${CREATE_APP_URL}): pick your workspace and choose Create.`,
-  "2. Under Install App, choose Install to Workspace and allow it. Copy the User OAuth Token (`xoxp-`).",
+  "2. Under Install App, choose Install to Workspace and allow it. Copy the User OAuth Token (`xoxp-`). Only you should install this app: when someone else installs it too, Slack may send a message's event for them instead, and Hercule drops it.",
   "3. Under Basic Information > App-Level Tokens, choose Generate Token, add the scope `connections:write`, and copy the token (`xapp-`).",
   "4. Paste both here.",
   "",
-  "**What Hercule receives:** every message in the public and private channels you are in. It keeps only those that mention you, and drops the rest at once, without storing or logging them. No direct messages, no files, and it never posts.",
+  "**Made the app before direct messages came?** In the app's settings, add the user scopes `im:history` and `mpim:history` under OAuth & Permissions, and the events `message.im` and `message.mpim` under Event Subscriptions > Subscribe to events on behalf of users, and save. Then choose Reinstall to Workspace under Install App, and paste the User OAuth Token it shows.",
   "",
-  "**What it keeps:** per mention, the message, its thread's first message and up to 8 messages before it, yours included, as long as other Inbox items. Of a reply you write after a mention, only where and when, never the text, so the reply can close the mention.",
+  "**What the app may do:** read the messages of the channels and direct messages you are in (`channels:history`, `groups:history`, `im:history`, `mpim:history`), and the names of channels and people (`channels:read`, `groups:read`, `users:read`). The app-level token only opens the connection (`connections:write`). No search, no files, no email, and it never posts.",
   "",
-  "**From when:** only new mentions. Mentions sent while Hercule is not connected to Slack, or not running, may be missed: it cannot fetch them later. Mentions saved to Hercule's queue survive a restart, but the queue holds at most 500 waiting for the Inbox, and mentions past that are dropped. After a gap over 30 seconds or a dropped mention, the Connection says when, for 24 hours.",
+  "**What Hercule receives:** every message in those channels and direct messages. It keeps only the ones that mention you in a channel, the direct messages other people send you, and where and when you reply. It drops the rest at once, without storing or logging it. Messages from bots and Slackbot do not count, and files are never read.",
+  "",
+  "**What it keeps:** for a mention, the message, its thread's first message and up to 8 messages before it, yours included. For a direct message, the message and up to 8 that others sent just before it, since your last message there and from the day before: none of your own words. One conversation is one Inbox item, showing the newest message, however many people write in it. Your reply in Slack takes the item off your list; Hercule keeps where and when you wrote, never what. It keeps all this in its database with your other events and Inbox items, and does not delete it yet, even after Done or once you remove this Connection.",
+  "",
+  "**From when:** only new messages. Mentions and DMs sent while Hercule is not connected to Slack, or not running, may be missed: it cannot fetch them later. Messages saved to Hercule's queue survive a restart, but the queue holds at most 500 waiting for the Inbox, and messages past that are dropped. After a gap over 30 seconds or a dropped message, the Connection says when, for 24 hours.",
 ].join("\n");
 
 /**
- * Checks both tokens. The user token must be a user token Slack accepts, and
- * names the account: `<team id>:<user id>`, the same account id as the Slack
- * Connection for agents. The app token must open a Socket Mode connection;
- * the address Slack answers with is dropped unused.
+ * Checks both tokens. The user token must be a user token Slack accepts, with
+ * every scope the app asks for, and names the account: `<team id>:<user
+ * id>`, the same account id as the Slack Connection for agents. A token from
+ * an app made before direct messages lacks their scopes, and is refused with
+ * what to add, so direct messages never go missing unnoticed. The app token
+ * must open a Socket Mode connection; the address Slack answers with is
+ * dropped unused.
  */
 const validate: ConnectionTypeContribution["validate"] = (credentials) =>
   Effect.gen(function* () {
@@ -108,6 +131,15 @@ const validate: ConnectionTypeContribution["validate"] = (credentials) =>
       readIdentity(userToken),
       "Slack refused the User OAuth Token. Copy it again from Install App.",
     );
+    const missing =
+      identity.scopes === undefined
+        ? []
+        : MENTIONS_USER_SCOPES.filter((scope) => !identity.scopes?.includes(scope));
+    if (missing.length > 0) {
+      return yield* failValidation(
+        `The User OAuth Token lacks the scopes ${missing.join(", ")}. Add them to the app as the steps above say, reinstall it, and paste the token it shows.`,
+      );
+    }
     yield* explainFailure(
       openSocketAddress(appToken),
       "Slack refused the app-level token. Check that it has the scope connections:write, and that Socket Mode is on.",
@@ -134,7 +166,7 @@ const explainFailure = <A, R>(call: Effect.Effect<A, SlackCallError, R>, refused
 
 export const mentionsConnectionType: ConnectionTypeContribution = {
   type: "mentions",
-  displayName: "Slack mentions",
+  displayName: "Slack mentions and DMs",
   setup: [
     { kind: "checklist", markdown: SETUP_INSTRUCTIONS },
     {

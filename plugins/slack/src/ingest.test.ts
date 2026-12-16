@@ -1,5 +1,5 @@
 /**
- * Tests the Slack mentions ingest end to end against a fake Slack: events
+ * Tests the Slack mentions and DMs ingest end to end against a fake Slack: events
  * pushed over a real Socket Mode connection on this machine, what is kept and
  * acknowledged, and what each poll reports and emits. Time moves only on the
  * test clock.
@@ -24,6 +24,10 @@ import {
   buildMessageEvent,
   buildPermalink,
   CONNECTION,
+  DM_JUN,
+  DM_MARTA,
+  DM_MARTA_JUN,
+  GROUP_DM,
   INCIDENT,
   JUN,
   LAUNCH,
@@ -305,7 +309,7 @@ describe("what is not a mention of the user", () => {
         expect(yield* poll()).toEqual(
           Result.succeed({
             sourceWarning:
-              "Since 00:00 UTC on 1 Jan, Slack has sent events for another workspace or person, which Hercule dropped unread, so your mentions may not arrive. Connect again with both tokens from the Hercule mentions app you installed.",
+              "Since 00:00 UTC on 1 Jan, Slack has sent events for another workspace or person, which Hercule dropped unread, so your mentions and DMs may not arrive. Use a Slack app that only you installed, and connect again with both of its tokens.",
           }),
         );
 
@@ -365,6 +369,22 @@ describe("an event Slack does not deliver for the user's own installation", () =
         }),
       ));
   }
+
+  it("is dropped unread when it is a direct message between two other people who installed the same app", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        // Jun installed Ada's app too, and Slack delivers Marta's DM to Jun for him.
+        yield* post(
+          { channel: DM_MARTA_JUN.id, ts: tsAt(1), user: MARTA.id, text: "Between us: the offer" },
+          { authorizedUser: JUN.id },
+        );
+        expect(listKept(harness)).toEqual([]);
+        yield* poll();
+        expect(harness.events).toEqual([]);
+        expect(slack.calls.map(({ method }) => method)).toEqual(["apps.connections.open"]);
+        expect(JSON.stringify([...harness.state.values()])).not.toContain("offer");
+      }),
+    ));
 });
 
 describe("the user's reply", () => {
@@ -505,6 +525,306 @@ describe("the user's reply", () => {
     ));
 });
 
+describe("a direct message", () => {
+  /** A message in a direct message conversation, `minutes` after `START`. */
+  const dm = (
+    channel: string,
+    minutes: number,
+    user: string,
+    text: string,
+    extra: Partial<FakeMessage> = {},
+  ): FakeMessage => ({ channel, ts: tsAt(minutes), user, text, ...extra });
+
+  const conversationRef = (channel: string) => `slack:conversation:${TEAM}/${channel}`;
+
+  const listKinds = (harness: IngestHarness) => harness.events.map(({ kind }) => kind);
+
+  const payloadOf = (harness: IngestHarness, index: number) =>
+    harness.events[index]?.payload as {
+      readonly conversation: { readonly id: string; readonly group: boolean };
+      readonly message: { readonly text: string; readonly author: { readonly name: string } };
+      readonly earlier: ReadonlyArray<{
+        readonly text: string;
+        readonly author: { readonly name: string };
+      }>;
+    };
+
+  it("lands without a mention, kept before Slack is told it arrived, on one item for its conversation", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        const first = dm(DM_MARTA.id, 1, MARTA.id, "Got a minute for the launch notes?");
+        yield* post(first);
+        expect(listKept(harness)).toHaveLength(1);
+        expect(harness.events).toEqual([]);
+
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+        const permalink = buildPermalink(first);
+        const ref = conversationRef(DM_MARTA.id);
+        expect(harness.observed).toEqual([
+          {
+            ref,
+            url: permalink,
+            kind: "conversation",
+            title: "DM with Marta Kovacs",
+            lifecycle: "open",
+            concerns: [],
+            sourceUpdatedAt: "2026-12-12T09:01:00.000Z",
+            fields: { place: "DM", author: "Marta Kovacs" },
+          },
+        ]);
+        expect(harness.events).toEqual([
+          {
+            kind: "slack.messaged",
+            dedupKey: `slack.messaged:${TEAM}/${DM_MARTA.id}/${first.ts}`,
+            occurredAt: "2026-12-12T09:01:00.000Z",
+            refs: [ref],
+            url: permalink,
+            title: "Marta Kovacs sent you a direct message",
+            author: "Marta Kovacs",
+            payload: {
+              team: TEAM,
+              conversation: { id: DM_MARTA.id, group: false },
+              message: {
+                ts: first.ts,
+                threadTs: null,
+                author: { id: MARTA.id, name: "Marta Kovacs" },
+                text: first.text,
+                permalink,
+              },
+              earlier: [],
+            },
+          },
+        ]);
+        expect(listKept(harness)).toEqual([]);
+      }),
+    ));
+
+  it("repeated across polls stays on the same item, and the newest carries the ones before it", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(dm(DM_MARTA.id, 1, MARTA.id, "Got a minute?"));
+        yield* poll();
+        yield* post(dm(DM_MARTA.id, 2, MARTA.id, "It is about Thursday."));
+        yield* poll();
+
+        expect(harness.events.map(({ refs }) => refs)).toEqual([
+          [conversationRef(DM_MARTA.id)],
+          [conversationRef(DM_MARTA.id)],
+        ]);
+        expect(payloadOf(harness, 1).message.text).toBe("It is about Thursday.");
+        expect(payloadOf(harness, 1).earlier.map(({ text }) => text)).toEqual(["Got a minute?"]);
+      }),
+    ));
+
+  it("in two conversations makes two items", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(dm(DM_MARTA.id, 1, MARTA.id, "From Marta"));
+        yield* post(dm(DM_JUN.id, 2, JUN.id, "From Jun"));
+        yield* poll();
+        expect(harness.events.map(({ refs }) => refs[0])).toEqual([
+          conversationRef(DM_MARTA.id),
+          conversationRef(DM_JUN.id),
+        ]);
+      }),
+    ));
+
+  it("in a group, from several people, is one item for the group, whoever writes", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(dm(GROUP_DM.id, 1, MARTA.id, "Can we move the review?"));
+        yield* poll();
+        yield* post(dm(GROUP_DM.id, 2, JUN.id, "Friday works for me."));
+        yield* poll();
+
+        expect(harness.events.map(({ refs }) => refs[0])).toEqual([
+          conversationRef(GROUP_DM.id),
+          conversationRef(GROUP_DM.id),
+        ]);
+        expect(harness.events[1]?.title).toBe("Jun Park wrote in a group DM");
+        expect(payloadOf(harness, 1).conversation).toEqual({ id: GROUP_DM.id, group: true });
+        expect(payloadOf(harness, 1).earlier.map(({ author }) => author.name)).toEqual([
+          "Marta Kovacs",
+        ]);
+        expect(harness.observed.at(-1)).toMatchObject({
+          title: "Group DM with Marta Kovacs, Jun Park",
+          fields: { place: "Group DM", author: "Jun Park" },
+        });
+      }),
+    ));
+
+  it("keeps as context only what others sent since the user last wrote, from the day before, at most 8", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.messages.push(
+          dm(DM_MARTA.id, -3000, MARTA.id, "Two days old"),
+          dm(DM_MARTA.id, 0, ADA.id, "My own private words"),
+          ...Array.from({ length: 10 }, (_, index) =>
+            dm(DM_MARTA.id, 1, MARTA.id, `burst ${String(index + 1)}`, { ts: tsAt(1, index + 1) }),
+          ),
+          dm(DM_MARTA.id, 1, "U0BOT", "A bot", { ts: tsAt(1, 50), botId: "B0BOT" }),
+          dm(DM_MARTA.id, 1, "USLACKBOT", "Slackbot", { ts: tsAt(1, 51) }),
+        );
+        yield* post(dm(DM_MARTA.id, 2, MARTA.id, "And the last one"));
+        yield* poll();
+        expect(payloadOf(harness, 0).earlier.map(({ text }) => text)).toEqual(
+          Array.from({ length: 8 }, (_, index) => `burst ${String(index + 3)}`),
+        );
+
+        // With no message of the user's, a day is as far back as it goes.
+        slack.messages.push(dm(DM_JUN.id, -1500, JUN.id, "Yesterday morning"));
+        slack.messages.push(dm(DM_JUN.id, 3, JUN.id, "Today"));
+        yield* post(dm(DM_JUN.id, 4, JUN.id, "Still there?"));
+        yield* poll();
+        expect(payloadOf(harness, 1).earlier.map(({ text }) => text)).toEqual(["Today"]);
+        expect(JSON.stringify(harness.events)).not.toContain("private words");
+      }),
+    ));
+
+  it("ends when the user writes in the conversation, keeping none of the text, and a later one starts a new item", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(dm(DM_MARTA.id, 1, MARTA.id, "Ready for the review?"));
+        yield* poll();
+        yield* post(dm(DM_MARTA.id, 2, ADA.id, "Yes, my private words."));
+        expect(JSON.stringify([...harness.state.values()])).not.toContain("private words");
+        yield* poll();
+        expect(harness.events[1]).toEqual({
+          kind: "slack.replied",
+          dedupKey: `slack.replied:${TEAM}/${DM_MARTA.id}/${tsAt(2)}`,
+          occurredAt: "2026-12-12T09:02:00.000Z",
+          refs: [conversationRef(DM_MARTA.id)],
+          title: "You replied in a Slack DM",
+          author: null,
+          payload: {
+            team: TEAM,
+            channel: { id: DM_MARTA.id },
+            message: { ts: tsAt(2), threadTs: null },
+          },
+        });
+
+        yield* post(dm(DM_MARTA.id, 3, MARTA.id, "One more thing."));
+        yield* poll();
+        expect(listKinds(harness)).toEqual(["slack.messaged", "slack.replied", "slack.messaged"]);
+        // The burst stops at the user's reply.
+        expect(payloadOf(harness, 2).earlier).toEqual([]);
+        expect(JSON.stringify(harness.events)).not.toContain("private words");
+      }),
+    ));
+
+  it("from the user never lands, one-to-one or in a group", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(dm(DM_MARTA.id, 1, ADA.id, "Hi Marta"));
+        yield* post(dm(GROUP_DM.id, 2, ADA.id, `<@${ADA.id}> note to self`));
+        yield* poll();
+        expect(harness.events).toEqual([]);
+        expect(slack.calls.map(({ method }) => method)).toEqual(["apps.connections.open"]);
+      }),
+    ));
+
+  it("from a bot or Slackbot, or an edit, never lands", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(dm(DM_MARTA.id, 1, "U0BOT", "Deploy done", { botId: "B0BOT" }));
+        yield* post(dm(DM_MARTA.id, 2, "USLACKBOT", "Reminder: stand-up"));
+        yield* post(dm(DM_MARTA.id, 3, MARTA.id, "edited", { subtype: "message_changed" }));
+        yield* poll();
+        expect(harness.events).toEqual([]);
+        expect(listKept(harness)).toEqual([]);
+      }),
+    ));
+
+  it("that shares a file still lands with its text, and never with the file", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(
+          dm(DM_MARTA.id, 1, MARTA.id, "Notes attached, have a look", { subtype: "file_share" }),
+        );
+        yield* post(dm(DM_JUN.id, 2, JUN.id, "", { subtype: "file_share" }));
+        yield* poll();
+        expect(listKinds(harness)).toEqual(["slack.messaged", "slack.messaged"]);
+        expect(payloadOf(harness, 0).message.text).toBe("Notes attached, have a look");
+        expect(payloadOf(harness, 1).message.text).toBe("");
+      }),
+    ));
+
+  it("in a thread of the conversation lands on the conversation's item, with the thread as context", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        const root = dm(DM_MARTA.id, 1, MARTA.id, "Thread start");
+        slack.messages.push(root, dm(DM_MARTA.id, 2, MARTA.id, "Elsewhere in the DM"));
+        yield* post(dm(DM_MARTA.id, 3, MARTA.id, "In the thread", { threadTs: root.ts }));
+        yield* poll();
+        expect(harness.events[0]?.refs).toEqual([conversationRef(DM_MARTA.id)]);
+        expect(payloadOf(harness, 0).earlier.map(({ text }) => text)).toEqual(["Thread start"]);
+      }),
+    ));
+
+  it("sent again by Slack, delivered late, or kept several in one poll, puts only the newest on the Inbox", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        const older = dm(DM_MARTA.id, 1, MARTA.id, "First");
+        const newer = dm(DM_MARTA.id, 2, MARTA.id, "Second");
+        yield* post(older);
+        yield* post(newer);
+        // Slack sends the same event again when an acknowledgement is late.
+        const again = slack.socket.push(buildMessageEvent(newer));
+        yield* until(slack, () => slack.socket.acknowledged.includes(again));
+        yield* poll();
+        expect(harness.events.map(({ dedupKey }) => dedupKey)).toEqual([
+          `slack.messaged:${TEAM}/${DM_MARTA.id}/${newer.ts}`,
+        ]);
+        expect(payloadOf(harness, 0).earlier.map(({ text }) => text)).toEqual(["First"]);
+
+        // An older one Slack delivers after the newer reached the Inbox.
+        yield* post(dm(DM_MARTA.id, 0, MARTA.id, "Zeroth"));
+        yield* poll();
+        expect(harness.events).toHaveLength(1);
+        expect(listKept(harness)).toEqual([]);
+      }),
+    ));
+
+  it("written before the user's message, and delivered after it, does not land", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(dm(DM_MARTA.id, 2, ADA.id, "Answering already"));
+        yield* poll();
+        yield* post(dm(DM_MARTA.id, 1, MARTA.id, "Late"));
+        yield* poll();
+        expect(harness.events).toEqual([]);
+      }),
+    ));
+
+  it("still lands, without context, when Slack will not give the conversation's history", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.failures.set("conversations.history", {
+          status: 200,
+          body: { ok: false, error: "channel_not_found" },
+        });
+        yield* post(dm(DM_MARTA.id, 1, MARTA.id, "Hello"));
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+        expect(payloadOf(harness, 0).earlier).toEqual([]);
+      }),
+    ));
+
+  it("waits, kept, when Slack refuses the user token, as a token without the scope does", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.failures.set("conversations.history", {
+          status: 200,
+          body: { ok: false, error: "missing_scope" },
+        });
+        yield* post(dm(DM_MARTA.id, 1, MARTA.id, "Hello"));
+        const polled = yield* poll();
+        expect(Result.isFailure(polled) && polled.failure._tag).toBe("AuthError");
+        expect(listKept(harness)).toHaveLength(1);
+        expect(harness.events).toEqual([]);
+      }),
+    ));
+});
+
 describe("when the poll cannot finish", () => {
   const mention: FakeMessage = {
     channel: LAUNCH.id,
@@ -552,7 +872,7 @@ describe("when the poll cannot finish", () => {
           yield* post(mention);
           expect(yield* poll()).toEqual(
             Result.succeed({
-              sourceWarning: `Hercule dropped 1 mention that arrived from 09:00 to 09:00 UTC on 12 Dec, as ${String(MAX_PENDING)} were already waiting. Check Slack for mentions from then.`,
+              sourceWarning: `Hercule dropped 1 message that arrived from 09:00 to 09:00 UTC on 12 Dec, as ${String(MAX_PENDING)} were already waiting. Check Slack for mentions and DMs from then.`,
             }),
           );
         }),
@@ -582,7 +902,7 @@ describe("the Socket Mode connection", () => {
           yield* dropFor(slack, 5);
 
           const warning =
-            "Hercule was not connected to Slack from 09:00 to 09:05 UTC on 12 Dec. Check Slack for mentions from then.";
+            "Hercule was not connected to Slack from 09:00 to 09:05 UTC on 12 Dec. Check Slack for mentions and DMs from then.";
           expect(yield* poll()).toEqual(Result.succeed({ sourceWarning: warning }));
           // Unchanged, so the host is not asked to write it again.
           expect(yield* poll()).toEqual(Result.succeed({}));
@@ -607,7 +927,7 @@ describe("the Socket Mode connection", () => {
           expect(yield* poll()).toEqual(
             Result.succeed({
               sourceWarning:
-                "Some mentions sent from 09:00 to 09:15 UTC on 12 Dec may be missing: Hercule was not connected to Slack 2 times in that time. Check Slack for mentions from then.",
+                "Some mentions and DMs sent from 09:00 to 09:15 UTC on 12 Dec may be missing: Hercule was not connected to Slack 2 times in that time. Check Slack for mentions and DMs from then.",
             }),
           );
         }),
@@ -643,7 +963,7 @@ describe("the Socket Mode connection", () => {
           expect(yield* pollOnce(reopened)).toEqual(
             Result.succeed({
               sourceWarning:
-                "Hercule was not connected to Slack from 09:01 to 10:01 UTC on 12 Dec. Check Slack for mentions from then.",
+                "Hercule was not connected to Slack from 09:01 to 10:01 UTC on 12 Dec. Check Slack for mentions and DMs from then.",
             }),
           );
         }),
@@ -663,7 +983,7 @@ describe("the Socket Mode connection", () => {
         yield* TestClock.adjust("2 minutes");
         for (const polled of [yield* poll(), yield* poll()]) {
           expect(Result.isFailure(polled) && polled.failure.message).toBe(
-            "Hercule has not been connected to Slack since 00:00 UTC on 1 Jan, so mentions sent since then may be missing. It keeps trying.",
+            "Hercule has not been connected to Slack since 00:00 UTC on 1 Jan, so mentions and DMs sent since then may be missing. It keeps trying.",
           );
         }
         hold.release();
@@ -710,17 +1030,17 @@ describe("the Connection's warning", () => {
     expect(
       describeMissed({ from: at("12T09:12"), until: at("12T10:05"), offline: 1, dropped: 0 }),
     ).toBe(
-      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec. Check Slack for mentions from then.",
+      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec. Check Slack for mentions and DMs from then.",
     );
     expect(
       describeMissed({ from: at("11T23:50"), until: at("12T00:20"), offline: 1, dropped: 0 }),
     ).toBe(
-      "Hercule was not connected to Slack from 23:50 UTC on 11 Dec to 00:20 UTC on 12 Dec. Check Slack for mentions from then.",
+      "Hercule was not connected to Slack from 23:50 UTC on 11 Dec to 00:20 UTC on 12 Dec. Check Slack for mentions and DMs from then.",
     );
     expect(
       describeMissed({ from: at("12T08:00"), until: at("12T10:05"), offline: 1, dropped: 3 }),
     ).toBe(
-      `Some mentions sent from 08:00 to 10:05 UTC on 12 Dec may be missing: Hercule was not connected to Slack once in that time, and dropped 3 mentions as ${String(MAX_PENDING)} were already waiting. Check Slack for mentions from then.`,
+      `Some mentions and DMs sent from 08:00 to 10:05 UTC on 12 Dec may be missing: Hercule was not connected to Slack once in that time, and dropped 3 messages as ${String(MAX_PENDING)} were already waiting. Check Slack for mentions and DMs from then.`,
     );
   });
 });

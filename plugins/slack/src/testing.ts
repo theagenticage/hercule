@@ -1,6 +1,6 @@
 /**
- * A fake Slack for the Slack mentions tests: a workspace of people, channels
- * and messages that answers the Web API methods the source calls, a Socket
+ * A fake Slack for the Slack mentions and DMs tests: a workspace of people,
+ * channels, direct message conversations and messages that answers the Web API methods the source calls, a Socket
  * Mode server on this machine that pushes events and records what was
  * acknowledged, and the harness a Connection's ingest handle would get from
  * the host. Every name, id and message is invented.
@@ -20,7 +20,11 @@ import {
   type OpenSignal,
 } from "@hercule/plugin-host";
 import { SLACK_EVENT_KINDS } from "./kinds";
-import { APP_TOKEN_FIELD, USER_TOKEN_FIELD } from "./mentions-connection-type";
+import {
+  APP_TOKEN_FIELD,
+  MENTIONS_USER_SCOPES,
+  USER_TOKEN_FIELD,
+} from "./mentions-connection-type";
 
 export const USER_TOKEN = "xoxp-invented-user-token";
 export const APP_TOKEN = "xapp-invented-app-token";
@@ -35,6 +39,22 @@ export const TEAM = "T0ACME";
 /** The public channel #launch, and the private channel #incident-42. */
 export const LAUNCH = { id: "C0LAUNCH", name: "launch" };
 export const INCIDENT = { id: "G0INCIDENT", name: "incident-42" };
+
+/** Ada's one-to-one direct messages with Marta and with Jun, a group one with both, and Marta's with Jun. */
+export const DM_MARTA = { id: "D0MARTA" };
+export const DM_JUN = { id: "D0JUN" };
+export const GROUP_DM = { id: "G0MPDM" };
+export const DM_MARTA_JUN = { id: "D0MARTAJUN" };
+
+/** The `channel_type` Slack gives an event in each conversation of the fake workspace. */
+const CHANNEL_TYPES = new Map([
+  [LAUNCH.id, "channel"],
+  [INCIDENT.id, "group"],
+  [DM_MARTA.id, "im"],
+  [DM_JUN.id, "im"],
+  [DM_MARTA_JUN.id, "im"],
+  [GROUP_DM.id, "mpim"],
+]);
 
 export const CONNECTION: IngestConnection = {
   id: "conn-slack-mentions",
@@ -51,6 +71,7 @@ export interface FakeMessage {
   readonly text: string;
   readonly threadTs?: string;
   readonly subtype?: string;
+  readonly botId?: string;
 }
 
 /** What one request to the fake asked. */
@@ -91,6 +112,8 @@ export interface FakeSlack {
   readonly calls: Array<FakeCall>;
   readonly messages: Array<FakeMessage>;
   readonly socket: FakeSocketServer;
+  /** The scopes `auth.test` names in its `x-oauth-scopes` header, or undefined for no header. */
+  scopes: ReadonlyArray<string> | undefined;
   /** When set, every call of this method answers this instead. */
   readonly failures: Map<
     string,
@@ -215,6 +238,16 @@ export const buildPermalink = (message: {
     ? ""
     : `?thread_ts=${message.threadTs}&cid=${message.channel}`);
 
+/** Returns a message as the Web API answers it. */
+const toAnswer = (m: FakeMessage) => ({
+  ts: m.ts,
+  user: m.user,
+  text: m.text,
+  ...(m.subtype === undefined ? {} : { subtype: m.subtype }),
+  ...(m.threadTs === undefined ? {} : { thread_ts: m.threadTs }),
+  ...(m.botId === undefined ? {} : { bot_id: m.botId }),
+});
+
 /** Builds the fake workspace, holding `messages`. Stop its socket server when the test ends. */
 export const buildFakeSlack = (messages: Array<FakeMessage> = []): FakeSlack => {
   const socket = startSocketServer();
@@ -222,6 +255,7 @@ export const buildFakeSlack = (messages: Array<FakeMessage> = []): FakeSlack => 
     calls: [],
     messages,
     socket,
+    scopes: MENTIONS_USER_SCOPES,
     failures: new Map(),
     layer: Layer.effect(
       HttpClient.HttpClient,
@@ -241,13 +275,12 @@ export const buildFakeSlack = (messages: Array<FakeMessage> = []): FakeSlack => 
               case "apps.connections.open":
                 return answer(request, 200, { ok: true, url: socket.address });
               case "auth.test":
-                return answer(request, 200, {
-                  ok: true,
-                  team: "Acme",
-                  team_id: TEAM,
-                  user: "ada",
-                  user_id: ADA.id,
-                });
+                return answer(
+                  request,
+                  200,
+                  { ok: true, team: "Acme", team_id: TEAM, user: "ada", user_id: ADA.id },
+                  fake.scopes === undefined ? {} : { "x-oauth-scopes": fake.scopes.join(",") },
+                );
               case "users.info": {
                 const name = PEOPLE.get(args.get("user") ?? "");
                 return name === undefined
@@ -274,13 +307,23 @@ export const buildFakeSlack = (messages: Array<FakeMessage> = []): FakeSlack => 
                       Number(m.ts) <= latest,
                   )
                   .sort((a, b) => Number(a.ts) - Number(b.ts))
-                  .map((m) => ({
-                    ts: m.ts,
-                    user: m.user,
-                    text: m.text,
-                    ...(m.subtype === undefined ? {} : { subtype: m.subtype }),
-                    ...(m.threadTs === undefined ? {} : { thread_ts: m.threadTs }),
-                  }));
+                  .map(toAnswer);
+                return answer(request, 200, { ok: true, messages: found });
+              }
+              case "conversations.history": {
+                // Newest first, without the replies that stayed in their thread.
+                const found = fake.messages
+                  .filter(
+                    (m) =>
+                      m.channel === args.get("channel") &&
+                      (m.threadTs === undefined ||
+                        m.threadTs === m.ts ||
+                        m.subtype === "thread_broadcast") &&
+                      Number(m.ts) <= Number(args.get("latest")),
+                  )
+                  .sort((a, b) => Number(b.ts) - Number(a.ts))
+                  .slice(0, Number(args.get("limit")))
+                  .map(toAnswer);
                 return answer(request, 200, { ok: true, messages: found });
               }
               case "chat.getPermalink": {
@@ -338,12 +381,13 @@ export const buildMessageEvent = (
   event: {
     type: "message",
     channel: message.channel,
-    channel_type: message.channel.startsWith("G") ? "group" : "channel",
+    channel_type: CHANNEL_TYPES.get(message.channel) ?? "channel",
     user: message.user,
     text: message.text,
     ts: message.ts,
     ...(message.threadTs === undefined ? {} : { thread_ts: message.threadTs }),
     ...(message.subtype === undefined ? {} : { subtype: message.subtype }),
+    ...(message.botId === undefined ? {} : { bot_id: message.botId }),
   },
 });
 

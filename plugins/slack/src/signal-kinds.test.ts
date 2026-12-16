@@ -1,5 +1,5 @@
 /**
- * Tests the signal kind of a mention: the draft `build` returns, checked
+ * Tests the signal kinds of a mention and a direct message: the draft `build` returns, checked
  * against the contract's blocks as the core checks them. Every payload is first checked against its event kind's schema, so a
  * draft is only ever built from a payload the host would accept.
  */
@@ -7,7 +7,13 @@ import { describe, expect, it } from "vitest";
 import { Effect, Schema } from "effect";
 import type { SignalBuildContext, SignalDraft, StoredEvent } from "@hercule/plugin-host";
 import { KnownBlock } from "@hercule/contract";
-import { MENTIONED_KIND, SLACK_EVENT_KINDS, type MentionPayload } from "./kinds";
+import {
+  MENTIONED_KIND,
+  MESSAGED_KIND,
+  SLACK_EVENT_KINDS,
+  type DirectMessagePayload,
+  type MentionPayload,
+} from "./kinds";
 import { SLACK_SIGNAL_KINDS } from "./signal-kinds";
 import { CONNECTION } from "./testing";
 
@@ -38,7 +44,10 @@ const MENTION: MentionPayload = {
 };
 
 /** Builds the stored event a poll would have written. Fails the test when the payload is not one the host accepts. */
-const buildStoredEvent = (kind: string, payload: MentionPayload): StoredEvent => {
+const buildStoredEvent = (
+  kind: string,
+  payload: MentionPayload | DirectMessagePayload,
+): StoredEvent => {
   const decoded = Schema.decodeUnknownResult(
     SLACK_EVENT_KINDS[kind]!.schema as Schema.Codec<unknown>,
     {
@@ -112,8 +121,80 @@ describe("the signal of a mention", () => {
   });
 });
 
+const DIRECT: DirectMessagePayload = {
+  team: "T0ACME",
+  conversation: { id: "G0MPDM", group: true },
+  message: {
+    ts: "1797066180.000100",
+    threadTs: null,
+    author: { id: "U0JUN", name: "Jun Park" },
+    text: "Friday works for me.",
+    permalink: PERMALINK,
+  },
+  earlier: [
+    {
+      ts: "1797066120.000100",
+      author: { id: "U0MARTA", name: "Marta Kovacs" },
+      text: "Can we move the review?",
+    },
+  ],
+};
+
+describe("the signal of a direct message", () => {
+  it("is the message, asked by its author in the DM, after the burst before it, with no mention mark", async () => {
+    const draft = await build("direct-message", buildStoredEvent(MESSAGED_KIND, DIRECT));
+
+    expect(draft).toEqual({
+      title: "Friday works for me.",
+      asker: "Jun Park",
+      place: "Group DM",
+      priority: "normal",
+      blocks: [
+        {
+          type: "messages",
+          messages: [
+            {
+              author: { name: "Marta Kovacs" },
+              at: "2026-12-12T09:02:00.000Z",
+              text: "Can we move the review?",
+            },
+            {
+              author: { name: "Jun Park" },
+              at: "2026-12-12T09:03:00.000Z",
+              text: "Friday works for me.",
+              url: PERMALINK,
+            },
+          ],
+          omitted: 0,
+        },
+      ],
+      actions: [],
+    });
+    for (const block of draft.blocks) {
+      expect(Schema.decodeUnknownResult(KnownBlock)(block)._tag).toBe("Success");
+    }
+  });
+
+  it("is placed in a DM when it is one-to-one, and titled by its author when it only shares a file", async () => {
+    const payload: DirectMessagePayload = {
+      ...DIRECT,
+      conversation: { id: "D0JUN", group: false },
+      message: { ...DIRECT.message, text: "" },
+      earlier: [],
+    };
+
+    const draft = await build("direct-message", buildStoredEvent(MESSAGED_KIND, payload));
+
+    expect(draft).toMatchObject({ title: "Message from Jun Park", place: "DM" });
+  });
+});
+
 describe("the declarations", () => {
-  it("end a mention when the user answers in Slack, as their own answer", () => {
+  it("end a mention or a direct message when the user answers in Slack, as their own answer", () => {
+    expect(SLACK_SIGNAL_KINDS.map(({ word, from }) => [word, from])).toEqual([
+      ["mention", [MENTIONED_KIND]],
+      ["direct-message", [MESSAGED_KIND]],
+    ]);
     for (const kind of SLACK_SIGNAL_KINDS) {
       expect(kind.ends).toEqual([
         { eventKind: "slack.replied", resolution: "decided", outcome: '"Answered in Slack"' },
