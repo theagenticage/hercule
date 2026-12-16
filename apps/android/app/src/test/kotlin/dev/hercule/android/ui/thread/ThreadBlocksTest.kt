@@ -1,6 +1,7 @@
 package dev.hercule.android.ui.thread
 
 import dev.hercule.android.artifacts.ArtifactLine
+import dev.hercule.android.threads.PromptContextBlock
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.CommandApproval
 import dev.hercule.android.wire.ExitReason
@@ -33,7 +34,7 @@ import org.junit.Test
  * case by case from packages/client-core/src/threads/blocks.test.ts, and the `isDrawnItem` and
  * `isReasoningOnly` cases from the reasoning case of threads/turns.test.ts, for what the app
  * ports: the session's own agent, with no pending status line, no session status, no
- * attachments, skills or prompt context, and no live flag. A block's key is the item's id, or
+ * attachments, skills or review block, and no live flag. A block's key is the item's id, or
  * `work-`, `end-` or `waiting-` and an id, where client-core writes `user:`, `agent:`, `work:`,
  * `ending:` and `waiting:`. The cases at the end are the app's own.
  */
@@ -1148,6 +1149,28 @@ class ThreadBlocksTest {
         val blocks = buildThreadBlocks(listOf(buildTurnStarted("t1", 0)) + buildUserMessage("t1", "u1", 0, "Go with B\n\n$line"), emptyList())
 
         assertEquals(listOf(UserBlock("u1", "Go with B", buildInstant(0), artifact = ArtifactLine(id, 2, "Pick a plan"))), blocks)
+    }
+
+    // Copied from "the session's first message, read from the transcript" in
+    // packages/client-core/src/threads/first-message.test.ts.
+    @Test
+    fun `folds the entity block of the first message, and keeps a later message's as words`() {
+        val block = "From your Inbox (1 thing)\n1. linear:issue:northwind/SHOP-142 · 01a1317e-d8d3-7402-8971-cfcc37f653cb\n" +
+            "Read any of them in full: hercule entity read <id>"
+        val sent = "Look into this.\n\n$block"
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) + buildUserMessage("t1", "u1", 0, sent) + buildTurnCompleted("t1", 1) +
+                buildTurnStarted("t2", 2) + buildUserMessage("t2", "u2", 2, sent),
+            emptyList(),
+        )
+
+        assertEquals(
+            listOf(
+                UserBlock("u1", "Look into this.", buildInstant(0), context = PromptContextBlock(block, 3)),
+                UserBlock("u2", sent, buildInstant(2)),
+            ),
+            blocks,
+        )
     }
 
     private var position = 0L

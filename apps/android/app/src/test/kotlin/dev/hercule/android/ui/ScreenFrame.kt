@@ -21,7 +21,14 @@ import org.junit.rules.ExternalResource
  * Robolectric reports no system bars, so the screen's own inset padding is zero here; the
  * frame stands in for the bars the phone draws.
  */
-fun captureScreen(dark: Boolean, screen: @Composable () -> Unit) = captureRoboImage {
+fun captureScreen(dark: Boolean, screen: @Composable () -> Unit) = captureRoboImage { ScreenFrame(dark, screen) }
+
+/**
+ * Draws [screen] in the frame of [captureScreen], for a test that acts on the screen before it
+ * captures it with `onRoot().captureRoboImage()`.
+ */
+@Composable
+fun ScreenFrame(dark: Boolean, screen: @Composable () -> Unit) {
     BureauTheme(dark = dark) {
         Column(Modifier.fillMaxSize().background(bureauColors.bg)) {
             Spacer(Modifier.fillMaxWidth().height(STATUS_BAR_HEIGHT))
