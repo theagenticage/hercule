@@ -524,6 +524,36 @@ describe("the Threads face groups threads by project and workspace", () => {
     expect(label.lastElementChild?.textContent).toBe(" · moss");
   });
 
+  it("reads the one workspace a push names into the sidebar, without reading every workspace again", async () => {
+    // A runner reports its workspace at the end of every turn; here the agent switched branch.
+    const switched: Workspace = {
+      ...W_THREAD_3F1,
+      checkouts: W_THREAD_3F1.checkouts.map((checkout) => ({
+        ...checkout,
+        branch: "hercule/thread-3f1-retry",
+      })),
+    };
+    const api = stubApi({
+      ...withProjects(),
+      [`GET /api/v1/workspaces/${W_THREAD_3F1.id}`]: { body: switched },
+    });
+    const { live } = await renderApp({ path: "/", api: api.fetch, token: "held" });
+    await getThreadsNav().findByText("hercule/thread-3f1");
+    await waitFor(() => {
+      expect(live.topics()).toContain("workspace");
+    });
+    const countListReads = () =>
+      api.calls.filter((call) => call.path === "/api/v1/workspaces").length;
+    const listReads = countListReads();
+
+    act(() => {
+      live.push("workspace", { _tag: "invalidate", ids: [W_THREAD_3F1.id], kind: "updated" });
+    });
+
+    await getThreadsNav().findByText("hercule/thread-3f1-retry");
+    expect(countListReads()).toBe(listReads);
+  });
+
   it("offers a + on a workspace group that opens a draft in that workspace", async () => {
     await renderApp({ path: "/", api: stubApi(withProjects()).fetch, token: "held" });
 

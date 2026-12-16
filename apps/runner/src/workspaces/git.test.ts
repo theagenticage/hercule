@@ -5,10 +5,10 @@ import * as Effect from "effect/Effect";
  * The assertions check what a user would find afterwards: an edit they had not
  * committed is still there, and a branch is still theirs.
  */
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { runBoundedGit, switchBranch } from "./git";
+import { fetchRemote, runBoundedGit, switchBranch } from "./git";
 import {
   addBranch,
   cloneUserCheckout,
@@ -123,5 +123,103 @@ describe("running git with a bounded output", () => {
     };
     const started = readFileSync(pids, "utf8").trim().split("\n").map(Number);
     await vi.waitFor(() => expect(started.filter(isRunning)).toEqual([]));
+  });
+});
+
+describe("fetching a remote into a shared clone", () => {
+  /**
+   * A shared clone of a remote, and a stand-in for git that counts the
+   * fetches and runs `onFetch` before each, with `$n` the fetch's number,
+   * `$LOCK` the lock file of the clone's `origin/main` and `$REAL_GIT` the
+   * real git.
+   */
+  const setUp = (onFetch = "") => {
+    const remote = makeRemote();
+    const clone = join(createTemporaryDir("hercule-shared-clone-"), "cache.git");
+    runGitOrThrow(remote.work, "clone", "--bare", remote.url, clone);
+    const lock = join(clone, "refs", "remotes", "origin", "main.lock");
+    mkdirSync(join(clone, "refs", "remotes", "origin"), { recursive: true });
+    const bin = createTemporaryDir("hercule-counting-git-");
+    const fetches = join(bin, "fetches");
+    writeFileSync(fetches, "");
+    writeFileSync(
+      join(bin, "git"),
+      [
+        "#!/bin/sh",
+        `REAL_GIT="${Bun.which("git") ?? "git"}"`,
+        `LOCK="${lock}"`,
+        'if [ "$3" = fetch ]; then',
+        `  echo fetch >> "${fetches}"`,
+        `  n=$(wc -l < "${fetches}")`,
+        onFetch,
+        "fi",
+        'exec "$REAL_GIT" "$@"',
+      ].join("\n"),
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    return {
+      remote,
+      clone,
+      lock,
+      fetch: () =>
+        Effect.runPromise(
+          fetchRemote(clone, "origin", remote.url, {
+            PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+          }),
+        ),
+      fetchCount: () => readFileSync(fetches, "utf8").split("\n").filter(Boolean).length,
+    };
+  };
+
+  it("fetches once when nothing else is fetching", async () => {
+    const shared = setUp();
+
+    expect(await shared.fetch()).toBe("main");
+
+    expect(shared.fetchCount()).toBe(1);
+    expect(runGitOrThrow(shared.clone, "rev-parse", "refs/remotes/origin/main")).toBe(
+      runGitOrThrow(shared.remote.work, "rev-parse", "HEAD"),
+    );
+  });
+
+  it.each([
+    [
+      "another fetch held the ref's lock",
+      // Real git, failing on a lock another process holds for its whole run.
+      `  if [ "$n" = 1 ]; then touch "$LOCK"; "$REAL_GIT" "$@"; code=$?; rm -f "$LOCK"; exit $code; fi`,
+    ],
+    [
+      "another fetch moved the ref under it",
+      // The error #693 reported, which only a race of two real fetches gives.
+      `  if [ "$n" = 1 ]; then echo "error: cannot lock ref 'refs/remotes/origin/main': is at 0556734949e08ccb25da343a97bf364240572e09 but expected d09e0b9fec9f2b9080723241bcdd92878b7c3e71" >&2; exit 1; fi`,
+    ],
+  ])("fetches a second time when %s, and the branch arrives", async (_, onFetch) => {
+    const shared = setUp(onFetch);
+    const pushed = addBranch(shared.remote, "feat/moved");
+
+    expect(await shared.fetch()).toBe("main");
+
+    expect(shared.fetchCount()).toBe(2);
+    expect(runGitOrThrow(shared.clone, "rev-parse", "refs/remotes/origin/feat/moved")).toBe(pushed);
+  });
+
+  it("gives up after three fetches while another process keeps the lock, and says so", async () => {
+    const shared = setUp();
+    writeFileSync(shared.lock, "");
+
+    await expect(shared.fetch()).rejects.toThrow(
+      /kept losing a ref lock to another git process.*cannot lock ref 'refs\/remotes\/origin\/main'/s,
+    );
+    expect(shared.fetchCount()).toBe(3);
+  });
+
+  it("fails after one fetch on any other failure, with git's error", async () => {
+    const shared = setUp();
+    rmSync(shared.remote.path, { recursive: true });
+
+    await expect(shared.fetch()).rejects.toThrow(
+      /Check the repository Connection.*does not appear to be a git repository/s,
+    );
+    expect(shared.fetchCount()).toBe(1);
   });
 });
