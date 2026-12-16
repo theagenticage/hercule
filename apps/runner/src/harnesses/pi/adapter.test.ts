@@ -795,12 +795,13 @@ describe("sending an input to a pi session", () => {
     });
   }
 
-  it("tells the agent which session sent a message, and reports the sender beside the original text", async () => {
+  it("tells the agent which session sent a message, and reports the sender and the Queued Input beside the original text", async () => {
     const run = await startTestSession();
     const sender = "0199e0e7-0000-7000-8000-0000000000e1";
+    const inputId = "0199e0e7-0000-7000-8000-0000000000e2";
 
     await Effect.runPromise(
-      run.adapter.sendInput(SESSION, { text: "rebase on main", senderSessionId: sender }),
+      run.adapter.sendInput(SESSION, { text: "rebase on main", senderSessionId: sender, inputId }),
     );
 
     expect(listSentCommands(run.sent, "prompt")).toEqual([
@@ -814,7 +815,7 @@ describe("sending an input to a pi session", () => {
     );
     const reported = filterByTag(run.seen, "item.completed")[0];
     expect(reported?.kind).toBe("user_message");
-    expect(reported?.detail).toEqual({ text: "rebase on main", senderSessionId: sender });
+    expect(reported?.detail).toEqual({ text: "rebase on main", senderSessionId: sender, inputId });
   });
 
   it("reports the user's message as an item of the turn it opened", async () => {

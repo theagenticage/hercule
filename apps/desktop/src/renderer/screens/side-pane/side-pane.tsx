@@ -4,7 +4,7 @@
  * this module lazily, the first time a pane opens, so its code stays out of
  * the first screen's chunk.
  */
-import { Suspense, useId, useRef, type JSX } from "react";
+import { Suspense, useId, useLayoutEffect, useRef, type JSX } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
@@ -46,6 +46,7 @@ import { SubagentsSurface } from "../subagents/subagents-surface";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { renderTabIcon } from "./surface-icons";
 import { createSurfaceLoader } from "./surface-loader";
+import { SurfaceLoadFailure } from "./surface-load-failure";
 import {
   showPaneArtifact,
   usePaneArtifact,
@@ -85,6 +86,63 @@ const useArtifactsSurface = createSurfaceLoader(() => import("../artifacts/artif
 
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
+
+/** The room a focus ring takes outside its element (base.css: 2px wide, 2px out). */
+const FOCUS_RING = 4;
+
+/** The widest fade at an end of the tab list past which tabs are hidden. */
+const FADE = 12;
+
+/**
+ * Scrolls the tab list `list`, and only it, so `tab` and its focus ring are
+ * whole in view and clear of the list's fades: the list scrolls sideways when
+ * even the tabs' icons do not fit (side-pane.css). Never `scrollIntoView`,
+ * which would also scroll the transcript or the page around the list.
+ *
+ * Each side of the tab keeps room for its ring and a fade, shrunk to half the
+ * list's spare width when the list is barely wider than the tab, and the
+ * fades are narrowed to what is left of that room. A tab already in its room
+ * does not move, so revealing it again changes nothing.
+ *
+ * A tab too wide for the list with its ring, one with a long Review Comment
+ * count in the narrowest bar, is centred, and then moved the least that
+ * brings the ring of whichever of its buttons shows the focus into view.
+ */
+const revealTab = (list: HTMLElement, tab: Element): void => {
+  const listBox = list.getBoundingClientRect();
+  const tabBox = tab.getBoundingClientRect();
+  const room = Math.min(FOCUS_RING + FADE, (listBox.width - tabBox.width) / 2);
+  const before = listBox.left + room - tabBox.left;
+  const after = tabBox.right + room - listBox.right;
+  // Less than a pixel is rounding, which would otherwise move the tab back and forth. The
+  // browser scrolls by whole pixels, so a shift is rounded past the edge it brings into view.
+  let shift = before >= 1 ? -Math.ceil(before) : after >= 1 ? Math.ceil(after) : 0;
+  const focused = document.activeElement;
+  if (
+    room < FOCUS_RING &&
+    focused !== null &&
+    tab.contains(focused) &&
+    focused.matches(":focus-visible")
+  ) {
+    const focusedBox = focused.getBoundingClientRect();
+    const ringBefore = listBox.left + FOCUS_RING - (focusedBox.left - shift);
+    const ringAfter = focusedBox.right - shift + FOCUS_RING - listBox.right;
+    if (ringBefore > 0) shift -= Math.ceil(ringBefore);
+    else if (ringAfter > 0) shift += Math.ceil(ringAfter);
+  }
+  if (shift !== 0) list.scrollLeft += shift;
+  list.style.setProperty("--side-pane-tabs-fade", `${String(Math.max(0, room - FOCUS_RING))}px`);
+};
+
+/** Marks the ends of the tab list `list` past which tabs are out of view, for side-pane.css to fade. */
+const markHiddenEnds = (list: HTMLElement): void => {
+  list.toggleAttribute("data-hidden-start", list.scrollLeft > 0);
+  // `scrollLeft` can be fractional, the widths are whole pixels.
+  list.toggleAttribute(
+    "data-hidden-end",
+    list.scrollLeft + list.clientWidth < list.scrollWidth - 1,
+  );
+};
 
 /** Moves the focus to the tab `pane` shows. */
 const focusShownTab = (pane: HTMLElement): void => {
@@ -183,8 +241,28 @@ export function SidePane({
   const { layout, changeLayout } = useSidePaneLayout(workKey);
   const [storedWidth, storeWidth] = useSidePaneWidth();
   const paneRef = useRef<HTMLElement>(null);
+  const tablistRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const { shown } = layout;
+  const shownKey = shown === undefined ? undefined : keySidePaneTab(shown);
+  const tabCount = layout.tabs.length;
+  // The open tab stays in view in a list too narrow for every tab: when
+  // another tab opens, from the bar, the "+" or the keyboard, when one
+  // closes, and when the list is resized.
+  useLayoutEffect(() => {
+    if (shownKey === undefined) return;
+    const list = tablistRef.current!;
+    const revealShown = (): void => {
+      revealTab(list, list.querySelector('[role="tab"][aria-selected="true"]')!.parentElement!);
+      markHiddenEnds(list);
+    };
+    revealShown();
+    const observer = new ResizeObserver(revealShown);
+    observer.observe(list);
+    return () => {
+      observer.disconnect();
+    };
+  }, [shownKey, tabCount]);
   const defaultWidth = findDefaultSidePaneWidth(shown);
   const width = storedWidth ?? defaultWidth;
   const openTab = (tab: SidePaneTab): void => {
@@ -258,7 +336,23 @@ export function SidePane({
       )}
       <header className="side-pane-head">
         <div className="side-pane-tabs">
-          <div role="tablist" aria-label="Surfaces" className="side-pane-tablist">
+          <div
+            ref={tablistRef}
+            role="tablist"
+            aria-label="Surfaces"
+            className="side-pane-tablist"
+            // A tab or close button that takes the keyboard's focus is brought whole into view.
+            // Not one a press of the pointer focuses: the list would scroll it from under the
+            // pointer before the release, and the click would land on no tab.
+            onFocus={(event) => {
+              if (event.target.matches(":focus-visible")) {
+                revealTab(event.currentTarget, event.target.parentElement!);
+              }
+            }}
+            onScroll={(event) => {
+              markHiddenEnds(event.currentTarget);
+            }}
+          >
             {layout.tabs.map((tab) => (
               <SurfaceTab
                 key={keySidePaneTab(tab)}
@@ -335,6 +429,9 @@ export function SidePane({
               workspaceId={shown.workspaceId}
               checkoutId={shown.checkoutId}
               sessionId={sessionId}
+              onClose={() => {
+                closeTab(shown);
+              }}
             />
           ) : shown.kind === "entity" ? (
             <EntityPane
@@ -342,9 +439,18 @@ export function SidePane({
               entityId={shown.entityId}
               linked={readLinkedEntity(shown.entityId)}
               sessionId={sessionId}
+              onClose={() => {
+                closeTab(shown);
+              }}
             />
           ) : (
-            <ArtifactsPane workKey={workKey} sessionId={sessionId} />
+            <ArtifactsPane
+              workKey={workKey}
+              sessionId={sessionId}
+              onClose={() => {
+                closeTab(shown);
+              }}
+            />
           )}
         </div>
       )}
@@ -355,54 +461,78 @@ export function SidePane({
 /**
  * Renders the Changes surface of one checkout once its code has loaded, and
  * nothing before. The Suspense boundary is for the surface's own reads, never
- * for its code (see surface-loader.ts).
+ * for its code (see surface-loader.ts). When the code failed to load, it says
+ * so, with a button that closes the tab with `onClose`.
  */
-function ChangesPane(props: {
+function ChangesPane({
+  onClose,
+  ...props
+}: {
   readonly workspaceId: string;
   readonly checkoutId: string;
   readonly sessionId: string;
+  readonly onClose: () => void;
 }): JSX.Element | null {
-  const loaded = useChangesSurface();
-  if (loaded === undefined) return null;
+  const load = useChangesSurface();
+  if (load.status === "loading") return null;
+  if (load.status === "failed") {
+    return <SurfaceLoadFailure part="tab" error={load.error} onClose={onClose} />;
+  }
   return (
     <Suspense fallback={null}>
-      <loaded.ChangesSurface {...props} />
+      <load.value.ChangesSurface {...props} />
     </Suspense>
   );
 }
 
-/** Renders the Entity surface once its code has loaded, and nothing before. */
+/**
+ * Renders the Entity surface once its code has loaded, and nothing before.
+ * When the code failed to load, it says so, with a button that closes the
+ * tab with `onClose`, which the surface also uses when its Review mode's code
+ * failed to load.
+ */
 function EntityPane(props: {
   readonly entityId: string;
   readonly linked: LinkedEntityRead;
   readonly sessionId: string;
+  readonly onClose: () => void;
 }): JSX.Element | null {
-  const loaded = useEntitySurface();
-  if (loaded === undefined) return null;
+  const load = useEntitySurface();
+  if (load.status === "loading") return null;
+  if (load.status === "failed") {
+    return <SurfaceLoadFailure part="tab" error={load.error} onClose={props.onClose} />;
+  }
   return (
     <Suspense fallback={null}>
-      <loaded.EntitySurface {...props} />
+      <load.value.EntitySurface {...props} />
     </Suspense>
   );
 }
 
 /**
  * Renders the Artifacts surface of the work `workKey` once its code has
- * loaded, and nothing before, showing the artifact last shown there.
+ * loaded, and nothing before, showing the artifact last shown there. When the
+ * code failed to load, it says so, with a button that closes the tab with
+ * `onClose`.
  */
 function ArtifactsPane({
   workKey,
   sessionId,
+  onClose,
 }: {
   readonly workKey: string;
   readonly sessionId: string;
+  readonly onClose: () => void;
 }): JSX.Element | null {
-  const loaded = useArtifactsSurface();
+  const load = useArtifactsSurface();
   const artifactId = usePaneArtifact(workKey);
-  if (loaded === undefined) return null;
+  if (load.status === "loading") return null;
+  if (load.status === "failed") {
+    return <SurfaceLoadFailure part="tab" error={load.error} onClose={onClose} />;
+  }
   return (
     <Suspense fallback={null}>
-      <loaded.ArtifactsSurface
+      <load.value.ArtifactsSurface
         sessionId={sessionId}
         artifactId={artifactId}
         onShow={(id) => {
@@ -445,8 +575,10 @@ function SurfaceTab({
         title={name}
         onClick={onSelect}
       >
-        {icon}
-        <span className="side-pane-tab-name">{name}</span>
+        <span className="side-pane-tab-label">
+          {icon}
+          <span className="side-pane-tab-name">{name}</span>
+        </span>
         <CommentBubble count={waiting} />
       </button>
       <button

@@ -7,7 +7,7 @@
  * nothing is sent until the user answers it.
  */
 import { describe, expect, it } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { formatAge, formatStamp } from "@hercule/client-core";
 import type { ProviderAccount, Session } from "@hercule/contract";
@@ -299,6 +299,50 @@ describe("Runner > saving", () => {
     expect(group.contains(getNameField())).toBe(true);
     expect(group.contains(getReservedField())).toBe(false);
     expect(listWritesTo(api, MOSS.id)).toHaveLength(1);
+  });
+});
+
+describe("Runner > switching to another runner", () => {
+  /** A second runner, so the page can switch from `ONLINE` to it without leaving the route. */
+  const FERN: Fixture = {
+    ...ONLINE,
+    id: "01a06d02-beff-7037-9f5b-0428220159f2",
+    name: "fern",
+    labels: ["ci"],
+    maxConcurrentSessions: 2,
+    diskWatermarkBytes: 20 * GIB,
+  };
+
+  it("shows the next runner's own values, with no edit or question left from the last one", async () => {
+    const user = userEvent.setup();
+    const { api, router } = await openApp(ONLINE, {
+      extra: { [`GET /api/v1/runners/${FERN.id}`]: { body: FERN } },
+    });
+
+    // An unsaved name and an open retire question on the first runner.
+    await waitFor(() => {
+      expect(getNameField().value).toBe(ONLINE.name);
+    });
+    await user.clear(getNameField());
+    await user.type(getNameField(), "gpu-box");
+    await user.click(getActionButton(/^retire$/i));
+
+    await act(() => router.navigate({ to: "/fleet/$runnerId", params: { runnerId: FERN.id } }));
+
+    await waitFor(() => {
+      expect(getNameField().value).toBe(FERN.name);
+    });
+    expect(screen.getByLabelText<HTMLInputElement>(/session/i).value).toBe(
+      String(FERN.maxConcurrentSessions),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>(/disk watermark/i).value).toBe(
+      String(FERN.diskWatermarkBytes / GIB),
+    );
+    // Nothing is edited, so there is nothing to save to the new runner.
+    expect(getActionButton(/^save$/i).hasAttribute("disabled")).toBe(true);
+    // The question was about the first runner; one click must not retire the second.
+    expect(screen.queryByRole("button", { name: /^confirm$/i })).toBeNull();
+    expect(listWritesTo(api, FERN.id)).toEqual([]);
   });
 });
 

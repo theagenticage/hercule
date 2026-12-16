@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type JSX, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useScrimGutter } from "@hercule/ui";
 
 /**
  * A dialog over a scrim, in the style of the New project dialog: a raised
@@ -24,6 +25,7 @@ export function ModalDialog({
 }): JSX.Element {
   const dialogRef = useRef<HTMLDivElement>(null);
   const headingId = useId();
+  useScrimGutter(true);
 
   useEffect(() => {
     const dialog = dialogRef.current;

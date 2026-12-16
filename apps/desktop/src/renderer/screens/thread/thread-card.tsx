@@ -22,11 +22,12 @@ import {
 } from "@hercule/client-core";
 import {
   buildSiblingLine,
-  buildSubagentLine,
   describeAgentLine,
   describeCardRow,
   describeSiblingRow,
   isWebUrl,
+  labelSiblingModels,
+  listSiblingFacts,
   listSiblingSubagents,
   nestSubagents,
   signalCardRow,
@@ -39,8 +40,8 @@ import {
   type ThreadCard as ThreadCardModel,
   type ThreadCardRow,
 } from "@hercule/client-core/thread-card";
-import type { Subagent } from "@hercule/contract";
-import { providerAccountsQuery, subagentsQuery } from "../../app/queries";
+import type { ProviderAccount, Subagent } from "@hercule/contract";
+import { providerAccountsQuery, providersQuery, subagentsQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { BranchIcon } from "../../icons/branch";
 import { ChevronRightIcon } from "../../icons/chevron-right";
@@ -56,9 +57,12 @@ import { CommentBubble } from "../changes/comment-bubble";
 import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
+import { AgentCard, AgentCardContext, createAgentCardStore, useAgentCard } from "./agent-card";
+import { findAgentMarkKey } from "./agent-mark";
 import { AgentLineBody, FoldOpenContext } from "./agent-line-body";
 import { useLinkedUnfolded } from "./thread-card-state";
 import { useHeldValue, useHold } from "./use-hold";
+import { useSubagentLine } from "./use-subagent-line";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -346,36 +350,29 @@ function SubagentRow({
   readonly indent: number;
   readonly actions: CardActions;
 }): JSX.Element {
-  const line = buildSubagentLine(subagent, parent);
-  const { client } = useRouteContext({ from: "/_connected" }).controller;
-  const { providerId, modelName } = useSuspenseQuery({
-    ...providerAccountsQuery(client),
-    select: (accounts) => {
-      const account = accounts.find((each) => each.id === parent.providerAccountId);
-      return {
-        providerId: account?.providerId,
-        modelName:
-          subagent.model === undefined
-            ? undefined
-            : findModelName(account, parent.harnessId, subagent.model),
-      };
-    },
-  }).data;
+  const { line, providerId, modelName, modelLabel, facts } = useSubagentLine(subagent, parent);
+  const { anchor, triggerProps } = useAgentCard(`subagent:${sessionId}:${subagent.id}`);
   return (
-    <Row
-      indent={indent}
-      press={
-        <Link
-          className={AGENT_PRESS}
-          to="/threads/$sessionId/subagents/$subagentId"
-          params={{ sessionId, subagentId: subagent.id }}
-          title={describeAgentLine(line, modelName)}
-          onClick={actions.onOpened}
-        >
-          <AgentLineBody line={line} providerId={providerId} />
-        </Link>
-      }
-    />
+    <>
+      <Row
+        indent={indent}
+        press={
+          <Link
+            className={AGENT_PRESS}
+            to="/threads/$sessionId/subagents/$subagentId"
+            params={{ sessionId, subagentId: subagent.id }}
+            aria-description={describeAgentLine(line, modelName)}
+            onClick={actions.onOpened}
+            {...triggerProps}
+          >
+            <AgentLineBody line={line} providerId={providerId} modelLabel={modelLabel} />
+          </Link>
+        }
+      />
+      {anchor === null ? null : (
+        <AgentCard line={line} providerId={providerId} anchor={anchor} facts={facts} />
+      )}
+    </>
   );
 }
 
@@ -450,6 +447,7 @@ function SiblingRow({
   readonly group: GroupState;
   readonly actions: CardActions;
 }): JSX.Element {
+  const { anchor, triggerProps } = useAgentCard(`thread:${row.sessionId}`);
   // The group keeps whether the fold is open, so it stays open when the thread
   // moves between the shown rows and the folded ones and this row is drawn anew.
   const open = group.openFolds.has(row.sessionId);
@@ -492,12 +490,14 @@ function SiblingRow({
             className={AGENT_PRESS}
             to="/threads/$sessionId"
             params={{ sessionId: row.sessionId }}
-            title={describeSiblingRow(row, modelName)}
+            aria-description={describeSiblingRow(row, modelName)}
             onClick={actions.onOpened}
+            {...triggerProps}
           >
             <AgentLineBody
               line={line}
               providerId={providerId}
+              modelLabel={group.modelLabels.get(row.sessionId)}
               before={
                 <>
                   <CommentBubble count={row.findings} />
@@ -523,6 +523,14 @@ function SiblingRow({
           )
         }
       />
+      {anchor === null ? null : (
+        <AgentCard
+          line={line}
+          providerId={providerId}
+          anchor={anchor}
+          facts={listSiblingFacts(row)}
+        />
+      )}
       {/* The body comes once its rows are read, or the read failed, and only while the fold is open, so it opens with them. */}
       {subagents === undefined && !subagentsRead.isError ? null : (
         <FoldBody open={open} pressed={pressed} triggerRef={unfoldRef}>
@@ -660,6 +668,8 @@ interface GroupState {
    */
   readonly openFolds: ReadonlySet<string>;
   readonly toggleSiblingFold: (sessionId: string) => void;
+  /** The model label of each sibling whose mark another sibling on another model shares (`labelSiblingModels`), by session id. */
+  readonly modelLabels: ReadonlyMap<string, string>;
 }
 
 /** The work's other threads past the first five, behind one fold. */
@@ -759,9 +769,26 @@ function AgentsGroup({
   const { shown, folded, foldedLabel } =
     heldSplit === undefined ? live : splitSiblings(agents.siblings, heldSplit);
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const accounts = useSuspenseQuery(providerAccountsQuery(client)).data;
+  const providers = useSuspenseQuery(providersQuery(client)).data;
+  const [cardStore] = useState(createAgentCardStore);
+  const accountOf = (row: SiblingCardRow): ProviderAccount | undefined =>
+    accounts.find((each) => each.id === row.providerAccountId);
   const group: GroupState = {
     holding,
     openFolds,
+    modelLabels: labelSiblingModels(
+      agents.siblings,
+      (row) => {
+        const providerId = accountOf(row)?.providerId;
+        return findAgentMarkKey(
+          row.harnessId,
+          providers.find((each) => each.id === providerId),
+        );
+      },
+      (row) => findModelName(accountOf(row), row.harnessId, row.model),
+    ),
     toggleSiblingFold: (sessionId) => {
       setOpenFolds((current) => {
         const next = new Set(current);
@@ -773,57 +800,63 @@ function AgentsGroup({
   const ownUnfoldRef = useRef<HTMLButtonElement>(null);
   return (
     <section className="thread-card-group" {...handlers}>
-      {shown.map((row) => (
-        <SiblingRow key={row.sessionId} row={row} indent={0} group={group} actions={actions} />
-      ))}
-      {foldedLabel === undefined ? null : (
-        <FoldedSiblings folded={folded} label={foldedLabel} group={group} actions={actions} />
-      )}
-      {subagents === undefined ? null : (
-        <>
-          <Row
-            press={
-              <button
-                type="button"
-                className={PRESS}
-                title={describeCardRow(subagents)}
-                onClick={() => {
-                  openTab(actions, SUBAGENTS_TAB);
-                }}
-              >
-                <span className="agent-line-glyph">
-                  <CrewIcon size={16} />
-                  {subagents.running > 0 ? (
-                    <span className="agent-line-pip" data-tone="live" />
-                  ) : null}
-                </span>
-                <Label>
-                  {subagents.total} {subagents.total === 1 ? "subagent" : "subagents"}
-                </Label>
-                <Signal row={subagents} />
-              </button>
-            }
-            unfold={
-              <Unfold
-                open={subagentsOpen}
-                label="This thread's subagents"
-                onToggle={() => {
-                  setUnfolded(!subagentsOpen);
-                }}
-                triggerRef={ownUnfoldRef}
-              />
-            }
-          />
-          <FoldBody open={subagentsOpen} pressed={unfolded !== undefined} triggerRef={ownUnfoldRef}>
-            <OwnSubagentRows
-              parent={subagents}
-              open={subagentsOpen}
-              holding={holding}
-              actions={actions}
+      <AgentCardContext value={cardStore}>
+        {shown.map((row) => (
+          <SiblingRow key={row.sessionId} row={row} indent={0} group={group} actions={actions} />
+        ))}
+        {foldedLabel === undefined ? null : (
+          <FoldedSiblings folded={folded} label={foldedLabel} group={group} actions={actions} />
+        )}
+        {subagents === undefined ? null : (
+          <>
+            <Row
+              press={
+                <button
+                  type="button"
+                  className={PRESS}
+                  title={describeCardRow(subagents)}
+                  onClick={() => {
+                    openTab(actions, SUBAGENTS_TAB);
+                  }}
+                >
+                  <span className="agent-line-glyph">
+                    <CrewIcon size={16} />
+                    {subagents.running > 0 ? (
+                      <span className="agent-line-pip" data-tone="live" />
+                    ) : null}
+                  </span>
+                  <Label>
+                    {subagents.total} {subagents.total === 1 ? "subagent" : "subagents"}
+                  </Label>
+                  <Signal row={subagents} />
+                </button>
+              }
+              unfold={
+                <Unfold
+                  open={subagentsOpen}
+                  label="This thread's subagents"
+                  onToggle={() => {
+                    setUnfolded(!subagentsOpen);
+                  }}
+                  triggerRef={ownUnfoldRef}
+                />
+              }
             />
-          </FoldBody>
-        </>
-      )}
+            <FoldBody
+              open={subagentsOpen}
+              pressed={unfolded !== undefined}
+              triggerRef={ownUnfoldRef}
+            >
+              <OwnSubagentRows
+                parent={subagents}
+                open={subagentsOpen}
+                holding={holding}
+                actions={actions}
+              />
+            </FoldBody>
+          </>
+        )}
+      </AgentCardContext>
     </section>
   );
 }

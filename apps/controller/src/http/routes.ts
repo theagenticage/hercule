@@ -135,6 +135,7 @@ import { SubscriptionService, SubscriptionServiceLayer } from "../subscriptions"
 import { SettingsOperations, SettingsOperationsLayer } from "../settings";
 import { LastTextGenerationFailureLayer, TextGenerationModelsLayer } from "../text-generation";
 import { InitiativeService, InitiativeServiceLayer } from "../initiatives";
+import { TriageService, TriageServiceLayer } from "../triage";
 import { ReviewCommentService, ReviewCommentServiceLayer } from "../review-comments";
 import { ArtifactService, ArtifactServiceLayer } from "../artifacts";
 import { ProjectService, ProjectServiceLayer } from "../projects";
@@ -299,6 +300,16 @@ const connectionRoutes = HttpApiBuilder.group(api, "connection", (handlers) =>
   }),
 );
 
+const triageRoutes = HttpApiBuilder.group(api, "triage", (handlers) =>
+  Effect.gen(function* () {
+    const triage = yield* TriageService;
+    return handlers
+      .handle("read", () => withApiErrors(triage.read()))
+      .handle("setUp", ({ payload }) => withApiErrors(triage.setUp(payload)))
+      .handle("update", ({ payload }) => withApiErrors(triage.update(payload)));
+  }),
+);
+
 const initiativeRoutes = HttpApiBuilder.group(api, "initiative", (handlers) =>
   Effect.gen(function* () {
     const initiatives = yield* InitiativeService;
@@ -414,6 +425,7 @@ const notificationRoutes = HttpApiBuilder.group(api, "notification", (handlers) 
     const notifications = yield* NotificationService;
     return handlers
       .handle("query", ({ query }) => withApiErrors(notifications.query(query)))
+      .handle("count", ({ query }) => withApiErrors(notifications.count(query)))
       .handle("read", ({ params }) => withApiErrors(notifications.read(params.id)))
       .handle("create", ({ payload }) => withApiErrors(notifications.create(payload)))
       .handle("withdraw", ({ params, payload }) =>
@@ -954,6 +966,9 @@ const reviewCommentRoutes = HttpApiBuilder.group(api, "reviewComment", (handlers
       .handle("query", ({ params, query }) => withApiErrors(comments.query(params.id, query)))
       .handle("read", ({ params }) => withApiErrors(comments.read(params.id)))
       .handle("update", ({ params, payload }) => withApiErrors(comments.update(params.id, payload)))
+      .handle("include", ({ params, payload }) =>
+        withApiErrors(comments.include(params.id, payload)),
+      )
       .handle("publish", ({ params }) => withApiErrors(comments.publish(params.id)))
       .handle("delete", ({ params }) => withApiErrors(Effect.as(comments.delete(params.id), {})));
   }),
@@ -1232,6 +1247,12 @@ const operationServices = Layer.mergeAll(
   ProfileRemovalLayer.pipe(Layer.provideMerge(ProfilesLayer)),
   PermissionRequestsDomainLayer,
   AgentServiceLayer,
+  // Triage writes its workflow, Agent and profile through their own services,
+  // and reads its runs through the run service. Each layer is built once, so
+  // these are the instances every other group uses.
+  TriageServiceLayer.pipe(
+    Layer.provide(Layer.mergeAll(RunDomainLayer, ProfilesLayer, AgentServiceLayer)),
+  ),
   MemoryServiceLayer,
   WikiPageServiceLayer,
   ArtifactServiceLayer,
@@ -1429,6 +1450,7 @@ export const handlerLayers = Layer.mergeAll(
   controllerRoutes,
   taskRoutes,
   initiativeRoutes,
+  triageRoutes,
   externalEntityRoutes,
   notificationRoutes,
   signalRoutes,

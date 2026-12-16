@@ -169,6 +169,7 @@ const buildDocumentDecoder = <S extends Schema.ConstraintDecoder<unknown>>(
 };
 
 const decodeFacts = buildDocumentDecoder(RunnerFacts, "facts");
+const decodeAdapters = buildDocumentDecoder(RunnerFacts.fields.adapters, "adapters");
 const decodeMetrics = buildDocumentDecoder(RunnerMetrics, "metrics");
 const decodeCapabilities = buildDocumentDecoder(RunnerCapabilities, "negotiated capabilities");
 
@@ -311,18 +312,30 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns the runners that are unreachable and were last seen at or before
-     * `cutoff`, with their names and when they were last seen. A retired
-     * runner is left out: nobody waits for it to come back.
+     * `cutoff`, with their names, when they were last seen, and when their
+     * spell of lost connections began (null for a row from before it was
+     * recorded). A retired runner is left out: nobody waits for it to come
+     * back.
      */
     listUnreachableSeenBefore: (
       cutoff: string,
     ): Effect.Effect<
-      ReadonlyArray<{ readonly id: string; readonly name: string; readonly lastSeenAt: string }>,
+      ReadonlyArray<{
+        readonly id: string;
+        readonly name: string;
+        readonly lastSeenAt: string;
+        readonly unstableSince: string | null;
+      }>,
       SqlError
     > =>
       Effect.map(
-        sql<{ readonly id: Uint8Array; readonly name: string; readonly last_seen_at: string }>`
-          SELECT id, name, last_seen_at FROM runners
+        sql<{
+          readonly id: Uint8Array;
+          readonly name: string;
+          readonly last_seen_at: string;
+          readonly connection_unstable_since: string | null;
+        }>`
+          SELECT id, name, last_seen_at, connection_unstable_since FROM runners
           WHERE connectivity = 'unreachable' AND lifecycle <> 'retired'
             AND last_seen_at <= ${cutoff}
           ORDER BY last_seen_at, id
@@ -332,7 +345,22 @@ const make = Effect.gen(function* () {
             id: uuidToString(row.id),
             name: row.name,
             lastSeenAt: row.last_seen_at,
+            unstableSince: row.connection_unstable_since,
           })),
+      ),
+
+    /**
+     * Returns the id of every runner that is not lost: it is online, or it was
+     * last seen after `cutoff`. A runner never seen is lost. A pong sets
+     * `last_seen_at`, so a runner that is merely out of reach for a while
+     * stays here until the cutoff passes it.
+     */
+    listHeardFromSince: (cutoff: string): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          SELECT id FROM runners WHERE connectivity = 'online' OR last_seen_at > ${cutoff}
+        `,
+        (rows) => rows.map((row) => uuidToString(row.id)),
       ),
 
     connected: (): Effect.Effect<ReadonlyArray<string>, SqlError> =>
@@ -342,22 +370,40 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Returns the id and name of every runner that can receive frames now:
-     * online and not draining or retired (`buildOnlineClause`). A reserved
-     * runner is included, because it still runs work that names it. Sorted by
-     * name.
+     * Returns the id, the name and the adapters of every runner that can
+     * receive frames now: online and not draining or retired
+     * (`buildOnlineClause`). A reserved runner is included, because it still
+     * runs work that names it. `adapters` is the list from the runner's facts,
+     * or null for a runner that has not said hello; only that list is read
+     * out of the facts. Sorted by name.
      */
     listOnline: (): Effect.Effect<
-      ReadonlyArray<{ readonly id: string; readonly name: string }>,
+      ReadonlyArray<{
+        readonly id: string;
+        readonly name: string;
+        readonly adapters: ReadonlyArray<string> | null;
+      }>,
       SqlError
     > =>
-      Effect.map(
-        sql<{ readonly id: Uint8Array; readonly name: string }>`
-          SELECT id, name FROM runners WHERE ${sql.literal(buildOnlineClause("runners"))}
+      Effect.gen(function* () {
+        const rows = yield* sql<{
+          readonly id: Uint8Array;
+          readonly name: string;
+          readonly adapters: string | null;
+        }>`
+          SELECT id, name, json_extract(facts, '$.adapters') AS adapters
+          FROM runners WHERE ${sql.literal(buildOnlineClause("runners"))}
           ORDER BY name, id
-        `,
-        (rows) => rows.map((row) => ({ id: uuidToString(row.id), name: row.name })),
-      ),
+        `;
+        return yield* Effect.forEach(rows, (row) => {
+          const id = uuidToString(row.id);
+          return Effect.map(decodeAdapters(id, row.adapters), (adapters) => ({
+            id,
+            name: row.name,
+            adapters,
+          }));
+        });
+      }),
 
     /**
      * Returns the runners a placement that names no runner may choose: online,
@@ -643,13 +689,23 @@ const make = Effect.gen(function* () {
             OR disk_usage_measured_at IS NOT ${usage.measuredAt})
       `),
 
-    touch: (id: string, at: string): Effect.Effect<void, SqlError> =>
+    /**
+     * Records that the runner was heard from at `at`. A `stable` connection,
+     * one that has lasted long enough to count as a recovery, also ends the
+     * runner's spell of lost connections.
+     */
+    touch: (id: string, at: string, stable = false): Effect.Effect<void, SqlError> =>
       Effect.asVoid(
         sql`UPDATE runners SET last_seen_at = ${at}, updated_at = ${at}
+              ${stable ? sql`, connection_unstable_since = NULL` : sql``}
             WHERE id = ${uuidFromString(id)}`,
       ),
 
-    /** Sets the runner's connectivity. Returns whether it changed, so nothing records a change that did not happen. */
+    /**
+     * Sets the runner's connectivity. Returns whether it changed, so nothing
+     * records a change that did not happen. Becoming `unreachable` opens a
+     * spell of lost connections at `at`, unless one is open already.
+     */
     setConnectivity: (
       id: string,
       connectivity: RunnerConnectivity,
@@ -658,6 +714,7 @@ const make = Effect.gen(function* () {
       Effect.map(
         sql<{ readonly id: Uint8Array }>`
           UPDATE runners SET connectivity = ${connectivity}, updated_at = ${at}
+            ${connectivity === "unreachable" ? sql`, connection_unstable_since = COALESCE(connection_unstable_since, ${at})` : sql``}
           WHERE id = ${uuidFromString(id)} AND connectivity <> ${connectivity}
           RETURNING id
         `,

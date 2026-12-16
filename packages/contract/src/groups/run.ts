@@ -75,7 +75,8 @@ export type StepStatus = Schema.Schema.Type<typeof StepStatus>;
  *   started, and `failureMessage` says what did not validate. A run started
  *   by request never fails this way: the request is refused instead.
  * - `expression-error`: a template in a step's params, or a condition, could
- *   not be evaluated, or a condition gave something other than true or false.
+ *   not be evaluated, a condition gave something other than true or false, or
+ *   an agent step's prompt rendered to empty text.
  *   `failedStepId` names the step. For an edge's condition it names the
  *   edge's source step, and `failedEdge` names the edge.
  * - `step-failed`: a step's action failed. `failedStepId` names the step, and

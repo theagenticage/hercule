@@ -82,6 +82,13 @@
   padding-top: var(--block-gap);
 }
 
+/* The line that opens the list while earlier messages could not be read
+   (next-page-read.css). It starts at the column's edge, where the messages'
+   faces do, so it keeps only its padding above and below. */
+.atx-item > .list-failure {
+  padding-inline: 0;
+}
+
 /* The day stamp above the first message of each day. */
 .stamp {
   display: flex;

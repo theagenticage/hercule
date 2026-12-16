@@ -5,13 +5,14 @@
  * it opens a new MCP session when the gateway answers 404 for the one it
  * holds, as after a controller restart.
  *
- * Nothing here is billed and no login is used. The CLI starts the way the
- * Claude Code adapter starts it: the adapter's own `mcpServers` entry
- * (`buildMcpServerEntries`), the session token in `HERCULE_TOKEN`,
- * `--strict-mcp-config`, a throwaway config directory and
- * `MCP_DISCOVERY_CACHE=0`, and an environment built from nothing. Two things
+ * Nothing here is billed, no login is used, and the CLI reaches no outside
+ * address. The CLI starts the way the Claude Code adapter starts it: the
+ * adapter's own `mcpServers` entry (`buildMcpServerEntries`), the session token
+ * in `HERCULE_TOKEN`, `--strict-mcp-config`, a throwaway config directory and
+ * `MCP_DISCOVERY_CACHE=0`, and an environment built from nothing. Three things
  * differ from production, each with its reason where it is set: an allow rule
- * for the gateway's tools and `ENABLE_TOOL_SEARCH=false`. Its input carries no
+ * for the gateway's tools, `ENABLE_TOOL_SEARCH=false` and
+ * `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. Its input carries no
  * prompt until a test sends one, so it connects to its MCP servers and calls no
  * model; `mcp_status` asks it what it lists. The one test that needs the CLI to
  * send a `tools/call` sends a prompt to a local stand-in for the Messages API,
@@ -226,6 +227,9 @@ const withClaude = async (
         ANTHROPIC_API_KEY: "sk-ant-placeholder",
         ANTHROPIC_BASE_URL: options.modelUrl,
         DISABLE_AUTOUPDATER: "1",
+        // Without it the CLI calls api.anthropic.com, and the feature flags it fetches there
+        // change how it behaves. With it the CLI reaches only the addresses given here.
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         MCP_DISCOVERY_CACHE: "0",
         HERCULE_TOKEN: options.sessionToken,
         // Production differs here on purpose. With tool search on, the CLI
@@ -423,6 +427,12 @@ describe.skipIf(claude === undefined)("the real Claude Code on the MCP Gateway",
     await withGateway({ upstream, answerDiscoverLikeOlderServer: false }, async (rig) => {
       await withClaude(rig, async (running) => {
         await waitForTools(running, ALPHA_TOOLS);
+        // The CLI may open the listen stream after it lists: Claude Code 2.1.345 opens it about a
+        // second after it connects. A change is announced only on an open stream, so wait for the
+        // gateway's first message on it. The test's own timeout is the guard against a hang.
+        expect(await rig.proxy.readFirstStreamed("subscriptions/listen")).toBe(
+          "notifications/subscriptions/acknowledged",
+        );
 
         // The CLI tries the new era first, and the gateway answers it, so no MCP session is ever opened.
         const afterStart = rig.proxy.seen.map(describeRequest);
@@ -432,7 +442,6 @@ describe.skipIf(claude === undefined)("the real Claude Code on the MCP Gateway",
         expect(requestsOf(rig.proxy.seen, "initialize")).toEqual([]);
         expect(rig.proxy.seen.every((one) => one.sessionId === null)).toBe(true);
         const [listen] = requestsOf(rig.proxy.seen, "subscriptions/listen");
-        expect(listen?.streamed[0]).toBe("notifications/subscriptions/acknowledged");
         const listsBefore = requestsOf(rig.proxy.seen, "tools/list").length;
         const changesBefore = countListChanged([listen!]);
 

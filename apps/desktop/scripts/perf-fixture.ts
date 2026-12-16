@@ -123,11 +123,10 @@ const OLD_DONE_BACK_MS = 15 * 24 * HOUR_MS;
 
 /**
  * How many different whole hours the idle threads' ages spread over. The
- * oldest thread then looks 6 hours and 31 minutes old. That must stay under
- * a session's absolute timeout, 8 hours by default: when the controller
- * starts, it ends every session that has been silent longer than that on a
- * runner that is not connected, and the runners connect only after it has
- * started.
+ * oldest thread then looks 6 hours and 31 minutes old. How long a thread has
+ * been silent does not end it: the controller ends sessions only on a runner
+ * it has not heard from for eight hours, and `prepareLaunch` restarts the
+ * controller within seconds of stopping it.
  */
 const AGE_HOURS = 6;
 

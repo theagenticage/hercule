@@ -1220,7 +1220,7 @@ describe("the lead of a Task", () => {
       expect((created[0]!.payload as { task: Task }).task.leadSessionId).toBe(first!.id);
       expect(
         pushes.filter((push) => push._tag === "invalidate" && push.ids.includes(taskId)),
-      ).toEqual([{ _tag: "invalidate", ids: [taskId], kind: "created" }]);
+      ).toEqual([{ _tag: "invalidate", ids: [taskId], kind: "created", linksNothing: true }]);
       await spawnOk(arranged, { taskId });
       expect(await readLead(arranged, taskId), "stays after second join").toBe(first!.id);
 

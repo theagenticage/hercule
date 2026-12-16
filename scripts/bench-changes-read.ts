@@ -19,9 +19,13 @@
  * - `readFileDiff` for every changed file, one after the other;
  * - `readFileDiff` for every changed file, 4 at a time, as the client does;
  * - `readFileDiffs` for every changed file, in batches of
- *   `MAX_FILE_DIFFS_PER_READ`, one batch after the other;
+ *   `MAX_FILE_DIFFS_PER_READ`, one batch after the other, and 4 batches at
+ *   a time, as the client does;
  * - `readFileDiffs` for the first screen's paths, and for one full batch;
  * - `readChangeTotals` once.
+ *
+ * Before it times anything, it checks that every batch answers the same
+ * File Diffs as reading each file alone, and stops when one differs.
  *
  * It also counts the git processes each read starts, by counting the calls
  * to `Bun.spawn` that start `git`. That needs no change to the runner, which
@@ -346,6 +350,31 @@ const pickTypicalFile = (files: ReadonlyArray<ChangedFile>): ChangedFile => {
   return modified[Math.floor(modified.length / 2)]!;
 };
 
+/**
+ * Checks that reading every changed file in batches of
+ * `MAX_FILE_DIFFS_PER_READ` answers each batch whole, and with the same File
+ * Diffs as reading each file alone. Throws, naming the first file that
+ * differs, when it does not: a faster read that answers differently is no
+ * gain.
+ */
+const checkBatchesMatchSingleReads = async (fixture: Fixture): Promise<void> => {
+  const { checkout, storageDir, changes } = fixture;
+  const paths = changes.files.map((file) => file.path);
+  for (let next = 0; next < paths.length; next += MAX_FILE_DIFFS_PER_READ) {
+    const batch = paths.slice(next, next + MAX_FILE_DIFFS_PER_READ);
+    const results = await Effect.runPromise(readFileDiffs(storageDir, checkout, null, batch));
+    if (results.length !== batch.length)
+      throw new Error(
+        `A batch answered ${String(results.length)} of ${String(batch.length)} files.`,
+      );
+    for (const [index, path] of batch.entries()) {
+      const single = await Effect.runPromise(readFileDiff(storageDir, checkout, null, path));
+      if (!Bun.deepEquals(results[index], { _tag: "read", file: single }, true))
+        throw new Error(`The batch read of ${path} differs from its single read.`);
+    }
+  }
+};
+
 /** Measures every read and returns the results in the order they print. */
 const measureReads = async (fixture: Fixture): Promise<ReadonlyArray<Measurement>> => {
   const { checkout, storageDir, changes } = fixture;
@@ -355,6 +384,11 @@ const measureReads = async (fixture: Fixture): Promise<ReadonlyArray<Measurement
   const paths = changes.files.map((file) => file.path);
   const readDiffs = (batch: ReadonlyArray<string>) =>
     Effect.runPromise(readFileDiffs(storageDir, checkout, null, batch));
+  const batches = Array.from(
+    { length: Math.ceil(paths.length / MAX_FILE_DIFFS_PER_READ) },
+    (_, index) =>
+      paths.slice(index * MAX_FILE_DIFFS_PER_READ, (index + 1) * MAX_FILE_DIFFS_PER_READ),
+  );
   return [
     await measure("readChanges", SINGLE_READ_RUNS, () =>
       Effect.runPromise(readChanges(storageDir, checkout, null)),
@@ -385,6 +419,17 @@ const measureReads = async (fixture: Fixture): Promise<ReadonlyArray<Measurement
           next += answered.length;
         }
       },
+    ),
+    await measure(
+      `readFileDiffs, all ${String(paths.length)} in batches of ${String(MAX_FILE_DIFFS_PER_READ)}, ${String(CLIENT_CONCURRENCY)} at a time`,
+      ALL_FILES_RUNS,
+      () =>
+        Effect.runPromise(
+          // Every batch of this checkout fits in one answer, which `checkBatchesMatchSingleReads` makes sure of.
+          Effect.forEach(batches, (batch) => Effect.promise(() => readDiffs(batch)), {
+            concurrency: CLIENT_CONCURRENCY,
+          }),
+        ),
     ),
     await measure(
       `readFileDiffs, ${String(FIRST_SCREEN_PATHS)} paths (first screen)`,
@@ -435,6 +480,7 @@ const main = async (): Promise<void> => {
   startCountingGitProcesses();
   try {
     const fixture = await buildFixture();
+    await checkBatchesMatchSingleReads(fixture);
     const measurements = await measureReads(fixture);
     printTable(fixture.shape, measurements);
     if (out !== undefined) {

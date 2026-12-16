@@ -28,6 +28,7 @@ export const AgentSentMessage = memo(function AgentSentMessage({
   today,
   steered,
   sending,
+  unsent,
   skills,
   sessionId,
 }: {
@@ -42,6 +43,8 @@ export const AgentSentMessage = memo(function AgentSentMessage({
   readonly steered: boolean;
   /** Whether the message is still on its way into the session, as `UserMessage` takes it. */
   readonly sending: boolean;
+  /** Whether the message was never sent, as `UserMessage` takes it. */
+  readonly unsent?: boolean;
   /** The skills the runner translated, and the session that has them, as `UserMessage` takes them. */
   readonly skills: readonly string[];
   readonly sessionId: string;
@@ -58,6 +61,7 @@ export const AgentSentMessage = memo(function AgentSentMessage({
       today={today}
       steered={steered}
       sending={sending}
+      unsent={unsent}
       sender={sender}
       skills={skills}
       sessionId={sessionId}

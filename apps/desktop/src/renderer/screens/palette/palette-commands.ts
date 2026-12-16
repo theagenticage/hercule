@@ -12,6 +12,7 @@ import { MENU_ACCELERATORS } from "../../../ipc/menu-accelerators";
 import { THEMES, type Theme } from "../../../ipc/appearance";
 import { CheckIcon } from "../../icons/check";
 import { ComposeIcon } from "../../icons/compose";
+import { BellIcon } from "../../icons/bell";
 import { DiscussionsIcon } from "../../icons/discussions";
 import { FleetIcon } from "../../icons/fleet";
 import type { IconProps } from "../../icons/icon-frame";
@@ -87,6 +88,7 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
     title: string,
     to:
       | "/inbox"
+      | "/notifications"
       | "/work"
       | "/office"
       | "/workflows"
@@ -162,6 +164,10 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
     go("go-fleet", "Go to Fleet", "/fleet", {
       keywords: ["machines", "runners"],
       Icon: FleetIcon,
+    }),
+    go("go-notifications", "Go to Notifications", "/notifications", {
+      keywords: ["decisions", "alerts", "failed runs"],
+      Icon: BellIcon,
     }),
     go("go-discussions", "Go to Discussions", "/discussions", { Icon: DiscussionsIcon }),
     go("go-wiki", "Go to Wiki", "/wiki", { Icon: WikiIcon }),

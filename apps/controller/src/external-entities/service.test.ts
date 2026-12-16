@@ -2349,7 +2349,7 @@ describe("link and unlink", () => {
     expect(result.claimCount).toBe(4);
   });
 
-  it("unlinks only person claims (preserving source claims) and refuses bad targets, unknown fromRef, or sessions without writing", async () => {
+  it("unlinks only person claims (preserving source claims) and refuses bad targets, unknown fromRef, or sessions without entity.link without writing", async () => {
     const validation = await run(({ service, sql, report, connectionId }) =>
       Effect.gen(function* () {
         yield* report(connectionId, [buildObservation("1"), buildObservation("2")]);
@@ -2419,6 +2419,246 @@ describe("link and unlink", () => {
       { toRef: ticketRef("2"), removed: false, remaining: "source" },
     ]);
     expect(unlinkResult.left).toEqual(["source"]);
+  });
+});
+
+describe("an agent's link", () => {
+  const TRIAGE_AGENT = "0199e0e7-0009-7000-8000-000000000000";
+  const TRIAGE_SESSION = {
+    _tag: "session",
+    sessionId: "0199e0e7-0003-7000-8000-000000000000",
+    agentId: TRIAGE_AGENT,
+    grants: ["task.read", "signal.read", "entity.link"],
+  } as unknown as Actor;
+  const A_RUN = {
+    _tag: "run",
+    runId: "0199e0e7-0004-7000-8000-000000000000",
+    stepId: "link",
+    workflowId: null,
+  } as unknown as Actor;
+
+  const NOW = "2026-12-12T09:00:00.000Z";
+
+  /** Inserts the Agent the triage session runs as, named "Triage". */
+  const insertTriageAgent = (sql: SqlClient.SqlClient) =>
+    withTransaction(
+      sql,
+      sql`INSERT INTO agents (id, kind, name, system_prompt, provider_account_id,
+                              permission_profile_id, access_mode, disallowed_tools,
+                              created_at, updated_at)
+          VALUES (${uuidFromString(TRIAGE_AGENT)}, 'agent', 'Triage', '', ${mintUuid()},
+                  ${mintUuid()}, 'auto', '[]', ${NOW}, ${NOW})`,
+    );
+
+  it("joins a group under the Agent's name, and a session takes back only an agent's link", async () => {
+    const result = await run(({ service, sql, report, connectionId }) =>
+      Effect.gen(function* () {
+        yield* insertTriageAgent(sql);
+        yield* report(connectionId, [
+          buildObservation("1"),
+          buildObservation("2"),
+          buildObservation("3"),
+        ]);
+        const asTriage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, CurrentActor, TRIAGE_SESSION);
+        const linked = yield* asTriage(
+          service.link({ fromRef: ticketRef("1"), toRefs: [ticketRef("2"), ticketRef("3")] }),
+        );
+        // The user's own link on 1-3 is the user's word: a session cannot take it back.
+        yield* service.link({ fromRef: ticketRef("3"), toRefs: [ticketRef("1")] });
+        const group = yield* service.readInboxGroup(ticketRef("1"));
+        const claims = yield* sql<{
+          readonly claim_type: string;
+          readonly actor: string;
+          readonly state: string;
+        }>`SELECT claim_type, actor, state FROM external_entity_relation_claims ORDER BY id`;
+        const takenBack = yield* asTriage(
+          service.unlink({ fromRef: ticketRef("1"), toRefs: [ticketRef("2"), ticketRef("3")] }),
+        );
+        const left = yield* sql<{ readonly claim_type: string }>`
+          SELECT claim_type FROM external_entity_relation_claims ORDER BY id`;
+        return { linked, group, claims, takenBack, left: left.map((row) => row.claim_type) };
+      }),
+    );
+    expect(result.linked).toEqual({ created: [ticketRef("2"), ticketRef("3")] });
+    expect(result.claims).toEqual([
+      {
+        claim_type: "agent",
+        actor: "session:0199e0e7-0003-7000-8000-000000000000",
+        state: "current",
+      },
+      {
+        claim_type: "agent",
+        actor: "session:0199e0e7-0003-7000-8000-000000000000",
+        state: "current",
+      },
+      { claim_type: "person", actor: "user", state: "current" },
+    ]);
+    expect(result.group.members.map((member) => member.ref).sort()).toEqual([
+      ticketRef("1"),
+      ticketRef("2"),
+      ticketRef("3"),
+    ]);
+    expect(result.group.links).toContainEqual({
+      fromRef: ticketRef("1"),
+      toRef: ticketRef("2"),
+      claim: {
+        type: "agent",
+        actor: "session:0199e0e7-0003-7000-8000-000000000000",
+        agentName: "Triage",
+      },
+      hasPersonClaim: false,
+    });
+    expect(result.takenBack.results).toEqual([
+      { toRef: ticketRef("2"), removed: true },
+      { toRef: ticketRef("3"), removed: true, remaining: "person" },
+    ]);
+    expect(result.left).toEqual(["person"]);
+  });
+
+  it("stays taken back once the user calls it Not related, until the user's undo restores the agent's link", async () => {
+    const result = await run(({ service, sql, report, connectionId }) =>
+      Effect.gen(function* () {
+        yield* report(connectionId, [buildObservation("1"), buildObservation("2")]);
+        const asTriage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, CurrentActor, TRIAGE_SESSION);
+        yield* asTriage(service.link({ fromRef: ticketRef("1"), toRefs: [ticketRef("2")] }));
+        const notRelated = yield* service.unlink({
+          fromRef: ticketRef("2"),
+          toRefs: [ticketRef("1")],
+        });
+        const groupAfter = yield* service.readInboxGroup(ticketRef("1"));
+        const relinked = yield* asTriage(
+          service.link({ fromRef: ticketRef("2"), toRefs: [ticketRef("1")] }),
+        );
+        const sessionUnlink = yield* asTriage(
+          service.unlink({ fromRef: ticketRef("1"), toRefs: [ticketRef("2")] }),
+        );
+        const states = yield* sql<{ readonly claim_type: string; readonly state: string }>`
+          SELECT claim_type, state FROM external_entity_relation_claims ORDER BY id`;
+        const userLinked = yield* service.link({
+          fromRef: ticketRef("1"),
+          toRefs: [ticketRef("2")],
+        });
+        const groupAtLast = yield* service.readInboxGroup(ticketRef("1"));
+        const statesAtLast = yield* sql<{ readonly claim_type: string; readonly state: string }>`
+          SELECT claim_type, state FROM external_entity_relation_claims ORDER BY id`;
+        return {
+          notRelated,
+          groupAfter,
+          relinked,
+          sessionUnlink,
+          states,
+          userLinked,
+          groupAtLast,
+          statesAtLast,
+        };
+      }),
+    );
+    expect(result.notRelated.results).toEqual([{ toRef: ticketRef("1"), removed: true }]);
+    expect(result.groupAfter.links).toEqual([]);
+    expect(result.relinked).toEqual({ created: [], refused: [ticketRef("1")] });
+    expect(result.sessionUnlink.results).toEqual([{ toRef: ticketRef("2"), removed: false }]);
+    expect(result.states).toEqual([{ claim_type: "agent", state: "refused" }]);
+    expect(result.userLinked.created).toEqual([ticketRef("2")]);
+    expect(result.groupAtLast.links).toHaveLength(1);
+    expect(result.groupAtLast.links[0]?.claim.type).toBe("agent");
+    expect(result.statesAtLast).toEqual([{ claim_type: "agent", state: "current" }]);
+  });
+
+  it("undoes the user's link without calling an agent's link Not related, whichever came first", async () => {
+    const result = await run(({ service, sql, report, connectionId }) =>
+      Effect.gen(function* () {
+        yield* report(
+          connectionId,
+          ["1", "2", "3", "4", "5"].map((id) => buildObservation(id)),
+        );
+        const asTriage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, CurrentActor, TRIAGE_SESSION);
+        // The agent links 1-2 before the user's link, and 1-5, which the user calls Not related.
+        yield* asTriage(
+          service.link({ fromRef: ticketRef("1"), toRefs: [ticketRef("2"), ticketRef("5")] }),
+        );
+        yield* service.unlink({ fromRef: ticketRef("1"), toRefs: [ticketRef("5")] });
+        // The user links from a stale picker: 2 is the agent's already, 5 is restored.
+        const linked = yield* service.link({
+          fromRef: ticketRef("1"),
+          toRefs: [ticketRef("2"), ticketRef("3"), ticketRef("4"), ticketRef("5")],
+        });
+        // The agent links 4-1 after the user's link, the other way round.
+        yield* asTriage(service.link({ fromRef: ticketRef("4"), toRefs: [ticketRef("1")] }));
+        const undone = yield* service.unlink({
+          fromRef: ticketRef("1"),
+          toRefs: linked.created,
+          undoesLink: true,
+        });
+        const claims = () =>
+          sql<{ readonly to_ref: string; readonly claim_type: string; readonly state: string }>`
+            SELECT to_ref, claim_type, state FROM external_entity_relation_claims ORDER BY id`;
+        const afterUndo = yield* claims();
+        const group = yield* service.readInboxGroup(ticketRef("1"));
+        // The user's own Unlink of a pair both linked still calls the agent's link Not related.
+        yield* service.link({ fromRef: ticketRef("2"), toRefs: [ticketRef("1")] });
+        yield* service.unlink({ fromRef: ticketRef("1"), toRefs: [ticketRef("2")] });
+        const afterUnlink = yield* claims();
+        return { linked, undone, afterUndo, group, afterUnlink };
+      }),
+    );
+    expect(result.linked.created).toEqual([
+      ticketRef("2"),
+      ticketRef("3"),
+      ticketRef("4"),
+      ticketRef("5"),
+    ]);
+    expect(result.undone.results).toEqual([
+      { toRef: ticketRef("2"), removed: true, remaining: "agent" },
+      { toRef: ticketRef("3"), removed: true },
+      { toRef: ticketRef("4"), removed: true, remaining: "agent" },
+      { toRef: ticketRef("5"), removed: true },
+    ]);
+    expect(result.afterUndo).toEqual([
+      { to_ref: ticketRef("2"), claim_type: "agent", state: "current" },
+      { to_ref: ticketRef("5"), claim_type: "agent", state: "refused" },
+      { to_ref: ticketRef("1"), claim_type: "agent", state: "current" },
+    ]);
+    expect(result.group.links.map((link) => link.claim.type)).toEqual(["agent", "agent"]);
+    expect(result.afterUnlink).toEqual([
+      { to_ref: ticketRef("2"), claim_type: "agent", state: "refused" },
+      { to_ref: ticketRef("5"), claim_type: "agent", state: "refused" },
+      { to_ref: ticketRef("1"), claim_type: "agent", state: "current" },
+    ]);
+  });
+
+  it("refuses a session without entity.link and a workflow step, and writes nothing", async () => {
+    const result = await run(({ service, sql, report, connectionId }) =>
+      Effect.gen(function* () {
+        yield* report(connectionId, [buildObservation("1"), buildObservation("2")]);
+        const input = { fromRef: ticketRef("1"), toRefs: [ticketRef("2")] };
+        const unrestricted = {
+          ...TRIAGE_SESSION,
+          grants: ["task.read", "task.update", "session.spawn", "permission.write"],
+        } as unknown as Actor;
+        const errors = [
+          yield* Effect.flip(
+            Effect.provideService(service.link(input), CurrentActor, unrestricted),
+          ),
+          yield* Effect.flip(
+            Effect.provideService(service.unlink(input), CurrentActor, unrestricted),
+          ),
+          yield* Effect.flip(Effect.provideService(service.link(input), CurrentActor, A_RUN)),
+          yield* Effect.flip(Effect.provideService(service.unlink(input), CurrentActor, A_RUN)),
+        ];
+        const rows = (yield* sql<{ readonly n: number }>`
+          SELECT count(*) AS n FROM external_entity_relation_claims`)[0]!.n;
+        return { errors, rows };
+      }),
+    );
+    for (const error of result.errors) {
+      expect(error).toMatchObject({
+        error: { code: "forbidden", details: { grant: "entity.link" } },
+      });
+    }
+    expect(result.rows).toBe(0);
   });
 });
 

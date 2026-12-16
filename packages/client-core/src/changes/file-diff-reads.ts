@@ -515,6 +515,29 @@ export const isFileDiffBehind = (
   return revision === null || (diff.revision ?? null) !== revision;
 };
 
+/**
+ * Checks whether a drawn file's diff should be read again under the list
+ * that lists the file as `file`, read at `listReadAt` (milliseconds since
+ * the epoch). `diff` is the diff held, if any, and `failedAt` is when the
+ * last read of it failed, or `undefined` when the last read did not fail.
+ *
+ * It returns true when the last read failed before that list arrived, or
+ * when the diff held is older than the list (`isFileDiffBehind`) and no read
+ * of it has failed since the list arrived. So a file is read again at most
+ * once per list: a read that fails under a list is tried again only by the
+ * next one, such as the list Refresh reads, however often the file is drawn
+ * again meanwhile. A file never read returns false: drawing it reads it.
+ */
+export const shouldReadFileDiffAgain = (
+  diff: ReadFileDiff | undefined,
+  failedAt: number | undefined,
+  file: Pick<FileDiff, "revision">,
+  listReadAt: number,
+): boolean => {
+  if (failedAt !== undefined && failedAt >= listReadAt) return false;
+  return diff === undefined ? failedAt !== undefined : isFileDiffBehind(diff, file, listReadAt);
+};
+
 const batchers = new WeakMap<object, FileDiffBatcher>();
 
 /**

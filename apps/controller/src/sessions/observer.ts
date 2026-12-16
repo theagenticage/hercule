@@ -41,8 +41,7 @@ import type { StoredSession } from "./repository";
  * the session without a report:
  *
  * - `runner_retired`: its runner was retired;
- * - `runner_lost`: its runner was not heard from for longer than the
- *   session's absolute timeout.
+ * - `runner_lost`: its runner was not heard from for `LOST_RUNNER_GRACE_MS`.
  */
 export type SessionEndReason = ExitReason | "runner_retired" | "runner_lost";
 

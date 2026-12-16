@@ -83,18 +83,19 @@ export const LinkOpenOutcome = Schema.TaggedUnion({
 export type LinkOpenOutcome = typeof LinkOpenOutcome.Type;
 
 /**
- * The outcomes of saving the Appearance in main's settings file.
+ * The outcomes of saving a setting of this device in main's settings file,
+ * such as the Appearance.
  *
- * - `Saved`: the file holds the new Appearance.
+ * - `Saved`: the file holds the new value.
  * - `NotSaved`: the file could not be written, for example because the disk
  *   is full. `reason` is a sentence for the user. The file still holds the
- *   Appearance saved before.
+ *   value saved before.
  */
-export const AppearanceSaveOutcome = Schema.TaggedUnion({
+export const SettingSaveOutcome = Schema.TaggedUnion({
   Saved: {},
   NotSaved: { reason: Schema.String },
 });
-export type AppearanceSaveOutcome = typeof AppearanceSaveOutcome.Type;
+export type SettingSaveOutcome = typeof SettingSaveOutcome.Type;
 
 /**
  * What happened when main was asked to save the controller URL the user
@@ -487,6 +488,32 @@ export const UrgentSignal = Schema.Struct({
 export type UrgentSignal = typeof UrgentSignal.Type;
 
 /**
+ * A Thread and its last turn end, as its notification needs them. The
+ * renderer sends one for each Thread that is not archived, a Thread with no
+ * turn end yet included, so main can tell a turn that has just ended.
+ *
+ * - `title`: the notification's title.
+ * - `lastTurn`: when the Thread's own agent last ended a turn, and how; null
+ *   until one has ended, or while how is not recorded.
+ * - `seen`: whether the user has seen that turn end.
+ * - `snooze`: the Thread's snooze, `until` null for until it has news, or
+ *   null while it is not snoozed.
+ */
+export const TurnResult = Schema.Struct({
+  sessionId: Schema.String,
+  title: Schema.String,
+  lastTurn: Schema.NullOr(
+    Schema.Struct({
+      endedAt: Schema.String,
+      state: Schema.Literals(["completed", "failed", "interrupted"]),
+    }),
+  ),
+  seen: Schema.Boolean,
+  snooze: Schema.NullOr(Schema.Struct({ until: Schema.NullOr(Schema.String) })),
+});
+export type TurnResult = typeof TurnResult.Type;
+
+/**
  * The IPC channels from the renderer to main, keyed by name. A name is
  * `<entity>.<verb>`, like an operation id in the public API, and the bridge
  * exposes the channel as `window.bridge.<entity>.<verb>()`.
@@ -589,6 +616,17 @@ export const RENDERER_TO_MAIN_IPC_CHANNELS = {
    */
   "urgentSignals.set": {
     request: Schema.Array(UrgentSignal),
+    response: Schema.Void,
+  },
+  /**
+   * Sends every Thread that is not archived with its last turn end, whenever
+   * the list changes. Main shows a native notification for each Thread whose
+   * turn has just completed or failed, while the window is not focused (see
+   * `TurnResultNotifications`). Main keeps what it has shown and the last
+   * list, so a list sent twice, as after a reload, shows nothing twice.
+   */
+  "turnResults.set": {
+    request: Schema.Array(TurnResult),
     response: Schema.Void,
   },
   /**
@@ -698,7 +736,24 @@ export const RENDERER_TO_MAIN_IPC_CHANNELS = {
    */
   "appearance.save": {
     request: Appearance,
-    response: AppearanceSaveOutcome,
+    response: SettingSaveOutcome,
+  },
+  /**
+   * Reads whether this device notifies a Thread's turn that finishes or
+   * fails while the window is not focused (see `TurnResultNotifications`):
+   * on unless the user turned it off.
+   */
+  "turnResultNotifications.read": {
+    request: Schema.Undefined,
+    response: Schema.Boolean,
+  },
+  /**
+   * Saves whether this device notifies a Thread's turn that finishes or
+   * fails. It changes no other notification.
+   */
+  "turnResultNotifications.save": {
+    request: Schema.Boolean,
+    response: SettingSaveOutcome,
   },
   /**
    * Opens an `http:` or `https:` URL in the default browser. Refuses any other
