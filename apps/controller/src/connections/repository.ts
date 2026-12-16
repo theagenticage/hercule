@@ -47,6 +47,11 @@ export interface StoredConnection {
    * when the credentials work but cost the user something.
    */
   readonly warning: string | undefined;
+  /**
+   * The sentence the Connection's event source last returned from a poll
+   * about what it may have missed, until a later poll replaces or clears it.
+   */
+  readonly sourceWarning: string | undefined;
   readonly labels: ReadonlyArray<string>;
   readonly config: Record<string, Schema.Json>;
   /**
@@ -148,6 +153,7 @@ interface ConnectionRow {
   readonly status: ConnectionStatus;
   readonly status_detail: string | null;
   readonly warning: string | null;
+  readonly source_warning: string | null;
   readonly labels: string;
   readonly config: string;
   readonly feed_intervals: string;
@@ -159,7 +165,7 @@ interface ConnectionRow {
 }
 
 const COLUMNS =
-  "id, plugin_id, type, label, display_name, account_id, status, status_detail, warning, labels, " +
+  "id, plugin_id, type, label, display_name, account_id, status, status_detail, warning, source_warning, labels, " +
   "config, feed_intervals, intake, credentials_generation, oauth_client_id, created_at, updated_at";
 
 /** How a connection listing sorts by each of its sortable fields. */
@@ -200,6 +206,7 @@ const toConnection = (row: ConnectionRow): Effect.Effect<StoredConnection> =>
       status: row.status,
       statusDetail: row.status_detail ?? undefined,
       warning: row.warning ?? undefined,
+      sourceWarning: row.source_warning ?? undefined,
       labels: parseJson<ReadonlyArray<string>>(row.labels),
       config: parseJson<Record<string, Schema.Json>>(row.config),
       feedIntervals: parseJson<Record<string, number>>(row.feed_intervals),
@@ -284,6 +291,7 @@ const make = Effect.gen(function* () {
           status: "connected",
           statusDetail: undefined,
           warning: connection.warning,
+          sourceWarning: undefined,
           labels: connection.labels,
           config: connection.config,
           feedIntervals: {},
@@ -358,6 +366,25 @@ const make = Effect.gen(function* () {
         sql<{ readonly id: Uint8Array }>`
           UPDATE connections SET status_detail = ${detail}, updated_at = ${at}
           WHERE id = ${uuidFromString(id)} AND status = 'error' AND status_detail IS NOT ${detail}
+          RETURNING id
+        `,
+        (rows) => rows.length > 0,
+      ),
+
+    /**
+     * Sets the Connection's source warning, or clears it with null, and
+     * returns whether the row changed: false when the warning was already
+     * that, or the Connection is gone.
+     */
+    changeSourceWarning: (
+      id: string,
+      warning: string | null,
+      at: string,
+    ): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE connections SET source_warning = ${warning}, updated_at = ${at}
+          WHERE id = ${uuidFromString(id)} AND source_warning IS NOT ${warning}
           RETURNING id
         `,
         (rows) => rows.length > 0,

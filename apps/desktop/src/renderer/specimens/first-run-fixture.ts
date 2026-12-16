@@ -273,6 +273,7 @@ const createScriptedBridge = ({
     goMenu: { set: done },
     waiting: { set: done },
     urgentSignals: { set: done },
+    turnResults: { set: done },
     localController: { find, start },
     logsFolder: { show: done },
     setupToken: { read: () => Promise.resolve(setupToken) },
@@ -289,6 +290,10 @@ const createScriptedBridge = ({
     },
     appearance: {
       read: () => DEFAULT_APPEARANCE,
+      save: () => Promise.resolve({ _tag: "Saved" }),
+    },
+    turnResultNotifications: {
+      read: () => Promise.resolve(true),
       save: () => Promise.resolve({ _tag: "Saved" }),
     },
     link: { open: () => Promise.resolve({ _tag: "Opened" }) },

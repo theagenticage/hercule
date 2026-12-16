@@ -172,10 +172,10 @@ export interface ReviewCommentActions {
   /**
    * Includes the user's kept comments in the next message, as many as it has
    * room for (`planIncludeKept`), planned from a fresh read of the thread's
-   * list, one write after another (`includeKeptComments`). A write that fails
-   * leaves the others to go on; `error` then says how many failed, and those
-   * that worked stay included. It starts nothing while a write to the
-   * thread's comments or its send is on its way.
+   * list, in one write (`includeKeptComments`). A comment the controller
+   * refuses leaves the others to go on; `error` then says how many failed and
+   * why, and those that worked stay included. It starts nothing while a write
+   * to the thread's comments or its send is on its way.
    */
   readonly includeKept: () => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
@@ -265,11 +265,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       await queryClient.cancelQueries({ queryKey: options.queryKey });
       const held = await queryClient.fetchQuery({ ...options, staleTime: 0 });
       const { add } = planIncludeKept(held);
-      const { included, failed } = await includeKeptComments(client, add);
+      const { included, failure } = await includeKeptComments(client, owner, add);
       for (const comment of included) put(comment);
-      if (failed > 0) {
-        throw new Error(`${String(failed)} of ${String(add.length)} comments could not be added.`);
-      }
+      if (failure !== undefined) throw new Error(failure);
     },
     onSettled: (_done, _error, owner) => settle(owner),
   });

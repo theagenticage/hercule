@@ -318,13 +318,14 @@ export function RunFacts({
       {workspaceLabel === undefined ? null : (
         <Fact
           term="Workspace"
+          isWrapping
           title={
             workspaceNote === undefined ? workspaceLabel : `${workspaceLabel} · ${workspaceNote}`
           }
         >
           {workspaceLabel}
           {workspaceNote === undefined ? null : (
-            <span className="is-faint">{` · ${workspaceNote}`}</span>
+            <span className="is-muted">{` · ${workspaceNote}`}</span>
           )}
           {onDeleteWorkspace === undefined ? null : (
             <>

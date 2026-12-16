@@ -2,7 +2,7 @@
  * Tests the words a screen shows for one subagent: `nameSubagentParent`,
  * `isSubagentWaiting`, `decideSubagentMark`, `decideSubagentPose`,
  * `describeSubagentState`, `describeSubagentLine`, `formatTokenCount`,
- * `formatSubagentTokens`, `describeSubagentMeta` and `describeSubagentStop`.
+ * `formatSubagentTokens`, `describeSubagentMeta`, `describeSubagentUse` and `describeSubagentStop`.
  */
 import { describe, expect, it } from "vitest";
 import type { SessionRequest } from "@hercule/contract";
@@ -11,6 +11,7 @@ import {
   decideSubagentPose,
   describeSubagentLine,
   describeSubagentMeta,
+  describeSubagentUse,
   describeSubagentState,
   describeSubagentStop,
   formatSubagentTokens,
@@ -154,6 +155,9 @@ describe("subagent description helpers", () => {
       ),
     ).toBe("Explore · claude-sonnet-5 · 41.7k tok · 5 tools");
     expect(describeSubagentMeta(buildSubagent({ id: "a", toolCalls: 1 }))).toBe("1 tool");
+    expect(describeSubagentUse(buildSubagent({ id: "a", usage, toolCalls: 5 }))).toBe(
+      "41.7k tok · 5 tools",
+    );
 
     const planner = buildSubagent({ id: "p" });
     const reader = buildSubagent({ id: "r", parentSubagentId: "p" });

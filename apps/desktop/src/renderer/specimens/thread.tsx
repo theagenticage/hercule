@@ -39,7 +39,10 @@
  * `?state=thinking`, the thread's turn shows what the agent thought: the page
  * opens a stretch of reasoning alone, which reads "Thought for 3s", and a
  * mixed stretch with its "Thought" row open, then scrolls to the top. This
- * state is for a check by eye too.
+ * state is for a check by eye too. With `?state=images`, the thread checked
+ * its fix by eye: the specimen opens its second stretch and every step there
+ * that returned images, a stored one, two from one tool call, one whose read
+ * fails and one that was too large to keep, for a check by eye.
  */
 // The fixed clock comes first: the app's age clock reads the time as soon as
 // its module loads.
@@ -53,6 +56,7 @@ import {
   FIX_THREAD_COMPACTING,
   FIX_THREAD_WITH_RUNTIME_NOTICES,
   FIX_THREAD_WITH_RESULTS,
+  FIX_THREAD_WITH_SCREENSHOTS,
   FIX_THREAD_WITH_SENDERS,
   FIX_THREAD_WITH_WARNINGS,
   FIX_THREAD_THINKING,
@@ -166,6 +170,32 @@ async function openThinking(): Promise<void> {
   await click(thought, "Thought row");
 }
 
+/**
+ * Opens the second work stretch of the transcript, then each row in it that
+ * returned images, as a reader would click them: the first read, the
+ * screenshot tool's call, and the "Read 2 files" group with both its reads.
+ * Fails when the transcript draws no such stretch or row.
+ */
+async function openScreenshots(): Promise<void> {
+  const clickRow = async (name: string): Promise<void> => {
+    const row = [...document.querySelectorAll<HTMLElement>("button.work-row")].find(
+      (each) => each.getAttribute("aria-label")?.startsWith(name) === true,
+    );
+    if (row === undefined) throw new Error(`The thread specimen draws no row ${name}.`);
+    row.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  };
+  const stretch = document.querySelectorAll<HTMLElement>("button.worked")[1];
+  if (stretch === undefined) throw new Error("The thread specimen draws no second stretch.");
+  stretch.click();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  await clickRow("Read, /tmp/checkout-shots/declined-before-fix.png");
+  await clickRow("playwright/browser_take_screenshot");
+  await clickRow("Read 2 files");
+  await clickRow("Read, /tmp/checkout-shots/receipt.png");
+  await clickRow("Read, /tmp/checkout-shots/checkout-full-page.png");
+}
+
 const state = new URLSearchParams(location.search).get("state");
 if (state === "senders") {
   await mountThreadSpecimen(SENDERS_PAGE_RECORDS, FIX_THREAD_WITH_SENDERS);
@@ -194,6 +224,9 @@ if (state === "senders") {
 } else if (state === "thinking") {
   await mountThreadSpecimen(THREAD_PAGE_RECORDS, FIX_THREAD_THINKING);
   await openThinking();
+} else if (state === "images") {
+  await mountThreadSpecimen(THREAD_PAGE_RECORDS, FIX_THREAD_WITH_SCREENSHOTS);
+  await openScreenshots();
 } else if (state === "syncing") {
   await mountThreadSpecimen(THREAD_PAGE_RECORDS, { ...FIX_THREAD, syncing: true });
 } else {
