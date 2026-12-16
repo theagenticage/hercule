@@ -776,6 +776,60 @@ describe("a direct message", () => {
       }),
     ));
 
+  it("after the user wrote in a thread, keeps nothing from before it, though the history holds only top-level messages, hours later too", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        const question = dm(DM_MARTA.id, 1, MARTA.id, "Can you check the numbers?");
+        yield* post(question);
+        yield* poll();
+        yield* post(
+          dm(DM_MARTA.id, 2, ADA.id, "Checked, my private words", { threadTs: question.ts }),
+        );
+        yield* poll();
+        yield* TestClock.adjust("3 hours");
+        yield* poll();
+        yield* post(dm(DM_MARTA.id, 182, MARTA.id, "Thanks! New topic."));
+        yield* poll();
+        expect(listKinds(harness)).toEqual(["slack.messaged", "slack.replied", "slack.messaged"]);
+        expect(payloadOf(harness, 2).earlier).toEqual([]);
+      }),
+    ));
+
+  it("in a thread, after the user wrote elsewhere in the conversation, keeps nothing from before it", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        const first = dm(DM_MARTA.id, 1, MARTA.id, "Thread one");
+        const second = dm(DM_MARTA.id, 2, MARTA.id, "Thread two");
+        slack.messages.push(first, second);
+        yield* post(dm(DM_MARTA.id, 3, ADA.id, "My private words", { threadTs: first.ts }));
+        yield* poll();
+        yield* post(dm(DM_MARTA.id, 4, MARTA.id, "Back to two", { threadTs: second.ts }));
+        yield* poll();
+        expect(listKinds(harness)).toEqual(["slack.messaged"]);
+        expect(payloadOf(harness, 0).earlier).toEqual([]);
+      }),
+    ));
+
+  it("in a thread longer than Slack gives in one page, lands without context", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        const root = dm(DM_MARTA.id, 1, MARTA.id, "Long thread");
+        slack.messages.push(
+          root,
+          ...Array.from({ length: 200 }, (_, index) =>
+            dm(DM_MARTA.id, 2, MARTA.id, `old ${String(index)}`, {
+              ts: tsAt(2, index + 1),
+              threadTs: root.ts,
+            }),
+          ),
+        );
+        yield* post(dm(DM_MARTA.id, 5, MARTA.id, "Still there?", { threadTs: root.ts }));
+        yield* poll();
+        expect(listKinds(harness)).toEqual(["slack.messaged"]);
+        expect(payloadOf(harness, 0).earlier).toEqual([]);
+      }),
+    ));
+
   it("sent again by Slack, delivered late, or kept several in one poll, puts only the newest on the Inbox", () =>
     withOpenHandle(({ slack, harness, post, poll }) =>
       Effect.gen(function* () {

@@ -410,7 +410,13 @@ const readEarlier = (
   const { threadTs } = mention;
   if (threadTs === null || threadTs === mention.ts) return Effect.succeed([]);
   return Effect.map(
-    orFallback(readThread(token, { channel: mention.channel, threadTs, latest: mention.ts }), []),
+    orFallback(
+      Effect.map(
+        readThread(token, { channel: mention.channel, threadTs, latest: mention.ts }),
+        ({ messages }) => messages,
+      ),
+      [],
+    ),
     (messages) => {
       const readable = messages.filter(
         (message) =>
@@ -428,20 +434,29 @@ const readEarlier = (
 /**
  * Returns the burst a direct message belongs to: the messages other people
  * sent just before it, oldest first, read from its thread when it is in one,
- * else from the conversation. It stops at the user's own last message, at the
- * first message more than `BURST_WINDOW_MS` older than the direct message, and
- * after `MAX_EARLIER_MESSAGES`, so it holds none of the user's words and no
- * older history. Bots, Slackbot, joins and empty messages are left out.
+ * else from the conversation. It stops at the user's own last message, which
+ * is the later of the one in what Slack returns and `repliedAt`, the last one
+ * the source saw anywhere in the conversation: a reply in a thread is not in
+ * the conversation's history, nor a top-level one in a thread. It also stops
+ * at the first message more than `BURST_WINDOW_MS` older than the direct
+ * message, and after `MAX_EARLIER_MESSAGES`, so it holds none of the user's
+ * words and no older history. Bots, Slackbot, joins and empty messages are
+ * left out. A thread longer than one page gives none: its page holds the
+ * oldest messages, not the ones before the direct message.
  */
 const readBurst = (
   me: Me,
   token: string,
   direct: Schema.Schema.Type<typeof PendingDirect>,
+  repliedAt: string | null,
 ): Effect.Effect<ReadonlyArray<ThreadMessage>, SlackCallError, HttpClient.HttpClient> => {
   const { channel, threadTs, ts } = direct;
   const read =
     threadTs !== null && threadTs !== ts
-      ? readThread(token, { channel, threadTs, latest: ts })
+      ? Effect.map(
+          readThread(token, { channel, threadTs, latest: ts }),
+          ({ messages, complete }) => (complete ? messages : []),
+        )
       : readHistory(token, { channel, latest: ts, limit: HISTORY_READ_LIMIT });
   return Effect.map(orFallback(read, []), (messages) => {
     const newestFirst = messages
@@ -450,6 +465,7 @@ const readBurst = (
     const burst: Array<ThreadMessage> = [];
     for (const message of newestFirst) {
       if (message.user === me.user) break;
+      if (repliedAt !== null && Number(message.ts) <= Number(repliedAt)) break;
       if ((Number(ts) - Number(message.ts)) * 1000 > BURST_WINDOW_MS) break;
       const fromPerson =
         message.user !== undefined &&
@@ -557,10 +573,11 @@ const buildDirectPayload = (
   me: Me,
   token: string,
   direct: Schema.Schema.Type<typeof PendingDirect>,
+  repliedAt: string | null,
   names: NameBook,
 ): Effect.Effect<DirectMessagePayload, SlackCallError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const earlier = yield* readBurst(me, token, direct);
+    const earlier = yield* readBurst(me, token, direct, repliedAt);
     const permalink = yield* orFallback(
       readPermalink(token, { channel: direct.channel, ts: direct.ts }),
       null,
@@ -787,15 +804,20 @@ const raiseMention = (
     });
   });
 
-/** Puts one direct message on the Inbox: reports its conversation and emits its event. */
+/**
+ * Puts one direct message on the Inbox: reports its conversation and emits
+ * its event. `repliedAt` is the user's last message the source saw in the
+ * conversation, where its context stops.
+ */
 const raiseDirect = (
   handle: Handle,
   direct: Schema.Schema.Type<typeof PendingDirect>,
   ref: string,
+  repliedAt: string | null,
 ): Effect.Effect<void, SlackCallError | PluginError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const { me, token, context, entities, names } = handle;
-    const payload = yield* buildDirectPayload(me, token, direct, names);
+    const payload = yield* buildDirectPayload(me, token, direct, repliedAt, names);
     const url = payload.message.permalink ?? buildChannelUrl(me.team, direct.channel);
     yield* entities.refresh([buildDirectObservation(payload, ref, url)]);
     const who = payload.message.author.name;
@@ -861,7 +883,7 @@ export const pollMentions = (
         if (!answered && !superseded) {
           yield* item.kind === "mention"
             ? raiseMention(handle, item, ref)
-            : raiseDirect(handle, item, ref);
+            : raiseDirect(handle, item, ref, entry?.replied ?? null);
           const next: ThreadEntry = {
             question: laterTs(entry?.question, item.ts),
             replied: entry?.replied ?? null,
@@ -931,9 +953,12 @@ const refOfEntry = (me: Me, key: string): string | undefined => {
  * Removes the thread and conversation entries that can no longer matter, at
  * most once every `PRUNE_EVERY_MS`:
  *
- * - an entry with nothing unanswered, `REPLY_MEMORY_MS` after it last
+ * - a thread's entry with nothing unanswered, `REPLY_MEMORY_MS` after it last
  *   changed. Its reply only stops a message Slack delivers late, and Slack
  *   delivers a delayed event within two hours;
+ * - a conversation's entry with nothing unanswered, `BURST_WINDOW_MS` after
+ *   it last changed, because its reply also bounds the context of the next
+ *   direct message, which reaches back that far;
  * - an entry whose unanswered message is older than `QUESTION_MEMORY_MS` and
  *   has no open signal: the user is done with it, or it was never raised. The
  *   day is far longer than the core takes to raise a signal, so a message
@@ -955,7 +980,8 @@ const pruneThreads = (handle: Handle): Effect.Effect<void> =>
         continue;
       }
       if (entry.question === null) {
-        if (now - entry.touchedAt > REPLY_MEMORY_MS) yield* context.state.delete(key);
+        const memory = key.startsWith(CONVERSATION_PREFIX) ? BURST_WINDOW_MS : REPLY_MEMORY_MS;
+        if (now - entry.touchedAt > memory) yield* context.state.delete(key);
         continue;
       }
       if (now - Number(entry.question) * 1000 <= QUESTION_MEMORY_MS) continue;

@@ -292,17 +292,26 @@ const ThreadMessage = Schema.Struct({
 
 export type ThreadMessage = Schema.Schema.Type<typeof ThreadMessage>;
 
-const RepliesAnswer = Schema.Struct({ messages: Schema.Array(ThreadMessage) });
+const RepliesAnswer = Schema.Struct({
+  messages: Schema.Array(ThreadMessage),
+  has_more: Schema.optionalKey(Schema.Boolean),
+});
 
 /**
  * Returns the thread whose first message is `threadTs`, oldest first, up to
  * and including the message `latest`: the first `THREAD_PAGE_SIZE` messages,
- * which always hold the thread's first message.
+ * which always hold the thread's first message. `complete` is false when the
+ * thread has more messages up to `latest` than that page holds, so the
+ * messages just before `latest` may be missing.
  */
 export const readThread = (
   token: string,
   thread: { readonly channel: string; readonly threadTs: string; readonly latest: string },
-): Effect.Effect<ReadonlyArray<ThreadMessage>, SlackCallError, HttpClient.HttpClient> =>
+): Effect.Effect<
+  { readonly messages: ReadonlyArray<ThreadMessage>; readonly complete: boolean },
+  SlackCallError,
+  HttpClient.HttpClient
+> =>
   Effect.map(
     callSlack(
       "conversations.replies",
@@ -316,7 +325,7 @@ export const readThread = (
       },
       RepliesAnswer,
     ),
-    ({ messages }) => messages,
+    ({ messages, has_more }) => ({ messages, complete: has_more !== true }),
   );
 
 const PermalinkAnswer = Schema.Struct({ permalink: Schema.String });

@@ -308,7 +308,13 @@ export const buildFakeSlack = (messages: Array<FakeMessage> = []): FakeSlack => 
                   )
                   .sort((a, b) => Number(a.ts) - Number(b.ts))
                   .map(toAnswer);
-                return answer(request, 200, { ok: true, messages: found });
+                // The oldest first, one page of `limit`.
+                const limit = Number(args.get("limit"));
+                return answer(request, 200, {
+                  ok: true,
+                  messages: found.slice(0, limit),
+                  has_more: found.length > limit,
+                });
               }
               case "conversations.history": {
                 // Newest first, without the replies that stayed in their thread.
