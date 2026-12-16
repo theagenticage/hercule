@@ -14,8 +14,6 @@ const renderRow = (
     <InboxRow
       view={buildInboxRowView("a", overrides)}
       plugins={TEST_PLUGINS}
-      position={2}
-      size={5}
       current={state.current ?? false}
       selected={state.selected ?? false}
       actions={actions}
@@ -29,8 +27,6 @@ describe("InboxRow", () => {
     const user = userEvent.setup();
     const active = renderRow({}, { current: true, selected: true });
     expect(active.row.getAttribute("aria-level")).toBe("1");
-    expect(active.row.getAttribute("aria-posinset")).toBe("2");
-    expect(active.row.getAttribute("aria-setsize")).toBe("5");
     expect(active.row.getAttribute("aria-selected")).toBe("true");
     expect(active.row.getAttribute("aria-label")).toBe("Title of a. Mei asked for your review");
     expect(active.row.tabIndex).toBe(0);
@@ -83,8 +79,6 @@ describe("InboxRow", () => {
       <InboxRow
         view={buildInboxRowView("a")}
         plugins={TEST_PLUGINS}
-        position={1}
-        size={1}
         current={false}
         selected={false}
         actions={null}

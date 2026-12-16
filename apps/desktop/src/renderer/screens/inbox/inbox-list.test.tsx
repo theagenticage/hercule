@@ -7,6 +7,20 @@ import { InboxList, type InboxListActions, type InboxListHandle } from "./inbox-
 import type { InboxListEntry } from "./inbox-list-entry";
 import { buildInboxRowActions, buildInboxRowView, TEST_PLUGINS } from "./inbox-row.testing";
 
+/** The refs of the rows drawn, in order. The real row is memoized, so this counts what its props make it draw. */
+const drawnRows = vi.hoisted((): string[] => []);
+vi.mock("./inbox-row", async (importActual) => {
+  const actual = await importActual<typeof import("./inbox-row")>();
+  const { memo } = await import("react");
+  return {
+    ...actual,
+    InboxRow: memo(function CountedRow(props: Parameters<typeof actual.InboxRow>[0]) {
+      drawnRows.push(props.view.ref);
+      return <actual.InboxRow {...props} />;
+    }),
+  };
+});
+
 const buildRows = (count: number): InboxListEntry[] =>
   Array.from({ length: count }, (_, index) => {
     const view = buildInboxRowView(`thing-${String(index)}`);
@@ -165,6 +179,61 @@ describe("InboxList", () => {
     rerender(draw(buildRows(60), 1));
     expect(scrollTo).not.toHaveBeenCalled();
     expect(scroll.scrollTop).toBe(1200);
+  });
+
+  it("draws only the row that arrived above and the row that stopped being current, and tells every row its new place", () => {
+    const actions = buildListActions();
+    const member = buildInboxRowView("member-0");
+    const held: InboxListEntry[] = [
+      ...buildRows(4),
+      {
+        kind: "member",
+        key: member.ref,
+        view: member,
+        member: { isQuiet: false, isLast: true, position: 2, of: 3 },
+      },
+    ];
+    const arrival = buildInboxRowView("arrival");
+    const draw = (entries: ReadonlyArray<InboxListEntry>, currentKey: string) => (
+      <InboxList
+        listId="waits"
+        label="Someone waits on me"
+        entries={entries}
+        plugins={TEST_PLUGINS}
+        currentKey={currentKey}
+        selection={new Set()}
+        actions={actions}
+        arriving={[arrival.ref]}
+        onViewportChange={() => {}}
+      />
+    );
+    const { rerender } = render(draw(held, "thing-2"));
+    const places = () =>
+      screen
+        .getAllByRole("treeitem")
+        .map(
+          (row) =>
+            `${row.dataset.ref!} ${row.getAttribute("aria-posinset")!}/${row.getAttribute("aria-setsize")!}`,
+        );
+    expect(places()).toEqual([
+      "thing-0 1/5",
+      "thing-1 2/5",
+      "thing-2 3/5",
+      "thing-3 4/5",
+      "member-0 2/3",
+    ]);
+
+    drawnRows.length = 0;
+    rerender(draw([{ kind: "thing", key: arrival.ref, view: arrival }, ...held], arrival.ref));
+    expect(drawnRows).toEqual(["arrival", "thing-2"]);
+    expect(places()).toEqual([
+      "arrival 1/6",
+      "thing-0 2/6",
+      "thing-1 3/6",
+      "thing-2 4/6",
+      "thing-3 5/6",
+      "member-0 2/3",
+    ]);
   });
 
   it("resolves findHandAnchor (button else row else null) and revealLine (scrolls into view else null)", async () => {
