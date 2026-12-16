@@ -1,4 +1,5 @@
 import type { JSX } from "react";
+import type { ImageRead } from "./attachment-contents";
 import { useBlobImageSource } from "./thumbnail";
 import "./attachments.css";
 
@@ -14,8 +15,8 @@ export interface TileImage {
   /** The tile's React key, unique within its grid. */
   readonly key: string;
   readonly name: string;
-  /** The image at the tile's size, or `undefined` while it is built. */
-  readonly thumbnail: Blob | undefined;
+  /** The image at the tile's size, `undefined` while it is built, or `failed`. */
+  readonly thumbnail: ImageRead;
 }
 
 /**
@@ -23,7 +24,9 @@ export interface TileImage {
  * lightbox. The tile fills the width of its grid column, at 4:3. `name` is
  * the button's label and tooltip. `thumbnail` is the image at the tile's
  * size, or `undefined` while it is built, when the tile shows its empty
- * background.
+ * background, so the row does not move when the image lands. A thumbnail
+ * that `failed` draws a placeholder that says so in place of the button:
+ * the lightbox would fail to show it too.
  *
  * Used for the images a user sent, above their bubble, and for the images a
  * tool returned, under its step.
@@ -34,19 +37,46 @@ export function ImageTile({
   onOpen,
 }: {
   readonly name: string;
-  readonly thumbnail: Blob | undefined;
+  readonly thumbnail: ImageRead;
   readonly onOpen: () => void;
 }): JSX.Element {
-  const image = useBlobImageSource(thumbnail);
+  const image = useBlobImageSource(thumbnail === "failed" ? undefined : thumbnail);
+  if (thumbnail === "failed") {
+    return <ImagePlaceholder title="Image did not load" detail={name} />;
+  }
   return (
     <button
       type="button"
       className="image-tile"
       aria-label={`Preview ${name}`}
+      aria-busy={thumbnail === undefined}
       title={name}
       onClick={onOpen}
     >
       {thumbnail === undefined ? null : <img ref={image} alt="" draggable={false} />}
     </button>
+  );
+}
+
+/**
+ * Renders a tile, the size of an image's, that holds no image: `title` says
+ * why, such as "Image not kept", and `detail` under it says more, such as
+ * the reason the runner gave. A detail longer than the tile has room for is
+ * cut at four lines, and shows whole in its tooltip.
+ */
+export function ImagePlaceholder({
+  title,
+  detail,
+}: {
+  readonly title: string;
+  readonly detail: string;
+}): JSX.Element {
+  return (
+    <div className="image-tile image-placeholder">
+      <p className="image-placeholder-title">{title}</p>
+      <p className="image-placeholder-detail" title={detail}>
+        {detail}
+      </p>
+    </div>
   );
 }

@@ -5,6 +5,7 @@
  */
 import { formatDuration } from "./duration";
 import type { ThreadItem, ThreadTurn } from "./turns";
+import { findParkedSince, measureWorkTime } from "./waits";
 
 /**
  * Checks whether a turn shows its divider. It does when:
@@ -24,11 +25,16 @@ export const showsTurnDivider = (turn: ThreadTurn, live: boolean): boolean =>
 /**
  * Returns the words on a turn's divider: "Working for 22s" while the turn is
  * `live`, counted from its start to `now` (milliseconds since the epoch), and
- * otherwise the words `describeTurnEnding` returns for how it ended.
+ * otherwise the words `describeTurnEnding` returns for how it ended. The
+ * count leaves out the time the turn sat parked on a Request. While one is
+ * open it stands at the moment the turn parked, whatever `now` is, so a
+ * screen that stops its timer then still shows the right count.
  */
 export const describeTurnDivider = (turn: ThreadTurn, live: boolean, now: number): string =>
   live
-    ? `Working for ${formatDuration(now - Date.parse(turn.startedAt))}`
+    ? `Working for ${formatDuration(
+        measureWorkTime(turn.startedAt, findParkedSince(turn.waits) ?? now, turn.waits),
+      )}`
     : describeTurnEnding(turn);
 
 /**

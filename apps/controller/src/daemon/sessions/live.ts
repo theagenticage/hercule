@@ -67,7 +67,7 @@ import {
   requireUserActor,
 } from "../../actor";
 import { agentRepository } from "../../agents";
-import { nowIso, withTransaction } from "../../db";
+import { afterCommit, nowIso, withTransaction } from "../../db";
 import { AuditLog } from "../../events";
 import { mcpServerListRule, requireMcpManage } from "../../mcp-servers";
 import { PluginHost, type RegisteredHarness } from "../../plugins";
@@ -355,95 +355,107 @@ const make = Effect.gen(function* () {
    * The session, and so its model selection, is read here after the claim,
    * not earlier by the caller. Otherwise a `session.update` that lands
    * between the caller's read and the claim would be missing from the frame.
+   *
+   * A request that claims the row itself uses `claimAndDeliver` instead, so
+   * a client that hangs up as the claim commits still gets the row sent.
    */
   const deliverClaimed = (
     row: StoredInput,
   ): Effect.Effect<SessionInputOutcome, InvalidState | NotFound | SqlError> =>
-    Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const session = yield* readSession(row.sessionId);
-        // Checked again here, because the runner or its models may have
-        // changed since the input was stored.
-        const refusal = yield* findAttachmentRefusal({
-          runnerId: session.runnerId,
-          providerAccountId: session.providerAccountId,
-          harnessId: session.harnessId,
-          model: session.modelSelection.model,
-          attachments: row.attachments,
-        }).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-          Effect.provideService(PluginHost, host),
+    Effect.uninterruptibleMask((restore) => deliverClaimedWithin(row, restore));
+
+  /**
+   * The body of `deliverClaimed`, for a caller that is uninterruptible
+   * already. Only the wait for the runner's answer runs in `restore`, the
+   * caller's own interruptibility.
+   */
+  const deliverClaimedWithin = (
+    row: StoredInput,
+    restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<SessionInputOutcome, InvalidState | NotFound | SqlError> =>
+    Effect.gen(function* () {
+      const session = yield* readSession(row.sessionId);
+      // Checked again here, because the runner or its models may have
+      // changed since the input was stored.
+      const refusal = yield* findAttachmentRefusal({
+        runnerId: session.runnerId,
+        providerAccountId: session.providerAccountId,
+        harnessId: session.harnessId,
+        model: session.modelSelection.model,
+        attachments: row.attachments,
+      }).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.provideService(PluginHost, host),
+      );
+      if (refusal !== undefined) {
+        yield* sessions.refuseClaimedInput(row, refusal);
+        return yield* Effect.fail(createInvalidStateError(refusal));
+      }
+      const runnerId = session.runnerId;
+      // The wait runs on a fiber of this layer's own, so it outlives the
+      // caller's wait and the caller's fiber.
+      const answerFiber = runInBackground(
+        connections.sendFrameCarryingInput(
+          runnerId,
+          sessions.inputFrame(session, row),
+          Duration.infinity,
+        ),
+      );
+      const recordAnswer = (sent: SendOutcome<SessionInputResult>) =>
+        Effect.tap(sessions.recordInputAnswer(row, sent, runnerId), (recorded) =>
+          recorded._tag === "unconfirmed"
+            ? connections.tell(runnerId, recorded.resultRequest)
+            : Effect.void,
         );
-        if (refusal !== undefined) {
-          yield* sessions.refuseClaimedInput(row, refusal);
-          return yield* Effect.fail(createInvalidStateError(refusal));
-        }
-        const runnerId = session.runnerId;
-        // The wait runs on a fiber of this layer's own, so it outlives the
-        // caller's wait and the caller's fiber.
-        const answerFiber = runInBackground(
-          connections.sendFrameCarryingInput(
-            runnerId,
-            sessions.inputFrame(session, row),
-            Duration.infinity,
-          ),
-        );
-        const recordAnswer = (sent: SendOutcome<SessionInputResult>) =>
-          Effect.tap(sessions.recordInputAnswer(row, sent, runnerId), (recorded) =>
-            recorded._tag === "unconfirmed"
-              ? connections.tell(runnerId, recorded.resultRequest)
-              : Effect.void,
-          );
-        // Records the answer once it comes, for a caller that stopped waiting.
-        // It passes the promotion gate on its own, as a start's answer does:
-        // it waits while a promotion freezes the controller, and writes
-        // nothing once it is sealed, where the new machine's boot ends the
-        // input as stranded.
-        const recordLater = Effect.sync(() =>
-          runInBackground(
-            absorbFailures(
-              "Recording a runner's late answer to an input failed",
-              Effect.flatMap(Fiber.join(answerFiber), (sent) =>
-                promotion.whenServingOr(Effect.asVoid(recordAnswer(sent)), () => Effect.void),
-              ),
+      // Records the answer once it comes, for a caller that stopped waiting.
+      // It passes the promotion gate on its own, as a start's answer does:
+      // it waits while a promotion freezes the controller, and writes
+      // nothing once it is sealed, where the new machine's boot ends the
+      // input as stranded.
+      const recordLater = Effect.sync(() =>
+        runInBackground(
+          absorbFailures(
+            "Recording a runner's late answer to an input failed",
+            Effect.flatMap(Fiber.join(answerFiber), (sent) =>
+              promotion.whenServingOr(Effect.asVoid(recordAnswer(sent)), () => Effect.void),
             ),
           ),
-        );
-        // The runner answers only after it has downloaded the input's images,
-        // so an input with images is given that download time on top.
-        const deadline = yield* SessionInputDeadline;
-        const callerDeadline =
-          row.attachments.length === 0
-            ? deadline
-            : Duration.sum(deadline, ATTACHMENT_DOWNLOAD_TIMEOUT);
-        // An answer in time is recorded here, under the caller's own admission
-        // at the promotion gate.
-        const recordedInTime = yield* restore(
-          Effect.timeoutOption(Fiber.join(answerFiber), callerDeadline),
-        ).pipe(
-          Effect.onInterrupt(() => recordLater),
-          Effect.flatMap((sent) =>
-            Option.isNone(sent)
-              ? Effect.as(recordLater, Option.none())
-              : Effect.map(recordAnswer(sent.value), Option.some),
-          ),
-        );
-        // Still on its way: answered as `queued`, as a repeat with a dedup
-        // key answers it, so no caller sends the input a second time.
-        if (Option.isNone(recordedInTime)) return { inputId: row.id, result: "queued" };
-        const recorded = recordedInTime.value;
-        switch (recorded._tag) {
-          case "delivered":
-            return { inputId: row.id, result: recorded.delivery };
-          case "notDelivered":
-            return yield* Effect.fail(createInvalidStateError(recorded.reason));
-          case "steerDeferred":
-            return { inputId: row.id, result: "queued" };
-          case "unconfirmed":
-            return yield* Effect.fail(createInvalidStateError(STEP_PROMPT_NOT_CONFIRMED));
-        }
-      }),
-    );
+        ),
+      );
+      // The runner answers only after it has downloaded the input's images,
+      // so an input with images is given that download time on top.
+      const deadline = yield* SessionInputDeadline;
+      const callerDeadline =
+        row.attachments.length === 0
+          ? deadline
+          : Duration.sum(deadline, ATTACHMENT_DOWNLOAD_TIMEOUT);
+      // An answer in time is recorded here, under the caller's own admission
+      // at the promotion gate.
+      const recordedInTime = yield* restore(
+        Effect.timeoutOption(Fiber.join(answerFiber), callerDeadline),
+      ).pipe(
+        Effect.onInterrupt(() => recordLater),
+        Effect.flatMap((sent) =>
+          Option.isNone(sent)
+            ? Effect.as(recordLater, Option.none())
+            : Effect.map(recordAnswer(sent.value), Option.some),
+        ),
+      );
+      // Still on its way: answered as `queued`, as a repeat with a dedup
+      // key answers it, so no caller sends the input a second time.
+      if (Option.isNone(recordedInTime)) return { inputId: row.id, result: "queued" };
+      const recorded = recordedInTime.value;
+      switch (recorded._tag) {
+        case "delivered":
+          return { inputId: row.id, result: recorded.delivery };
+        case "notDelivered":
+          return yield* Effect.fail(createInvalidStateError(recorded.reason));
+        case "steerDeferred":
+          return { inputId: row.id, result: "queued" };
+        case "unconfirmed":
+          return yield* Effect.fail(createInvalidStateError(STEP_PROMPT_NOT_CONFIRMED));
+      }
+    });
 
   /**
    * Builds the `continue` part of a resume spec: the native session to
@@ -571,6 +583,82 @@ const make = Effect.gen(function* () {
         () => Effect.void,
       ),
     );
+
+  /**
+   * Runs `claim`, which may claim an input, in a transaction, and delivers
+   * the row `claimedRow` picks from its result as `deliverClaimed` does.
+   * Returns the claim's result, and the delivery's outcome when a row was
+   * claimed.
+   *
+   * A request that claims a row and then calls `deliverClaimed` can be
+   * interrupted between the two, such as by a client that hangs up as the
+   * claim commits. The row then stays claimed and is never sent, and the
+   * session takes no other input until a restart cancels it (#917). Here
+   * nothing can interrupt the caller from the claim's commit until the wait
+   * for the runner's answer, and that wait's interrupt is handled as
+   * `deliverClaimed` handles it.
+   *
+   * An interrupt that arrives while the claim commits takes effect as the
+   * transaction returns, before the delivery starts. The row is then handed
+   * to `sendClaimed` on a fiber of this layer's own, as the flush at a
+   * turn's end hands it. That fiber passes the promotion gate on its own,
+   * and nobody waits for it. An interrupt before the commit rolls the claim
+   * back, and nothing is sent.
+   */
+  const claimAndDeliver = <A, E, R>(
+    claim: Effect.Effect<A, E, R>,
+    claimedRow: (result: A) => StoredInput | undefined,
+  ): Effect.Effect<
+    readonly [A, SessionInputOutcome | undefined],
+    E | InvalidState | NotFound | SqlError,
+    R
+  > =>
+    Effect.suspend(() => {
+      // Set only once the claim has committed.
+      let committed: StoredInput | undefined;
+      return Effect.uninterruptibleMask((restore) =>
+        restore(
+          withTransaction(
+            sql,
+            Effect.tap(claim, (result) => {
+              const row = claimedRow(result);
+              return row === undefined
+                ? Effect.void
+                : afterCommit(() => {
+                    committed = row;
+                  });
+            }),
+          ),
+        ).pipe(
+          Effect.onInterrupt(() => {
+            const row = committed;
+            return row === undefined
+              ? Effect.void
+              : Effect.sync(() =>
+                  runInBackground(
+                    absorbFailures("Could not deliver a session's input", sendClaimed(row)),
+                  ),
+                );
+          }),
+          Effect.flatMap(
+            (
+              result,
+            ): Effect.Effect<
+              readonly [A, SessionInputOutcome | undefined],
+              InvalidState | NotFound | SqlError
+            > => {
+              const row = claimedRow(result);
+              return row === undefined
+                ? Effect.succeed([result, undefined] as const)
+                : Effect.map(
+                    deliverClaimedWithin(row, restore),
+                    (outcome) => [result, outcome] as const,
+                  );
+            },
+          ),
+        ),
+      );
+    });
 
   /**
    * Delivers the queued inputs of a session, after some other caller stored
@@ -938,9 +1026,10 @@ const make = Effect.gen(function* () {
       // row: only one caller's conditional update still finds it waiting,
       // whatever the caller read before. The claimed row, not that earlier
       // read, is what gets sent, in case the input was edited in between.
-      const claimed = yield* sessions.claimInput(row.id);
-      if (Option.isNone(claimed)) return Option.none();
-      return Option.some(yield* deliverClaimed(claimed.value));
+      const [, delivered] = yield* claimAndDeliver(sessions.claimInput(row.id), (claimed) =>
+        Option.getOrUndefined(claimed),
+      );
+      return Option.fromUndefinedOr(delivered);
     });
 
   /**
@@ -1388,7 +1477,7 @@ const make = Effect.gen(function* () {
         // The key is looked up, the input stored and the key recorded in one
         // transaction. The controller has one writer, so two overlapping calls
         // with one key run one after the other, and the second finds the key.
-        const stored = yield* withTransaction(
+        const storing = withTransaction(
           sql,
           Effect.gen(function* () {
             if (dedupKey !== undefined) {
@@ -1436,12 +1525,16 @@ const make = Effect.gen(function* () {
             return { _tag: "created" as const, session, row };
           }),
         );
+        // An idle session's input is stored already claimed, and sent at once.
+        const [stored, delivered] = yield* claimAndDeliver(storing, (result) =>
+          result._tag === "created" && result.row.sentAt !== null ? result.row : undefined,
+        );
+        if (delivered !== undefined) return delivered;
         if (stored._tag === "existing") return yield* readInputOutcome(stored.inputId);
         const { session, row } = stored;
         // Outside the transaction: dispatch may send a frame to the runner,
         // and a transaction never waits on anything outside the database.
         if (session.status === "exited") yield* dispatch(session.runnerId);
-        if (row.sentAt !== null) return yield* deliverClaimed(row);
         // Only a busy session has a running turn to steer the input into; on
         // any other status the input is handled as if it were not steered.
         // `steerInto` claims the input before it sends it, so the flush at

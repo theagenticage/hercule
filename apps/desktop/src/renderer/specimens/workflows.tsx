@@ -30,6 +30,9 @@ await mountWorkflowsSpecimen(
     ...SPECIMEN_RECORDS,
     agentSessions: WORKFLOWS_RECORDS.agentSessions,
     plugins: WORKFLOWS_RECORDS.plugins,
+    // The one specimen whose sidebar counts new notifications, so the goldens
+    // draw the count once without moving every screen's sidebar.
+    unseenNotifications: 4,
   },
   WORKFLOWS_RECORDS,
   readListView(),

@@ -1,0 +1,125 @@
+/* An agent's row (agent-line-body.tsx), in the Thread Card and in the
+   Subagents pane alike: the mark of its model's maker (a subagent
+   of its thread's model has none, and its pip stands in the empty box) in a 16px box,
+   muted until the row is hovered, with the agent's state as a 6px pip on its
+   corner, cut out of the mark so it reads over it; the name,
+   which has the room first, up to two lines; its role label, which is cut before the name is; and
+   at the end what is not normal, or else the age. The pip never pulses
+   (spec 17 rule 2). */
+.agent-line-glyph {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-block: calc((1lh - 16px) / 2);
+  color: var(--muted);
+}
+.agent-line-glyph > svg {
+  opacity: 0.7;
+}
+.agent-line-glyph:not(:has(> svg)) > .agent-line-pip {
+  position: static;
+}
+/* The pip's ring is a cutout in the mark, not a stroke in a colour, so it
+   reads the same on the card, on a hovered row and in every theme. */
+.agent-line-glyph:has(.agent-line-pip) > svg {
+  mask-image: radial-gradient(circle at 15px 15px, transparent 4.5px, #000 4.6px);
+}
+.agent-line-pip {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.agent-line-pip[data-tone="live"] {
+  background: var(--live);
+}
+/* The ink of the "Question" or "Approval" beside it: marigold itself is too
+   light to read as a 6px dot on a light card. */
+.agent-line-pip[data-tone="need"] {
+  background: var(--attention-ink);
+}
+.agent-line-pip[data-tone="fail"] {
+  background: var(--fail);
+}
+.agent-line-text {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-start;
+  min-width: 0;
+}
+.agent-line-name {
+  display: -webkit-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* The role label (`.agent-line-mark`) starts from no width and takes only
+   the room the name leaves, so the name never gives up any of its width to
+   it: a shrink shared by weight, however lopsided, still took a fraction of a
+   pixel from the name and pushed its last word to a second line beside empty
+   room. The space before the label is its text's margin, not a gap, so it
+   goes with the label. Its gate, a box of no width and one line's height,
+   and its text, which never shrinks, sit in a line that wraps: with less room
+   than the text needs it drops to a second line, which the label's height
+   clips, so the label shows whole or not at all. */
+.agent-line-mark {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: 1lh;
+  overflow: clip;
+  color: var(--faint);
+  font-size: var(--t-12);
+  line-height: calc(var(--t-13) * 1.45);
+}
+.agent-line-gate {
+  flex: none;
+  width: 0;
+  height: 1lh;
+}
+.agent-line-mark-text {
+  flex: none;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.agent-line-tail {
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: flex-start;
+  height: 1lh;
+  gap: 8px;
+  margin-left: auto;
+}
+/* The model's short label (#1459), drawn only where two agents behind one
+   mark run different models. It is a family ("Opus") or a short name ("Opus
+   5.5"), so it fits; a longer one is cut rather than taking the name's room. */
+.agent-line-model {
+  max-width: 76px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-line-end {
+  color: var(--faint);
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.agent-line-end[data-tone="need"] {
+  color: var(--attention-ink);
+}
+.agent-line-end[data-tone="fail"] {
+  color: var(--fail-ink);
+}

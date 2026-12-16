@@ -12,7 +12,7 @@ const listConversationSessionKeys = (
   ids: ReadonlyArray<string>,
   conversationIds?: Readonly<Record<string, string | null>>,
 ) =>
-  buildQueryKeys("session", ids, conversationIds).filter(
+  buildQueryKeys("session", ids, { conversationIds }).filter(
     (key) => key[0] === queryKeys.conversationSession()[0],
   );
 
@@ -94,7 +94,7 @@ describe("buildQueryKeys", () => {
     for (const derived of [undefined, true] as const) {
       for (const ids of [[], ["t1"]]) {
         assert.isTrue(
-          buildQueryKeys("task", ids, undefined, derived).some((key) =>
+          buildQueryKeys("task", ids, { derived }).some((key) =>
             isPrefixOf(key, queryKeys.mergeCheck("a", "b")),
           ),
         );
@@ -109,7 +109,7 @@ describe("buildQueryKeys", () => {
         buildQueryKeys("task", ids).some((key) => isPrefixOf(key, queryKeys.taskAttention())),
       );
       assert.isFalse(
-        buildQueryKeys("task", ids, undefined, true).some((key) =>
+        buildQueryKeys("task", ids, { derived: true }).some((key) =>
           isPrefixOf(key, queryKeys.taskAttention()),
         ),
       );
@@ -118,16 +118,57 @@ describe("buildQueryKeys", () => {
       );
     }
 
-    assert.deepStrictEqual(buildQueryKeys("task", [], undefined, true), [
+    assert.deepStrictEqual(buildQueryKeys("task", [], { derived: true }), [
       queryKeys.workBoard(),
       queryKeys.mergeCheck(),
     ]);
-    assert.deepStrictEqual(buildQueryKeys("task", ["t1", "t2"], undefined, true), [
+    assert.deepStrictEqual(buildQueryKeys("task", ["t1", "t2"], { derived: true }), [
       queryKeys.workBoard(),
       queryKeys.taskDetail("t1"),
       queryKeys.taskDetail("t2"),
       queryKeys.mergeCheck(),
     ]);
+  });
+
+  it("reads the Tasks' own reads, and nothing of the Inbox or the entities, for a Task that links nothing", () => {
+    const keys = buildQueryKeys("task", ["t1"], { kind: "created", linksNothing: true });
+    const reads = (read: LiveQueryKey) => keys.some((key) => isPrefixOf(key, read));
+    for (const read of [
+      queryKeys.workBoard(),
+      queryKeys.taskAttention(),
+      queryKeys.tasks({ status: ["open"] }),
+      queryKeys.taskDetail("t1"),
+      queryKeys.mergeCheck("t1", "t2"),
+    ]) {
+      assert.isTrue(reads(read), JSON.stringify(read));
+    }
+    for (const read of [
+      queryKeys.inbox({ list: { savedQuery: "waits" } }),
+      queryKeys.inboxCount(),
+      queryKeys.inboxOutline(),
+      queryKeys.externalEntity("e1"),
+      queryKeys.taskLinkedEntities("t1"),
+      queryKeys.entitySuggestions(),
+      queryKeys.taskDetail("t2"),
+    ]) {
+      assert.isFalse(reads(read), JSON.stringify(read));
+    }
+  });
+
+  it("lets derived decide a Task push that is marked both, and reads linksNothing on no other topic", () => {
+    assert.deepStrictEqual(
+      buildQueryKeys("task", ["t1"], { kind: "updated", derived: true, linksNothing: true }),
+      buildQueryKeys("task", ["t1"], { kind: "updated", derived: true }),
+    );
+    const countsOnly = {
+      kind: "updated",
+      conversationIds: { s1: null },
+      countsOnly: true,
+    } as const;
+    assert.deepStrictEqual(
+      buildQueryKeys("session", ["s1"], { ...countsOnly, linksNothing: true }),
+      buildQueryKeys("session", ["s1"], countsOnly),
+    );
   });
 
   it("maps exact Inbox, entity pane, signal, connection, and plugin invalidation sets", () => {
@@ -270,7 +311,7 @@ describe("buildQueryKeys", () => {
 
     for (const row of rows) {
       assert.deepStrictEqual(
-        buildQueryKeys(row.topic, row.ids, undefined, row.derived),
+        buildQueryKeys(row.topic, row.ids, { derived: row.derived }),
         row.keys,
         row.name,
       );
@@ -337,7 +378,7 @@ describe("buildQueryKeys", () => {
       assert.isFalse(wfNamed.some((read) => isPrefixOf(read, key)));
     }
 
-    const wfDerived = buildQueryKeys("workflow", ["w1"], undefined, true);
+    const wfDerived = buildQueryKeys("workflow", ["w1"], { derived: true });
     assert.deepStrictEqual(wfDerived, [
       queryKeys.workflows(),
       queryKeys.workflow("w1"),
@@ -425,7 +466,7 @@ describe("buildQueryKeys", () => {
     const sender = queryKeys.sender("s1");
     for (const topic of MUTABLE_LIVE_TOPICS) {
       for (const ids of [[], ["s1"]]) {
-        const pushed = buildQueryKeys(topic, ids, { s1: "c1" });
+        const pushed = buildQueryKeys(topic, ids, { conversationIds: { s1: "c1" } });
         assert.deepStrictEqual(
           pushed.filter((key) => isPrefixOf(key, runningTurn)),
           [],
@@ -476,23 +517,23 @@ describe("buildQueryKeys", () => {
   });
 
   it("invalidates mcpServer pages and only refreshes projects/settings on delete", () => {
-    const updated = buildQueryKeys("mcpServer", ["a"], undefined, undefined, "updated");
+    const updated = buildQueryKeys("mcpServer", ["a"], { kind: "updated" });
     assert.deepStrictEqual(updated, [queryKeys.mcpServers(), queryKeys.mcpServer("a")]);
     assert.isFalse(updated.some((key) => isPrefixOf(key, queryKeys.mcpServer("b"))));
-    assert.deepStrictEqual(buildQueryKeys("mcpServer", [], undefined, undefined, "updated"), [
+    assert.deepStrictEqual(buildQueryKeys("mcpServer", [], { kind: "updated" }), [
       queryKeys.mcpServers(),
       queryKeys.mcpServer(),
     ]);
 
     for (const kind of ["updated", "created", undefined] as const) {
       for (const ids of [["a"], []]) {
-        const keys = buildQueryKeys("mcpServer", ids, undefined, undefined, kind);
+        const keys = buildQueryKeys("mcpServer", ids, { kind });
         assert.isFalse(keys.some((key) => isPrefixOf(key, queryKeys.project("p1"))));
         assert.isFalse(keys.some((key) => isPrefixOf(key, queryKeys.settings())));
       }
     }
 
-    const deleted = buildQueryKeys("mcpServer", ["a"], undefined, undefined, "deleted");
+    const deleted = buildQueryKeys("mcpServer", ["a"], { kind: "deleted" });
     assert.isTrue(deleted.some((key) => isPrefixOf(key, queryKeys.project("p1"))));
     assert.isTrue(deleted.some((key) => isPrefixOf(key, queryKeys.settings())));
   });
