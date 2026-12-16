@@ -19,12 +19,14 @@ import okhttp3.OkHttpClient
  * in [scope], so [close] stops all of it at once.
  *
  * Creating one starts the store, which starts the live connection. [recommendSnackbarTimeout] is
- * how long the system's accessibility settings ask a snackbar to show ([RowActions]).
+ * how long the system's accessibility settings ask a snackbar to show ([RowActions]), and [log]
+ * takes the store's lines about reads that failed.
  */
 class ControllerClient(
     val credentials: StoredCredentials,
     httpClient: OkHttpClient,
     recommendSnackbarTimeout: (base: Duration, hasUndo: Boolean) -> Duration,
+    log: (String) -> Unit,
 ) {
     /** The scope every coroutine of the signed-in app runs in, the alert pipeline among them. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -36,7 +38,7 @@ class ControllerClient(
     val live = LiveConnection(api, httpClient, scope)
 
     /** The lists the screens and the alerts read. */
-    val store = ControllerStore(api, live, scope).apply { start() }
+    val store = ControllerStore(api, live, scope, log).apply { start() }
 
     /** The row actions and the app's snackbar, which go with this sign-in's [store]. */
     val rowActions = RowActions(

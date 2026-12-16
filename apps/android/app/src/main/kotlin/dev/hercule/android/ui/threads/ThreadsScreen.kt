@@ -799,7 +799,7 @@ private fun StatusWord(text: String) {
 internal const val TABULAR_FIGURES = "tnum"
 
 /** The book's look for the assistant every new install starts with, named Hercule: crew.js `CAST.Hercule`. */
-private val FirstAssistantLook = Look(Hue.Sky, BodyShape.Round, listOf(Accessory.Tache, Accessory.Homburg), headwear = null)
+internal val FirstAssistantLook = Look(Hue.Sky, BodyShape.Round, listOf(Accessory.Tache, Accessory.Homburg), headwear = null)
 
 /**
  * Draws the empty state, the book's `.empty`: Hercule asleep, and one calm line where the list

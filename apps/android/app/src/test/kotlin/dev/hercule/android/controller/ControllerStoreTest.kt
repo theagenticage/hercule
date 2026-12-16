@@ -4,6 +4,7 @@ import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.ConversationSenderRole
 import dev.hercule.android.wire.Invalidate
 import dev.hercule.android.wire.InvalidateKind
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -58,11 +59,16 @@ class ControllerStoreTest {
     // Holds back the reply to s1's mark through 09:05 until a test lets it through.
     private val s1SeenReplyReleased = CountDownLatch(1)
 
+    // The replies that take the place of the usual ones, by path. A test sets it to fail a read.
+    @Volatile
+    private var failingReplies: Map<String, MockResponse> = emptyMap()
+
     @After
     fun stopController() = controller.close()
 
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val url = request.url
+        failingReplies[url.encodedPath]?.let { return it }
         when (url.encodedPath) {
             "/api/v1/sessions/s-gone" ->
                 return MockResponse.Builder().code(404).body("""{"error":{"code":"not_found","message":"No such session."}}""").build()
@@ -93,10 +99,10 @@ class ControllerStoreTest {
         return MockResponse.Builder().body(body).build()
     }
 
-    private fun TestScope.buildStore(api: ControllerApi = controller.buildApi()): ControllerStore {
+    private fun TestScope.buildStore(api: ControllerApi = controller.buildApi(), log: (String) -> Unit = {}): ControllerStore {
         val scope = buildSignallingScope()
         val live = LiveConnection(api, OkHttpClient(), scope, testScheduler.timeSource, random = { 0.0 })
-        return ControllerStore(api, live, scope)
+        return ControllerStore(api, live, scope, log)
     }
 
     /** Takes [count] subscribe requests from [socket] and returns their request ids by topic. */
@@ -236,6 +242,75 @@ class ControllerStoreTest {
         val presentation = awaitValue { store.presentation.value }
         assertEquals(listOf("s1"), presentation.sessions.map { it.id })
         assertEquals(listOf("s1"), presentation.groupRows.map { it.leadId })
+    }
+
+    @Test
+    fun `a first read that fails says why and is logged without details, and a retry reads it again`() = runTest {
+        failingReplies = mapOf(
+            "/api/v1/sessions" to MockResponse.Builder().code(400)
+                .body("""{"error":{"code":"validation","message":"The query string is not valid.","details":{"issues":[{"path":["doneSince"],"message":"private detail"}]}}}""")
+                .build(),
+            "/api/v1/projects" to MockResponse.Builder().code(503).body("not json").build(),
+        )
+        val logged = CopyOnWriteArrayList<String>()
+        val store = buildStore(log = logged::add)
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+
+        val failures = awaitValue { store.readFailures.value.takeIf { it.size == 2 } }
+        assertEquals(
+            mapOf(
+                StoreList.Projects to "The controller answered HTTP 503 without an error body.",
+                StoreList.Sessions to "The query string is not valid.",
+            ),
+            failures,
+        )
+        assertEquals(
+            setOf(
+                "Reading the projects failed: internal: The controller answered HTTP 503 without an error body.",
+                "Reading the sessions failed: validation: The query string is not valid.",
+            ),
+            logged.toSet(),
+        )
+        assertEquals(null, store.sessions.value)
+        assertEquals(null, store.projects.value)
+
+        failingReplies = emptyMap()
+        store.retryFailedReads()
+
+        assertEquals(listOf("s1"), awaitValue { store.sessions.value }.map { it.id })
+        awaitValue { store.projects.value }
+        assertEquals(emptyMap(), store.readFailures.value)
+    }
+
+    @Test
+    fun `a list whose read fails after it was read keeps what it held`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value }
+
+        failingReplies = mapOf("/api/v1/sessions" to MockResponse.Builder().code(500).body("""{"error":{"code":"internal","message":"The controller failed."}}""").build())
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+
+        awaitValue { store.readFailures.value[StoreList.Sessions] }
+        assertEquals(listOf("s1"), store.sessions.value!!.map { it.id })
+    }
+
+    @Test
+    fun `an answer that does not decode is logged without any of its text`() = runTest {
+        failingReplies = mapOf("/api/v1/runners" to MockResponse.Builder().body("""{"items":"token-1234"}""").build())
+        val logged = CopyOnWriteArrayList<String>()
+        val store = buildStore(log = logged::add)
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("runner"), NOTHING_CHANGED))
+
+        assertEquals(
+            "The controller's answer could not be read. Updating the app may help.",
+            awaitValue { store.readFailures.value[StoreList.Runners] },
+        )
+        val line = logged.single()
+        assertEquals(true, line.startsWith("Reading the runners failed: ") && "token-1234" !in line, line)
     }
 
     @Test

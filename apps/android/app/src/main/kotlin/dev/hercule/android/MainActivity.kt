@@ -45,6 +45,7 @@ import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.BureauTheme
+import dev.hercule.android.ui.ReadFailedScreen
 import dev.hercule.android.ui.ShowCallFailures
 import dev.hercule.android.ui.ShownSnackbar
 import dev.hercule.android.ui.SnackbarHost
@@ -314,10 +315,16 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
             entry<Destination.Office> {
                 val viewModel = viewModel { OfficeViewModel(graph) }
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                val readFailure by viewModel.readFailure.collectAsStateWithLifecycle()
                 ShowCallFailures(viewModel.calls)
                 val office = state
+                val failure = readFailure
                 if (office == null) {
-                    BlankPage()
+                    if (failure == null) {
+                        BlankPage()
+                    } else {
+                        ReadFailedScreen("Office", "The Office could not be loaded", Tab.Office, failure, viewModel::retry, selectTab)
+                    }
                 } else {
                     OfficeScreen(
                         office,
@@ -340,10 +347,16 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
             entry<Destination.Threads> {
                 val viewModel = viewModel { ThreadsViewModel(graph.client, Clock.System) }
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                val readFailure by viewModel.readFailure.collectAsStateWithLifecycle()
                 ShowCallFailures(viewModel.calls)
                 val threads = state
+                val failure = readFailure
                 if (threads == null) {
-                    BlankPage()
+                    if (failure == null) {
+                        BlankPage()
+                    } else {
+                        ReadFailedScreen("Threads", "Your threads could not be loaded", Tab.Threads, failure, viewModel::retry, selectTab)
+                    }
                 } else {
                     ThreadsScreen(
                         threads,

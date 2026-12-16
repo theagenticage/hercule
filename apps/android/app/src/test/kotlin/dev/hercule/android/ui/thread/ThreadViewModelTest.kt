@@ -453,7 +453,7 @@ class ThreadViewModelTest {
                 }
             })
             .build()
-        return ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), httpClient, recommendSnackbarTimeout = { base, _ -> base }).also { startedClient = it }
+        return ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), httpClient, recommendSnackbarTimeout = { base, _ -> base }, log = {}).also { startedClient = it }
     }
 
     @Test
