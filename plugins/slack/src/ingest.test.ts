@@ -322,6 +322,51 @@ describe("what is not a mention of the user", () => {
     ));
 });
 
+describe("an event Slack does not deliver for the user's own installation", () => {
+  const mention: FakeMessage = {
+    channel: INCIDENT.id,
+    ts: tsAt(1),
+    user: JUN.id,
+    text: `<@${ADA.id}> secret rollback plan`,
+  };
+  const others: ReadonlyArray<{
+    readonly name: string;
+    readonly authorizations: ReadonlyArray<unknown> | null;
+  }> = [
+    { name: "no installation named", authorizations: null },
+    { name: "an empty list", authorizations: [] },
+    {
+      name: "the user's id on a bot's installation",
+      authorizations: [{ team_id: TEAM, user_id: ADA.id, is_bot: true }],
+    },
+    {
+      name: "another person who installed the same app",
+      authorizations: [{ team_id: TEAM, user_id: MARTA.id, is_bot: false }],
+    },
+    {
+      name: "the user in another workspace",
+      authorizations: [{ team_id: "T0OTHER", user_id: ADA.id, is_bot: false }],
+    },
+  ];
+
+  for (const { name, authorizations } of others) {
+    it(`is dropped unread, and the Connection warns: ${name}`, () =>
+      withOpenHandle(({ slack, harness, post, poll }) =>
+        Effect.gen(function* () {
+          yield* post(mention, { authorizations });
+          expect(listKept(harness)).toEqual([]);
+          const result = yield* poll();
+          expect(Result.isSuccess(result) && result.success.sourceWarning).toContain(
+            "Slack has sent events for another workspace or person",
+          );
+          expect(harness.events).toEqual([]);
+          expect(slack.calls.map(({ method }) => method)).toEqual(["apps.connections.open"]);
+          expect(JSON.stringify([...harness.state.values()])).not.toContain("secret");
+        }),
+      ));
+  }
+});
+
 describe("the user's reply", () => {
   const mention: FakeMessage = {
     channel: LAUNCH.id,

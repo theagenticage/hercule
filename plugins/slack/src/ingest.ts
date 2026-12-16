@@ -174,39 +174,64 @@ const Pending = Schema.Union([PendingMention, PendingReply]);
 
 type Pending = Schema.Schema.Type<typeof Pending>;
 
-/** The fields of an Events API message event that `accept` reads. */
-const EventCallback = Schema.Struct({
+/**
+ * The envelope of an Events API event: the workspace it came from, and the
+ * installation it is delivered for. Slack names one installer who can see the
+ * event in `authorizations`; when several people installed the same app, it
+ * may name another of them.
+ */
+const EventEnvelope = Schema.Struct({
   team_id: Schema.String,
   authorizations: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ user_id: Schema.optionalKey(Schema.String) })),
+    Schema.Array(
+      Schema.Struct({
+        team_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        user_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        is_bot: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
   ),
-  event: Schema.Struct({
-    type: Schema.String,
-    subtype: Schema.optionalKey(Schema.String),
-    channel: Schema.optionalKey(Schema.String),
-    channel_type: Schema.optionalKey(Schema.String),
-    user: Schema.optionalKey(Schema.String),
-    bot_id: Schema.optionalKey(Schema.String),
-    text: Schema.optionalKey(Schema.String),
-    ts: Schema.optionalKey(Schema.String),
-    thread_ts: Schema.optionalKey(Schema.String),
-  }),
 });
 
-const decodeEventCallback = Schema.decodeUnknownOption(EventCallback);
+/** The fields of an Events API message event that `accept` reads. */
+const MessageEvent = Schema.Struct({
+  type: Schema.String,
+  subtype: Schema.optionalKey(Schema.String),
+  channel: Schema.optionalKey(Schema.String),
+  channel_type: Schema.optionalKey(Schema.String),
+  user: Schema.optionalKey(Schema.String),
+  bot_id: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(Schema.String),
+  ts: Schema.optionalKey(Schema.String),
+  thread_ts: Schema.optionalKey(Schema.String),
+});
+
+const decodeEventEnvelope = Schema.decodeUnknownOption(EventEnvelope);
+
+const decodeMessageEvent = Schema.decodeUnknownOption(Schema.Struct({ event: MessageEvent }));
 
 /**
  * Returns what to keep of one pushed event: a mention, a reply, `foreign` for
- * an event of another workspace or another user, or nothing.
+ * an event that is not plainly this user's, or nothing.
+ *
+ * An event is the user's only when it comes from the Connection's workspace
+ * and Slack delivers it for the user's own installation: a person, not a bot,
+ * in that workspace. Anything else is `foreign`, read no further, so a direct
+ * message between two other people on a shared installation never reaches
+ * the user's Inbox.
  */
 export const sortEvent = (me: Me, payload: unknown): Pending | "foreign" | undefined => {
-  const decoded = Option.getOrUndefined(decodeEventCallback(payload));
+  const envelope = Option.getOrUndefined(decodeEventEnvelope(payload));
+  if (envelope === undefined) return undefined;
+  const mine =
+    envelope.team_id === me.team &&
+    (envelope.authorizations ?? []).some(
+      ({ team_id, user_id, is_bot }) =>
+        team_id === me.team && user_id === me.user && is_bot !== true,
+    );
+  if (!mine) return "foreign";
+  const decoded = Option.getOrUndefined(decodeMessageEvent(payload));
   if (decoded === undefined) return undefined;
-  if (decoded.team_id !== me.team) return "foreign";
-  const authorizations = decoded.authorizations ?? [];
-  if (authorizations.length > 0 && !authorizations.some(({ user_id }) => user_id === me.user)) {
-    return "foreign";
-  }
   const { event } = decoded;
   if (event.type !== "message" || event.bot_id !== undefined) return undefined;
   // A reply also sent to the channel is still a message; edits, joins and the like are not.

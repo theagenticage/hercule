@@ -304,12 +304,17 @@ export const buildFakeSlack = (messages: Array<FakeMessage> = []): FakeSlack => 
 
 /**
  * Returns the Events API payload Slack pushes for `message`, as the user
- * events of Ada's install deliver it. `team` and `authorizedUser` stand in for
- * an event that is not this Connection's.
+ * events of Ada's install deliver it, in the shape Slack documents. `team`,
+ * `authorizedUser` and `authorizations` stand in for an event that is not
+ * this Connection's; `authorizations: null` leaves the field out.
  */
 export const buildMessageEvent = (
   message: FakeMessage,
-  options: { readonly team?: string; readonly authorizedUser?: string } = {},
+  options: {
+    readonly team?: string;
+    readonly authorizedUser?: string;
+    readonly authorizations?: ReadonlyArray<unknown> | null;
+  } = {},
 ): unknown => ({
   token: "unused-verification-token",
   team_id: options.team ?? TEAM,
@@ -317,9 +322,19 @@ export const buildMessageEvent = (
   type: "event_callback",
   event_id: `Ev${message.ts.replace(".", "")}`,
   event_time: Math.floor(Number(message.ts)),
-  authorizations: [
-    { team_id: options.team ?? TEAM, user_id: options.authorizedUser ?? ADA.id, is_bot: false },
-  ],
+  ...(options.authorizations === null
+    ? {}
+    : {
+        authorizations: options.authorizations ?? [
+          {
+            enterprise_id: null,
+            team_id: options.team ?? TEAM,
+            user_id: options.authorizedUser ?? ADA.id,
+            is_bot: false,
+            is_enterprise_install: false,
+          },
+        ],
+      }),
   event: {
     type: "message",
     channel: message.channel,
