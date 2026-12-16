@@ -8,28 +8,38 @@
  * fallback throttle (about 300 ms), which is idle time the user waits through.
  * Here a loaded surface renders in the very commit that opens the tab, and a
  * surface still loading shows nothing and renders as soon as it has loaded.
+ *
+ * A load that fails is returned to the caller rather than thrown, so the pane
+ * can show the failure in place of the surface while the thread beside it
+ * keeps working. A thrown error would reach the route's failure screen and
+ * take the thread with it.
  */
 import { useEffect, useSyncExternalStore } from "react";
 
-/** Where a surface's load stands: absent until it settles. */
-type LoadState<T> =
+/** Where the load of a surface's code stands. */
+export type SurfaceLoad<T> =
+  | { readonly status: "loading" }
   | { readonly status: "loaded"; readonly value: T }
   | { readonly status: "failed"; readonly error: unknown };
 
+const LOADING: SurfaceLoad<never> = { status: "loading" };
+
 /**
- * Returns a hook that gives the value `load` loads, or undefined while it
- * loads, and starts the load on the first mount. `load` is called once, the
- * first time any component using the hook mounts, and every tab that shows
- * the surface shares its result. A load that failed throws its error from
- * the hook, so the nearest error boundary shows it, as a failed `React.lazy`
- * does. The load is never tried again, so a failed load stays failed until
- * the app reloads.
+ * Returns a hook that gives where the load of `load`'s value stands, and
+ * starts the load on the first mount. `load` is called once, the first time
+ * any component using the hook mounts, and every tab that shows the surface
+ * shares its result.
+ *
+ * The load is never tried again: Chromium keeps a dynamic import that failed
+ * and fails every later import of the same module without fetching it, until
+ * the page reloads. So a failed load stays failed until the window reloads
+ * (`reloadOnScreen`).
  */
-export function createSurfaceLoader<T>(load: () => Promise<T>): () => T | undefined {
-  let state: LoadState<T> | undefined;
+export function createSurfaceLoader<T>(load: () => Promise<T>): () => SurfaceLoad<T> {
+  let state: SurfaceLoad<T> = LOADING;
   let promise: Promise<void> | undefined;
   const listeners = new Set<() => void>();
-  const settle = (next: LoadState<T>): void => {
+  const settle = (next: SurfaceLoad<T>): void => {
     state = next;
     for (const listener of listeners) listener();
   };
@@ -37,7 +47,7 @@ export function createSurfaceLoader<T>(load: () => Promise<T>): () => T | undefi
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  const read = (): LoadState<T> | undefined => state;
+  const read = (): SurfaceLoad<T> => state;
   const start = (): void => {
     promise ??= load().then(
       (value) => settle({ status: "loaded", value }),
@@ -47,7 +57,6 @@ export function createSurfaceLoader<T>(load: () => Promise<T>): () => T | undefi
   return function useSurface() {
     const current = useSyncExternalStore(subscribe, read);
     useEffect(start, []);
-    if (current?.status === "failed") throw current.error;
-    return current?.value;
+    return current;
   };
 }

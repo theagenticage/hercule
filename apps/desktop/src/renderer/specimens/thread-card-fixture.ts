@@ -23,6 +23,7 @@ import type { SidebarRecords, ThreadScreenRecords } from "./shell-page";
 import {
   buildSpecimenProviderAccount,
   buildSpecimenSession,
+  CLAUDE_OPUS,
   CLAUDE_SONNET,
   GPT,
   SPECIMEN_NOW,
@@ -239,7 +240,7 @@ const OTHER_THREADS: readonly Session[] = [
     projectId: "p-webshop",
     taskId: TASK_ID,
     minutesAgo: 30,
-    model: CLAUDE_SONNET,
+    model: CLAUDE_OPUS,
     subagentCounts: { total: 2, running: 0 },
   }),
   buildSpecimenSession({
@@ -297,7 +298,11 @@ export const CARD_RECORDS: SidebarRecords = {
   userSettings: { "github.defaultConnectionId": PERSONAL_ACCOUNT.id },
 };
 
-/** The Fix thread on the Task, with everything it links. */
+/**
+ * The Fix thread on the Task, with everything it links. Its finished subagent
+ * ran on Haiku (thread-fixture.ts), so its row draws its own mark and names
+ * the model.
+ */
 export const CARD_THREAD: ThreadScreenRecords = {
   ...FIX_THREAD_WITH_SUBAGENTS,
   session: CARD_SESSION,

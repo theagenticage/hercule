@@ -63,8 +63,12 @@ function RunnerPage(): JSX.Element {
   // waiting time counts up on its own, as it does in a thread row.
   const now = useMinuteClock();
 
+  // Keyed by the runner, so moving straight to another runner's page starts
+  // fresh: an unsaved edit, an open retire question or a sign-in in progress
+  // belongs to the runner it was made on, and Save or Confirm would otherwise
+  // send it to the next one.
   return (
-    <div className="flex flex-col gap-4">
+    <div key={runner.id} className="flex flex-col gap-4">
       <Link to="/fleet" className="text-fine text-muted hover:text-ink">
         ← Fleet
       </Link>
