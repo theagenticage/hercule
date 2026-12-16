@@ -318,6 +318,7 @@ export function RunFacts({
       {workspaceLabel === undefined ? null : (
         <Fact
           term="Workspace"
+          isWrapping
           title={
             workspaceNote === undefined ? workspaceLabel : `${workspaceLabel} · ${workspaceNote}`
           }

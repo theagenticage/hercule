@@ -79,10 +79,28 @@
   white-space: nowrap;
 }
 /* A fact that must be read whole, such as why a step waits and what to do
-   about it, wraps instead. */
+   about it, wraps instead. It clips nothing, so the focus ring of an action
+   in it shows on all four sides, and a word longer than the line, such as a
+   long branch, breaks rather than running out of the row. */
 .run-facts dd.is-wrapping {
+  overflow: visible;
+  overflow-wrap: anywhere;
   white-space: normal;
   text-wrap: pretty;
+}
+/* An action after a fact's words, such as Delete workspace…, keeps its label
+   on one line and room around it: a box 2px shorter than the line and 2px
+   wider on each side, with the ring on its edge, so the ring clears the word
+   before it and the lines above and below, also where the action starts a
+   line. */
+.run-facts .fact-action {
+  margin-left: 2px;
+  padding: 0 2px;
+  line-height: var(--line-16);
+  white-space: nowrap;
+}
+.run-facts .fact-action:focus-visible {
+  outline-offset: 0;
 }
 .run-inputs:not(.run-facts) dd,
 .run-facts dd.is-code {
