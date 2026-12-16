@@ -151,6 +151,7 @@ private fun ContextFold(context: PromptContextBlock) {
             .offset(x = 6.dp)
             .height(24.dp)
             .clip(RoundedCornerShape(BureauScales.rXs))
+            .keepInPlaceWhenToggled(open)
             .clickable(role = Role.Button, onClickLabel = if (open) "Hide the context" else "Show the context") { open = !open }
             .padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),

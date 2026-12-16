@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +76,7 @@ import dev.hercule.android.ui.Composer
 import dev.hercule.android.ui.Hairline
 import dev.hercule.android.ui.IconButton
 import dev.hercule.android.ui.InlineCodeStyle
+import dev.hercule.android.ui.LocalToggleList
 import dev.hercule.android.ui.NavBar
 import dev.hercule.android.ui.SnackbarAbove
 import dev.hercule.android.ui.TextRun
@@ -84,6 +86,7 @@ import dev.hercule.android.ui.bureauColors
 import dev.hercule.android.ui.formatClockTime
 import dev.hercule.android.threads.MessageSender
 import dev.hercule.android.threads.SenderLink
+import dev.hercule.android.ui.keepInPlaceWhenToggled
 import dev.hercule.android.ui.markdown.ParsedMessage
 import dev.hercule.android.ui.markdown.buildDocumentKey
 import dev.hercule.android.ui.rememberListStateFollowingNewest
@@ -342,36 +345,40 @@ private fun ThreadHead(state: ThreadUiState) {
 private fun Transcript(state: ThreadUiState, onOpenSender: (SenderLink) -> Unit, modifier: Modifier) {
     var opened by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val newestBlock = state.blocks.lastOrNull()
-    LazyColumn(
-        modifier,
-        rememberListStateFollowingNewest(newestBlock?.key, addedByUser = newestBlock is UserBlock),
-        reverseLayout = true,
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        // A row is reused only for a block of its own kind, whose composition has the same shape.
-        items(state.blocks.asReversed(), key = { it.key }, contentType = { it::class }) { block ->
-            // Each row gets only the values it draws, so a streamed token redraws the one block
-            // that changed, and the minute tick redraws only the rows that show an age.
-            val usesNow = block is WorkBlock || block is WaitingBlock
-            // Each row draws on a layer of its own, so scrolling moves the layers and a row that
-            // changed records its drawing again without the rows around it.
-            Box(Modifier.graphicsLayer()) {
-                TranscriptRow(
-                    block,
-                    state.documents[block.key],
-                    state.documentCache,
-                    state.sessionId,
-                    state.face,
-                    state.title,
-                    state.zone,
-                    sender = (block as? UserBlock)?.senderSessionId?.let { state.senders[it] ?: MessageSender.Unread } ?: MessageSender.Owner,
-                    onOpenSender = onOpenSender,
-                    now = if (usesNow) state.now else null,
-                    // Worked out again only when the opened keys or the block change, not on a token.
-                    openKeys = remember(opened, block) { (block as? WorkBlock)?.let { readOpenKeys(it, opened) } ?: emptySet() },
-                    onToggle = { key -> opened = if (key in opened) opened - key else opened + key },
-                )
+    val list = rememberListStateFollowingNewest(newestBlock?.key, addedByUser = newestBlock is UserBlock)
+    // A toggle the user taps stays under the finger while what it opens grows its row.
+    CompositionLocalProvider(LocalToggleList provides list) {
+        LazyColumn(
+            modifier,
+            list,
+            reverseLayout = true,
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            // A row is reused only for a block of its own kind, whose composition has the same shape.
+            items(state.blocks.asReversed(), key = { it.key }, contentType = { it::class }) { block ->
+                // Each row gets only the values it draws, so a streamed token redraws the one block
+                // that changed, and the minute tick redraws only the rows that show an age.
+                val usesNow = block is WorkBlock || block is WaitingBlock
+                // Each row draws on a layer of its own, so scrolling moves the layers and a row that
+                // changed records its drawing again without the rows around it.
+                Box(Modifier.graphicsLayer()) {
+                    TranscriptRow(
+                        block,
+                        state.documents[block.key],
+                        state.documentCache,
+                        state.sessionId,
+                        state.face,
+                        state.title,
+                        state.zone,
+                        sender = (block as? UserBlock)?.senderSessionId?.let { state.senders[it] ?: MessageSender.Unread } ?: MessageSender.Owner,
+                        onOpenSender = onOpenSender,
+                        now = if (usesNow) state.now else null,
+                        // Worked out again only when the opened keys or the block change, not on a token.
+                        openKeys = remember(opened, block) { (block as? WorkBlock)?.let { readOpenKeys(it, opened) } ?: emptySet() },
+                        onToggle = { key -> opened = if (key in opened) opened - key else opened + key },
+                    )
+                }
             }
         }
     }
@@ -481,7 +488,7 @@ private fun WorkDivider(block: WorkBlock, now: Instant, openKeys: Set<String>, o
     val what = if (block.reasoningOnly) "thinking" else "steps"
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (open) "Hide the $what" else "Show the $what", onClick = { onToggle(block.key) }),
+            Modifier.fillMaxWidth().keepInPlaceWhenToggled(open).clickable(role = Role.Button, onClickLabel = if (open) "Hide the $what" else "Show the $what", onClick = { onToggle(block.key) }),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -573,7 +580,7 @@ private fun WorkItemRow(item: WorkItem, open: Boolean, onToggle: () -> Unit) {
     // Only reasoning with text is drawn, so every reasoning row has something to open.
     val canOpen = item.kind == ItemKind.Reasoning
     val rowModifier = if (canOpen) {
-        Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Hide the thinking" else "Show the thinking", onClick = onToggle)
+        Modifier.keepInPlaceWhenToggled(open).clickable(role = Role.Button, onClickLabel = if (open) "Hide the thinking" else "Show the thinking", onClick = onToggle)
     } else {
         Modifier
     }
