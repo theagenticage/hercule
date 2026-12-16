@@ -24,6 +24,7 @@ import type {
   ReviewCommentCreateInput,
   ReviewCommentUpdateInput,
 } from "@hercule/contract";
+import { useAwaitingFirstPush } from "../../app/live-invalidation";
 import { reviewCommentsQuery } from "../../app/screen-queries";
 import { useDocumentVisible } from "../use-document-visible";
 
@@ -66,9 +67,10 @@ export interface NextMessageComments {
   /** Whether a write to the thread's comments runs, which Send waits for. */
   readonly writing: boolean;
   /**
-   * Whether the thread's comments have been read, so `included` is the list
-   * as the controller has it, not an empty list that stands in for one not
-   * read yet. Send waits for it. Always true for a draft.
+   * Whether the thread's comments are read and current, so `included` is the
+   * list as the controller has it: not an empty list that stands in for one
+   * not read yet, nor a read a push has marked stale. Send waits for it.
+   * Always true for a draft.
    */
   readonly read: boolean;
   /** Why the last read of the comments failed, or null. */
@@ -83,19 +85,31 @@ export interface NextMessageComments {
  * null), reads nothing and carries none.
  */
 export function useNextMessageComments(sessionId: string | null): NextMessageComments {
-  const { client } = useRouteContext({ from: "/_shell" });
+  const { client, live } = useRouteContext({ from: "/_shell" });
   const visible = useDocumentVisible();
   const comments = useQuery({
     ...reviewCommentsQuery(client, sessionId ?? ""),
     select: listIncludedComments,
     enabled: sessionId !== null,
     subscribed: visible,
+    // Stale only once a push or a write marks the list so, not as soon as it
+    // is read: `isStale` then says the list may miss a change. This observer
+    // alone; the others keep reading the list again when they mount.
+    staleTime: Infinity,
   });
+  // The thread reads its comments before it subscribes to `reviewComment`, so
+  // a comment changed in between is not in that read; the controller's first
+  // push on the subscription marks it stale. Without this wait, `read` would
+  // turn true on the first read and false again at that push, and a send in
+  // between would leave without the chips as the controller has them. While
+  // the live connection is down, or the page is hidden and holds no
+  // subscription, nothing waits for it.
+  const awaitingPush = useAwaitingFirstPush(live, "reviewComment");
   const writing = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId ?? "") }) > 0;
   return {
     included: comments.data ?? NO_COMMENTS,
     writing: sessionId !== null && writing,
-    read: sessionId === null || comments.data !== undefined,
+    read: sessionId === null || (comments.isSuccess && !comments.isStale && !awaitingPush),
     failure: sessionId === null ? null : comments.error,
     retry: () => {
       void comments.refetch();
@@ -158,10 +172,10 @@ export interface ReviewCommentActions {
   /**
    * Includes the user's kept comments in the next message, as many as it has
    * room for (`planIncludeKept`), planned from a fresh read of the thread's
-   * list, one write after another (`includeKeptComments`). A write that fails
-   * leaves the others to go on; `error` then says how many failed, and those
-   * that worked stay included. It starts nothing while a write to the
-   * thread's comments or its send is on its way.
+   * list, in one write (`includeKeptComments`). A comment the controller
+   * refuses leaves the others to go on; `error` then says how many failed and
+   * why, and those that worked stay included. It starts nothing while a write
+   * to the thread's comments or its send is on its way.
    */
   readonly includeKept: () => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
@@ -251,11 +265,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       await queryClient.cancelQueries({ queryKey: options.queryKey });
       const held = await queryClient.fetchQuery({ ...options, staleTime: 0 });
       const { add } = planIncludeKept(held);
-      const { included, failed } = await includeKeptComments(client, add);
+      const { included, failure } = await includeKeptComments(client, owner, add);
       for (const comment of included) put(comment);
-      if (failed > 0) {
-        throw new Error(`${String(failed)} of ${String(add.length)} comments could not be added.`);
-      }
+      if (failure !== undefined) throw new Error(failure);
     },
     onSettled: (_done, _error, owner) => settle(owner),
   });

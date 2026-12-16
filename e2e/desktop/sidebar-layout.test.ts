@@ -8,7 +8,7 @@
  */
 import type { Page } from "playwright";
 import { describe, expect, it } from "vitest";
-import { readSettings } from "../../apps/desktop/scripts/packaged-app";
+import { readSettings, RUNS_ON_MAC } from "../../apps/desktop/scripts/packaged-app";
 import {
   arrangeFleet,
   chooseMenuItem,
@@ -16,6 +16,9 @@ import {
   launchForTest,
   openSignedIn,
 } from "./harness";
+
+/** The shortcut the sidebar's Hide and Show buttons name, as this platform writes it. */
+const TOGGLE_KEY = RUNS_ON_MAC ? "⌘B" : "Ctrl+B";
 
 /** Returns the sidebar's drawn width, and whether the shell shows it, as the page lays them out. */
 const readSidebar = (page: Page) =>
@@ -95,7 +98,7 @@ describe("the sidebar's layout", () => {
     await expect.poll(() => readSidebar(page)).toEqual({ state: "open", width: 312 });
     await dragEdge(page, -200);
     await expect.poll(() => readSidebar(page)).toEqual({ state: "closed", width: 0 });
-    const show = page.getByRole("button", { name: "Show the sidebar ⌘B" });
+    const show = page.getByRole("button", { name: `Show the sidebar ${TOGGLE_KEY}` });
     expect(
       await show.evaluate((element) =>
         getComputedStyle(element).getPropertyValue("-webkit-app-region"),
@@ -109,7 +112,7 @@ describe("the sidebar's layout", () => {
     await chooseMenuItem(app, "View", "Toggle Sidebar");
     await expect.poll(() => readSidebar(page)).toEqual({ state: "open", width: 312 });
 
-    await page.getByRole("button", { name: "Hide the sidebar ⌘B" }).click();
+    await page.getByRole("button", { name: `Hide the sidebar ${TOGGLE_KEY}` }).click();
     await expect.poll(() => readSidebar(page)).toEqual({ state: "closed", width: 0 });
     // Once it has slid shut, the hidden sidebar is out of the accessibility
     // tree, so no role query finds its list.
@@ -119,9 +122,9 @@ describe("the sidebar's layout", () => {
     await first.close();
 
     const { page: relaunched } = await launchForTest(first.userDataDir);
-    await relaunched.getByRole("button", { name: "Show the sidebar ⌘B" }).waitFor();
+    await relaunched.getByRole("button", { name: `Show the sidebar ${TOGGLE_KEY}` }).waitFor();
     expect(await readSidebar(relaunched)).toEqual({ state: "closed", width: 0 });
-    await relaunched.getByRole("button", { name: "Show the sidebar ⌘B" }).click();
+    await relaunched.getByRole("button", { name: `Show the sidebar ${TOGGLE_KEY}` }).click();
     await expect.poll(() => readSidebar(relaunched)).toEqual({ state: "open", width: 312 });
   });
 });

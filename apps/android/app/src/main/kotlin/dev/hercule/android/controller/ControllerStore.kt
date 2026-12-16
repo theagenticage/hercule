@@ -22,6 +22,7 @@ import dev.hercule.android.wire.WireJson
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
@@ -48,9 +49,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -80,18 +83,24 @@ data class ThreadTranscript(
  * - `session`: [sessions], when the push names a session in no conversation (or names
  *   nothing, which means everything); an assistant's current session, when the push names a
  *   session of the assistant's main conversation. A push that names a session without saying
- *   its conversation re-reads both, for every assistant.
+ *   its conversation re-reads both, for every assistant. Every push but a counts-only one
+ *   ([Invalidate.countsOnly]) re-reads [liveSessions] while a screen collects it.
  * - `assistant`: the assistants.
  * - `runner`: the runners.
  * - Projects have no topic, so they are read each time the connection comes up: changes made
  *   while it was down would otherwise go unseen.
  *
  * Pushes that arrive while a read is running are merged into one read after it.
+ *
+ * A read that fails keeps what the list held, is reported in [readFailures] when it is one of
+ * the lists [StoreList] names, and is written to [log] with the controller's error code and
+ * message, never with the body of its answer.
  */
 class ControllerStore(
     private val api: ControllerApi,
     private val live: LiveConnection,
     private val scope: CoroutineScope,
+    private val log: (String) -> Unit = {},
 ) {
     private val sessionReads = MutableStateFlow(SessionReads(list = null, records = emptyMap(), changes = emptyList()))
     private val mutableCurrentAssistantSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
@@ -99,6 +108,14 @@ class ControllerStore(
     private val mutableRunners = MutableStateFlow<List<Runner>?>(null)
     private val mutableProjects = MutableStateFlow<List<Project>?>(null)
     private val mutableSenderSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
+    private val mutableReadFailures = MutableStateFlow<Map<StoreList, String>>(emptyMap())
+    private val mutableLiveSessions = MutableStateFlow<List<Session>?>(null)
+
+    // Set by each `session` push, and taken by the read of [liveSessions] that follows it.
+    private val liveSessionsStale = AtomicBoolean(false)
+
+    // Keeps the reads of [liveSessions] one at a time, so an older read never lands last.
+    private val liveSessionsLock = Mutex()
 
     /**
      * The Threads and the Agent sessions, as the desktop sidebar reads them: not the archived
@@ -125,6 +142,31 @@ class ControllerStore(
 
     /** Every project. */
     val projects: StateFlow<List<Project>?> = mutableProjects.asStateFlow()
+
+    /**
+     * Every session that has not exited, of every kind and on every runner
+     * ([ControllerApi.listLiveSessions]), for the runners' capacity lines. Unlike the other
+     * lists, it is read only while collected: once per burst of `session` pushes while a screen
+     * collects it, and once when a screen starts collecting it after a push it missed. So the
+     * app makes no read for it while the Office is not on screen, and a screen that comes back
+     * draws the last read at once, then the new one.
+     */
+    val liveSessions: StateFlow<List<Session>?> = mutableLiveSessions.asStateFlow()
+
+    /**
+     * The lists whose latest read failed, each with the sentence that tells the user why
+     * ([describeReadFailure]). A list that fails keeps what it held, so a failure leaves a
+     * screen empty only while that list has never been read. A list leaves the map when a read
+     * of it succeeds, and when [retryFailedReads] reads it again.
+     */
+    val readFailures: StateFlow<Map<StoreList, String>> = mutableReadFailures.asStateFlow()
+
+    /**
+     * Why the live connection's latest attempt to connect failed ([LiveConnection.failure]).
+     * Until a connection comes up, no list is read at all, so no read can fail: this is what a
+     * screen that has nothing yet shows instead.
+     */
+    val connectionFailure: StateFlow<String?> = live.failure
 
     /**
      * The presentation of [sessions] ([prepareSessionPresentation]), the one result the Threads
@@ -180,6 +222,10 @@ class ControllerStore(
     // a pending change can tell the reads that started after its answer.
     private val readsStarted = AtomicLong()
 
+    // How to read each list again: hands a read to the list's follower, so it runs after the
+    // read in progress, never beside it, and cannot land after a newer one.
+    private val listRereads = ConcurrentHashMap<StoreList, () -> Unit>()
+
     // The re-read queues of the coroutines following the `session` topic: an answered change
     // puts its sessions on each, to be read again as a push naming them would have them.
     private val sessionFollowers = ConcurrentHashMap.newKeySet<Channel<Invalidate>>()
@@ -194,22 +240,37 @@ class ControllerStore(
     // For each assistant, the number of the newest read of its current session that started.
     private val newestSessionReads = HashMap<String, Long>()
 
+    // For each read of an assistant's current session in flight, by its number: the last
+    // activity counts-only pushes wrote while it ran, by session id. The read may have been
+    // answered before those times, so they are laid over its result. Each map lives only as
+    // long as its read.
+    private val activityDuringSessionReads = HashMap<Long, MutableMap<String, Instant>>()
+
     /**
      * Subscribes to the topics above and starts the live connection. Call it once. The first
      * push of every subscription names nothing, so it triggers the first read of every list.
      */
     fun start() {
-        scope.launch { followInvalidates("session") { rereadSessions(it) } }
-        scope.launch { followInvalidates("assistant") { rereadAssistants() } }
-        scope.launch { followInvalidates("runner") { readOrNull { api.listRunners() }?.let { mutableRunners.value = it } } }
+        scope.launch { followInvalidates("session", StoreList.Sessions) { rereadSessions(it) } }
+        scope.launch { followInvalidates("assistant", StoreList.Assistants) { rereadAssistants() } }
         scope.launch {
-            live.state.collect { state ->
-                if (state is LiveConnectionState.Connected) {
-                    readOrNull { api.listProjects() }?.let { mutableProjects.value = it }
-                }
-            }
+            followInvalidates("runner", StoreList.Runners) { readList(StoreList.Runners) { api.listRunners() }?.let { mutableRunners.value = it } }
         }
+        scope.launch { followProjects() }
+        scope.launch { followLiveSessions() }
         live.start()
+    }
+
+    /**
+     * Reads every list in [readFailures] again, through its follower, as a push naming
+     * everything would, and takes the lists out of [readFailures] until their reads answer.
+     * When the live connection's latest attempt failed ([connectionFailure]), it also ends the
+     * connection's wait, so the next attempt starts at once ([LiveConnection.retryNow]).
+     */
+    fun retryFailedReads() {
+        if (live.failure.value != null) live.retryNow()
+        val failed = mutableReadFailures.getAndUpdate { emptyMap() }
+        for (list in failed.keys) listRereads[list]?.invoke()
     }
 
     /**
@@ -226,7 +287,7 @@ class ControllerStore(
     fun readSenderSession(sessionId: String) {
         if (!senderSessionReads.add(sessionId)) return
         scope.launch {
-            val session = readOrNull { api.readSession(sessionId) }
+            val session = readOrNull("session $sessionId") { api.readSession(sessionId) }
             mutableSenderSessions.update { it + (sessionId to session) }
         }
     }
@@ -431,7 +492,7 @@ class ControllerStore(
                     followInvalidates("session") { invalidate ->
                         if (invalidate.ids.isNotEmpty() && sessionId !in invalidate.ids) return@followInvalidates
                         val read = readsStarted.incrementAndGet()
-                        val session = readOrNull { api.readSession(sessionId) } ?: return@followInvalidates
+                        val session = readOrNull("session $sessionId") { api.readSession(sessionId) } ?: return@followInvalidates
                         sessionReads.update { it.copy(records = it.records + (sessionId to HeldRead(session, read))).retire() }
                     }
                     publishing.cancel()
@@ -467,7 +528,7 @@ class ControllerStore(
                 var held = emptyList<ConversationMessage>()
                 followInvalidates("conversation") { invalidate ->
                     if (invalidate.ids.isNotEmpty() && conversationId !in invalidate.ids) return@followInvalidates
-                    val newest = readOrNull {
+                    val newest = readOrNull("the messages of conversation $conversationId") {
                         api.readNewestConversationMessages(conversationId, CONVERSATION_PAGE_LIMIT)
                     } ?: return@followInvalidates
                     held = mergeConversationMessages(held, newest)
@@ -537,7 +598,7 @@ class ControllerStore(
         // The stream and the tap are collected by two coroutines, so changes take turns.
         val lock = Mutex()
         val tails = TailBuffer()
-        var rows = readOrNull { readRows() }.orEmpty()
+        var rows = readOrNull("a transcript") { readRows() }.orEmpty()
         suspend fun publish() = send(ThreadTranscript(rows, tails.copyTails()))
 
         lock.withLock {
@@ -573,7 +634,7 @@ class ControllerStore(
                 }
                 LiveMessage.Reset -> {
                     // The stream lost its place, so rows may be missing: read them all again.
-                    val reread = readOrNull { readRows() }
+                    val reread = readOrNull("a transcript") { readRows() }
                     lock.withLock {
                         if (reread != null) rows = reread
                         tails.skipOpenItems(rows)
@@ -594,14 +655,27 @@ class ControllerStore(
      *   does not say;
      * - the current session of each assistant whose main conversation it names;
      * - both, for every assistant, when it names nothing or a session whose conversation it
-     *   does not say, because that session could be any assistant's.
+     *   does not say, because that session could be any assistant's;
+     * - [liveSessions], while a screen collects it.
+     *
+     * A counts-only push ([Invalidate.countsOnly]) re-reads none of them: no list draws the
+     * counts, and the push carries the one other field that changed, the last activity, which
+     * [writeSessionActivity] writes into the sessions held. A burst is counts-only only when
+     * every push in it is ([mergeInvalidates]).
      */
-    private suspend fun rereadSessions(invalidate: Invalidate) {
+    private suspend fun rereadSessions(invalidate: Invalidate): Unit = coroutineScope {
+        if (invalidate.countsOnly) {
+            writeSessionActivity(invalidate.lastActivityAt.orEmpty())
+            return@coroutineScope
+        }
+        // Any session that changed may have taken or freed a runner's slot.
+        liveSessionsStale.set(true)
+        if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
         val conversationIds = invalidate.conversationIds.orEmpty()
         val everything = invalidate.ids.isEmpty() || invalidate.ids.any { it !in conversationIds }
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
             val read = readsStarted.incrementAndGet()
-            readOrNull { api.listThreadAndAgentSessions(doneSince) }?.let { sessions ->
+            readList(StoreList.Sessions) { api.listThreadAndAgentSessions(doneSince) }?.let { sessions ->
                 sessionReads.update { it.copy(list = HeldRead(sessions, read)).retire() }
             }
         }
@@ -611,11 +685,31 @@ class ControllerStore(
     }
 
     /**
+     * Writes [activity], each session's new last activity by id, into the sessions [sessions]
+     * and [currentAssistantSessions] hold, and into each read of a current session in flight,
+     * since an assistant may have none held yet. A held last activity only moves forward,
+     * because the read that stored it can be newer than the push. The list keeps the number of
+     * its read, so the pending changes it retires are the same.
+     */
+    private fun writeSessionActivity(activity: Map<String, Instant>) {
+        if (activity.isEmpty()) return
+        sessionReads.update { reads ->
+            val list = reads.list ?: return@update reads
+            val moved = list.value.map { moveActivity(it, activity) }
+            if (moved == list.value) reads else reads.copy(list = HeldRead(moved, list.read))
+        }
+        synchronized(currentSessionLock) {
+            mutableCurrentAssistantSessions.update { sessions -> sessions.mapValues { (_, session) -> session?.let { moveActivity(it, activity) } } }
+            for (written in activityDuringSessionReads.values) activity.forEach { (id, at) -> written.merge(id, at, ::maxOf) }
+        }
+    }
+
+    /**
      * Re-reads the assistants, then reads the current session of every assistant that has
      * none read yet, and forgets the sessions of assistants that are gone.
      */
     private suspend fun rereadAssistants() {
-        val assistants = readOrNull { api.listAssistants() } ?: return
+        val assistants = readList(StoreList.Assistants) { api.listAssistants() } ?: return
         val ids = assistants.map { it.id }.toSet()
         val known = synchronized(currentSessionLock) {
             mutableAssistants.value = assistants
@@ -627,24 +721,36 @@ class ControllerStore(
     }
 
     /**
-     * Reads the current session of each of [assistants] and stores it. A read's result is
-     * dropped when a newer read of the same assistant started meanwhile, because the newer
-     * one saw a later state, or when the assistant was deleted meanwhile.
+     * Reads the current session of each of [assistants] and stores it, with the last activity
+     * counts-only pushes wrote while it ran laid over it; when it is the session already held,
+     * its last activity does not move back either. A read's result is dropped when a
+     * newer read of the same assistant started meanwhile, because the newer one saw a later
+     * state, or when the assistant was deleted meanwhile.
      */
     private suspend fun readCurrentSessions(assistants: List<Assistant>) {
         for (assistant in assistants) {
             val read = synchronized(currentSessionLock) {
-                (++lastSessionRead).also { newestSessionReads[assistant.id] = it }
+                (++lastSessionRead).also {
+                    newestSessionReads[assistant.id] = it
+                    activityDuringSessionReads[it] = HashMap()
+                }
             }
             val session = try {
                 api.readCurrentConversationSession(assistant.mainConversationId)
             } catch (e: Exception) {
-                if (isCallFailure(e)) continue else throw e
+                synchronized(currentSessionLock) { activityDuringSessionReads -= read }
+                if (!isCallFailure(e)) throw e
+                logReadFailure("the current session of assistant ${assistant.id}", e)
+                continue
             }
             synchronized(currentSessionLock) {
+                val written = activityDuringSessionReads.remove(read).orEmpty()
                 val stillListed = mutableAssistants.value.orEmpty().any { it.id == assistant.id }
                 if (newestSessionReads[assistant.id] == read && stillListed) {
-                    mutableCurrentAssistantSessions.update { it + (assistant.id to session) }
+                    mutableCurrentAssistantSessions.update { sessions ->
+                        val held = sessions[assistant.id]?.let { mapOf(it.id to it.lastActivityAt) }.orEmpty()
+                        sessions + (assistant.id to session?.let { moveActivity(moveActivity(it, written), held) })
+                    }
                 }
             }
         }
@@ -653,12 +759,15 @@ class ControllerStore(
     /**
      * Collects the invalidates of [topic] and calls [reread] once per burst: the invalidates
      * that arrive while a re-read runs are merged into one, so a burst costs one more read.
-     * The `session` topic also takes the sessions of each answered change ([change]). One
-     * follower's re-reads run one at a time, so a read never lands after a newer one.
+     * The `session` topic also takes the sessions of each answered change ([change]), and the
+     * follower of [list] takes [retryFailedReads]'s read of it as an invalidate naming
+     * everything. One follower's re-reads run one at a time, so a read never lands after a
+     * newer one.
      */
-    private suspend fun followInvalidates(topic: String, reread: suspend (Invalidate) -> Unit) {
+    private suspend fun followInvalidates(topic: String, list: StoreList? = null, reread: suspend (Invalidate) -> Unit) {
         val pending = Channel<Invalidate>(Channel.UNLIMITED)
         if (topic == "session") sessionFollowers += pending
+        if (list != null) listRereads[list] = { pending.trySend(Invalidate(emptyList(), InvalidateKind.Updated)) }
         try {
             coroutineScope {
                 launch {
@@ -673,8 +782,71 @@ class ControllerStore(
             }
         } finally {
             sessionFollowers -= pending
+            if (list != null) listRereads -= list
         }
     }
+
+    /**
+     * Reads the projects each time the live connection comes up, and when [retryFailedReads]
+     * asks, one read at a time.
+     */
+    private suspend fun followProjects(): Unit = coroutineScope {
+        val pending = Channel<Unit>(Channel.CONFLATED)
+        listRereads[StoreList.Projects] = { pending.trySend(Unit) }
+        launch { live.state.collect { if (it is LiveConnectionState.Connected) pending.send(Unit) } }
+        pending.receiveAsFlow().collect { readList(StoreList.Projects) { api.listProjects() }?.let { mutableProjects.value = it } }
+    }
+
+    /**
+     * Reads [liveSessions] when a screen starts collecting it after a `session` push it missed,
+     * and when [retryFailedReads] asks. The pushes made while it is collected read it themselves
+     * ([rereadSessions]).
+     */
+    private suspend fun followLiveSessions() {
+        listRereads[StoreList.LiveSessions] = {
+            liveSessionsStale.set(true)
+            scope.launch { readLiveSessions() }
+        }
+        mutableLiveSessions.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { collected ->
+            if (collected) readLiveSessions()
+        }
+    }
+
+    /**
+     * Reads [liveSessions] if a push has made it out of date since its last read. A read that
+     * fails leaves it out of date, so the next push, collector or [retryFailedReads] reads it
+     * again.
+     */
+    private suspend fun readLiveSessions() = liveSessionsLock.withLock {
+        if (!liveSessionsStale.getAndSet(false)) return@withLock
+        val sessions = readList(StoreList.LiveSessions) { api.listLiveSessions() }
+        if (sessions != null) mutableLiveSessions.value = sessions else liveSessionsStale.set(true)
+    }
+
+    /**
+     * Runs a read and returns its result, or null when the controller could not be reached or
+     * refused the read, which goes to [log]. The next push or reconnect reads again.
+     */
+    private suspend fun <T> readOrNull(what: String, read: suspend () -> T): T? = try {
+        read()
+    } catch (e: Exception) {
+        if (!isCallFailure(e)) throw e
+        logReadFailure(what, e)
+        null
+    }
+
+    /** Reads [list] as [readOrNull] does, and keeps [readFailures] up to date with how the read ended. */
+    private suspend fun <T> readList(list: StoreList, read: suspend () -> T): T? = try {
+        read().also { mutableReadFailures.update { it - list } }
+    } catch (e: Exception) {
+        if (!isCallFailure(e)) throw e
+        logReadFailure(list.words, e)
+        mutableReadFailures.update { it + (list to describeReadFailure(e)) }
+        null
+    }
+
+    /** Writes to [log] that reading [what] failed with [e], a call failure ([isCallFailure]), without the body of any answer. */
+    private fun logReadFailure(what: String, e: Exception) = log("Reading $what failed: ${describeReadFailureForLog(e)}")
 
     private companion object {
         const val CONVERSATION_PAGE_LIMIT = 50
@@ -788,7 +960,9 @@ private fun applyPendingChanges(sessions: List<Session>, changes: List<PendingCh
 
 /**
  * Merges two invalidates of one topic into one that covers both: one that names nothing
- * covers everything, otherwise the ids and the conversations of the sessions are combined.
+ * covers everything, otherwise the ids and the conversations of the sessions are combined. The
+ * merged one is counts-only only when both are, and then carries the later last activity of
+ * each session either names.
  */
 internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate {
     val conversationIds = if (first.conversationIds == null && second.conversationIds == null) {
@@ -797,7 +971,21 @@ internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate
         first.conversationIds.orEmpty() + second.conversationIds.orEmpty()
     }
     val ids = if (first.ids.isEmpty() || second.ids.isEmpty()) emptyList() else (first.ids + second.ids).distinct()
-    return Invalidate(ids, InvalidateKind.Updated, conversationIds)
+    val countsOnly = first.countsOnly && second.countsOnly
+    val lastActivityAt = if (!countsOnly) {
+        null
+    } else {
+        (first.lastActivityAt.orEmpty().asSequence() + second.lastActivityAt.orEmpty().asSequence())
+            .groupingBy { it.key }
+            .fold(Instant.DISTANT_PAST) { latest, entry -> maxOf(latest, entry.value) }
+    }
+    return Invalidate(ids, InvalidateKind.Updated, conversationIds, countsOnly, lastActivityAt)
+}
+
+/** Returns [session] with its last activity from [activity], or [session] itself when that would not move it forward. */
+private fun moveActivity(session: Session, activity: Map<String, Instant>): Session {
+    val at = activity[session.id] ?: return session
+    return if (at > session.lastActivityAt) session.copy(lastActivityAt = at) else session
 }
 
 /**
@@ -834,16 +1022,6 @@ internal fun findNewRows(held: List<TranscriptRow>, incoming: List<TranscriptRow
     return incoming.filter { it.position !in positions }
 }
 
-/**
- * Runs a read and returns its result, or null when the controller could not be reached or
- * refused the read. The next push or reconnect reads again.
- */
-private suspend fun <T> readOrNull(read: suspend () -> T): T? = try {
-    read()
-} catch (e: Exception) {
-    if (isCallFailure(e)) null else throw e
-}
-
 /** Checks whether [e] is a failed call to the controller rather than a bug or a cancellation. */
 internal fun isCallFailure(e: Exception): Boolean =
     e is IOException || e is ControllerApiException || e is SerializationException
@@ -853,6 +1031,36 @@ internal fun describeCallFailure(e: Exception): String = when (e) {
     is ControllerApiException -> e.error.message
     is IOException -> "The controller could not be reached. Nothing was sent."
     else -> "The controller's answer could not be read."
+}
+
+/** The lists [ControllerStore] reads whole and reports in [ControllerStore.readFailures]; [words] names one in the log. */
+enum class StoreList(val words: String) {
+    Sessions("the sessions"),
+    Assistants("the assistants"),
+    Runners("the runners"),
+    Projects("the projects"),
+    LiveSessions("the sessions that have not exited"),
+}
+
+/** What the user is told when the controller could not be reached at all. */
+internal const val CONTROLLER_UNREACHABLE = "The controller could not be reached."
+
+/** Returns the sentence that tells the user why a read failed with [e], a call failure ([isCallFailure]). */
+internal fun describeReadFailure(e: Exception): String = when (e) {
+    is ControllerApiException -> e.error.message
+    is IOException -> CONTROLLER_UNREACHABLE
+    else -> "The controller's answer could not be read. Updating the app may help."
+}
+
+/**
+ * Returns what the log says about a read that failed with [e], a call failure: the error's code
+ * and message, or the exception's type. Never the message of a decode failure, which quotes the
+ * answer it could not read, nor the error's details, which can hold what was sent.
+ */
+internal fun describeReadFailureForLog(e: Exception): String = when (e) {
+    is ControllerApiException -> "${e.error.code.wire}: ${e.error.message}"
+    is IOException -> listOfNotNull(e::class.java.simpleName, e.message).joinToString(": ")
+    else -> "${e::class.java.simpleName}, the answer did not decode"
 }
 
 /**

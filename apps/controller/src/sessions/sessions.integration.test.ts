@@ -64,10 +64,11 @@ import {
   type ServerHarness,
 } from "../http/testing";
 import { Live } from "../daemon";
-import { UUID_PATTERN, withTransaction } from "../db";
+import { AfterCommit, UUID_PATTERN, withTransaction } from "../db";
 import { buildHarnessDefinition, buildPluginWithProviderPerHarness } from "../plugins/testing";
 import { importTestSkill } from "../skills/testing";
 import { sessionRepository } from "./repository";
+import { OLDER_RUNNER_AGE_LIMIT_MS } from "./options";
 import {
   CURRENT_CAPABILITIES,
   listFrames,
@@ -513,6 +514,33 @@ const startIdleSession = async (arranged: Arranged, prompt: string): Promise<Ses
 const listInputFrames = (wire: Wire): ReadonlyArray<SessionInput> =>
   listFrames<SessionInput>(wire, "sessionInput");
 
+/**
+ * Runs `effect` with the live sessions' services, and interrupts it as the
+ * `nth` transaction it commits announces its changes, as a client that hangs
+ * up while that transaction commits. The interrupt waits for the commit's
+ * after-commit work, so it lands on the caller's next step. Nothing reaches a
+ * live screen meanwhile: the test reads the database.
+ */
+const runInterruptedAtCommit = <A, E>(
+  arranged: Arranged,
+  nth: number,
+  effect: Effect.Effect<A, E, Live>,
+): Promise<Exit.Exit<A, E>> => {
+  let published = 0;
+  const interruptingListener = {
+    publish: () =>
+      Effect.withFiber<void>((fiber) =>
+        Effect.sync(() => {
+          published += 1;
+          if (published === nth) fiber.interruptUnsafe();
+        }),
+      ),
+  };
+  return arranged.harness.runWithLiveSessions(
+    Effect.provideService(effect, AfterCommit, interruptingListener),
+  );
+};
+
 const reportExited = (wire: Wire, sessionId: string, seq: number): void =>
   reportEvent(wire, seq, {
     eventId: crypto.randomUUID(),
@@ -598,7 +626,7 @@ describe("session.spawn", () => {
         coordination: expect.stringMatching(
           /^This thread leads the Task \u201CFix the login bug\u201D on /,
         ) as unknown,
-        timeouts: { inactivityMs: 1_800_000, absoluteMs: 28_800_000 },
+        timeouts: { inactivityMs: 1_800_000, absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS },
       });
       await waitForSession(arranged, session.id, (one) => one.status === "busy");
       expect((await listInputs(arranged, session.id))[0]).toMatchObject({
@@ -2142,6 +2170,102 @@ describe("the queue at the transition to idle", () => {
       // The tick is stopped so that only the change to idle could send the
       // input again.
       { eventRoutingInterval: NO_TICK, inputDeadline: EXPIRING_INPUT_DEADLINE },
+    );
+  });
+
+  it("records the runner's answer to an input whose caller hangs up while it waits, and never sends it again", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startIdleSession(arranged, "zero");
+        arranged.wire.answering(() => undefined);
+        const exit = await arranged.harness.runWithLiveSessions(
+          Effect.gen(function* () {
+            const live = yield* Live;
+            const caller = yield* Effect.forkChild(live.input({ id: session.id, text: "one" }));
+            yield* Effect.promise(() =>
+              waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1),
+            );
+            yield* Fiber.interrupt(caller);
+          }),
+        );
+        expect(Exit.isSuccess(exit)).toBe(true);
+
+        arranged.wire.release("opened");
+        const row = await waitUntil("recorded the answer", async () => {
+          const one = (await listInputs(arranged, session.id))[1];
+          return one?.status === "delivered" ? one : undefined;
+        });
+        expect(row).toMatchObject({ text: "one", delivery: "opened", sentAt: null });
+        await waitForSession(arranged, session.id, (one) => one.status === "busy");
+        expect(listInputFrames(arranged.wire)).toHaveLength(1);
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+
+  // The input is stored already claimed, because the session is idle. A
+  // caller that stopped between that commit and the send left it claimed and
+  // never sent, and every later input of the session queued behind it (#917).
+  it("sends an input once when its caller hangs up as the input is stored, and records the runner's answer", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startIdleSession(arranged, "zero");
+
+        const exit = await runInterruptedAtCommit(
+          arranged,
+          1,
+          Effect.flatMap(Live, (live) =>
+            live.input({ id: session.id, text: "one", dedupKey: "hung-up" }),
+          ),
+        );
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        const [sent] = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1);
+        expect(sent!.input.text).toBe("one");
+        const row = await waitUntil("recorded the answer", async () => {
+          const one = (await listInputs(arranged, session.id))[1];
+          return one?.status === "delivered" ? one : undefined;
+        });
+        expect(row).toMatchObject({ text: "one", delivery: "opened", sentAt: null });
+        await waitForSession(arranged, session.id, (one) => one.status === "busy");
+        // The client's retry is answered with the same input, and sends nothing.
+        const retry = await sendInput(arranged, session.id, { text: "one", dedupKey: "hung-up" });
+        expect(await retry.json()).toEqual({ inputId: row.id, result: "opened" });
+        expect(listInputFrames(arranged.wire)).toHaveLength(1);
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+
+  // The input's own commit announces first, then dispatch's claim of the
+  // start. A caller that stopped between that claim and the send left the
+  // session `starting` with its input claimed, and no start sent.
+  it("starts a resumed session once when its caller hangs up as dispatch claims the start", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startAndEndSession(arranged, "zero");
+
+        const exit = await runInterruptedAtCommit(
+          arranged,
+          2,
+          Effect.flatMap(Live, (live) => live.input({ id: session.id, text: "one" })),
+        );
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        const starts = await waitForStartFrames(arranged, session.id, 2);
+        expect(starts[1]!.spec.continue).toEqual({ nativeSessionId: "native-1", mode: "resume" });
+        const row = await waitUntil("recorded the answer", async () => {
+          const one = (await listInputs(arranged, session.id))[1];
+          return one?.status === "delivered" ? one : undefined;
+        });
+        expect(row).toMatchObject({ text: "one", delivery: "opened", sentAt: null });
+        expect(
+          listFrames<SessionStart>(arranged.wire, "sessionStart").filter(
+            (frame) => frame.sessionId === session.id,
+          ),
+        ).toHaveLength(2);
+      },
+      { eventRoutingInterval: NO_TICK },
     );
   });
 
@@ -3985,17 +4109,19 @@ const setControllerSettings = async (
 };
 
 describe("the timeouts a session starts with", () => {
-  it("uses the values from the settings, converted from minutes to milliseconds", async () => {
+  it("uses the values from the settings, converted from minutes to milliseconds, and the age limit only older runners read", async () => {
     await withFleet(async (arranged) => {
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 5,
-        "session.absoluteTimeoutMinutes": 60,
       });
 
       await spawnSessionOrFail(arranged, { prompt: "hello" });
 
       const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-      expect(start.spec.timeouts).toEqual({ inactivityMs: 300_000, absoluteMs: 3_600_000 });
+      expect(start.spec.timeouts).toEqual({
+        inactivityMs: 300_000,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+      });
     });
   });
 
@@ -4003,14 +4129,12 @@ describe("the timeouts a session starts with", () => {
     await withFleet(async (arranged) => {
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 5,
-        "session.absoluteTimeoutMinutes": 60,
       });
       const parent = await startAndEndSession(arranged, "hello");
       // Changed after the parent started, so a continue that copied the
       // parent's timeouts would start with the old values.
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 10,
-        "session.absoluteTimeoutMinutes": 120,
       });
 
       const response = await continueSession(arranged, parent.id, {
@@ -4020,8 +4144,14 @@ describe("the timeouts a session starts with", () => {
       expect(response.status, await response.clone().text()).toBe(200);
 
       const starts = await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 2);
-      expect(starts[0]!.spec.timeouts).toEqual({ inactivityMs: 300_000, absoluteMs: 3_600_000 });
-      expect(starts[1]!.spec.timeouts).toEqual({ inactivityMs: 600_000, absoluteMs: 7_200_000 });
+      expect(starts[0]!.spec.timeouts).toEqual({
+        inactivityMs: 300_000,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+      });
+      expect(starts[1]!.spec.timeouts).toEqual({
+        inactivityMs: 600_000,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+      });
     });
   });
 });
@@ -7096,6 +7226,49 @@ describe("the seen mark at creation and the last turn end", () => {
           yield* Fiber.interrupt(announced.fiber);
         }),
       );
+    });
+  });
+
+  it("records how the last turn ended: as the harness reported it, as failed when a crash cuts it off, as interrupted when a stop does, and keeps it across an exit between turns", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      expect((await readSession(arranged, thread.id)).lastTurnState).toBe("completed");
+
+      // A failed and an interrupted turn are stored as reported.
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5, "failed");
+      await waitForSession(arranged, thread.id, (one) => one.lastTurnState === "failed");
+      reportTurnStarted(arranged, thread.id, 6);
+      reportTurnCompleted(arranged, thread.id, 7, "interrupted");
+      const interrupted = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => one.lastTurnState === "interrupted",
+      );
+
+      // An exit between turns leaves the last turn as it was.
+      const exited = await endSession(arranged, interrupted, 8);
+      expect(exited.lastTurnState).toBe("interrupted");
+      expect(exited.lastTurnEndedAt).toBe(interrupted.lastTurnEndedAt);
+
+      // A crash in the middle of a turn ends it as failed, a stop as interrupted.
+      for (const [reason, state] of [
+        ["crash", "failed"],
+        ["stopped", "interrupted"],
+      ] as const) {
+        const busy = await startIdleSession(arranged, reason);
+        reportTurnStarted(arranged, busy.id, 4);
+        await waitForSession(arranged, busy.id, (one) => one.status === "busy");
+        reportEvent(arranged.wire, 5, {
+          eventId: crypto.randomUUID(),
+          sessionId: busy.id,
+          at,
+          _tag: "session.exited",
+          reason,
+        });
+        const ended = await waitForSession(arranged, busy.id, (one) => one.status === "exited");
+        expect(ended.lastTurnState, reason).toBe(state);
+      }
     });
   });
 

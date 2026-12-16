@@ -133,6 +133,45 @@ object BureauIcons {
 
     /** crew.js `question`. */
     val Question = buildIcon(strokes = listOf("M2.2 8a5.8 5.8 0 1 0 11.6 0a5.8 5.8 0 1 0 -11.6 0z", "M6.3 6.4a1.8 1.8 0 0 1 3.5.5c0 1.2-1.8 1.4-1.8 2.6"), fills = listOf("M7.6 11.4a0.4 0.4 0 1 0 0.8 0a0.4 0.4 0 1 0 -0.8 0z"))
+
+    /** The desktop's `eye` icon (apps/desktop/src/renderer/icons/eye.tsx). */
+    val Eye = buildIcon(strokes = listOf("M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z", "M6.1 8a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0 -3.8 0z"))
+
+    /** The desktop's `search` icon (apps/desktop/src/renderer/icons/search.tsx). */
+    val Search = buildIcon(strokes = listOf("M2.8 7.2a4.4 4.4 0 1 0 8.8 0a4.4 4.4 0 1 0 -8.8 0z", "M10.5 10.5l3 3"))
+
+    /** The desktop's `globe` icon (apps/desktop/src/renderer/icons/globe.tsx). */
+    val Globe = buildIcon(strokes = listOf("M2.2 8a5.8 5.8 0 1 0 11.6 0a5.8 5.8 0 1 0 -11.6 0z", "M2.4 8h11.2M8 2.2c-2.6 3.4-2.6 8.2 0 11.6M8 2.2c2.6 3.4 2.6 8.2 0 11.6"))
+
+    /** The desktop's `puzzle` icon (apps/desktop/src/renderer/icons/puzzle.tsx). */
+    val Puzzle = buildIcon(strokes = listOf("M3 5.2h2.6a1.4 1.4 0 1 1 2.8 0H11v2.6a1.4 1.4 0 1 1 0 2.8v2.6H3z"))
+
+    /** The desktop's `crew` icon (apps/desktop/src/renderer/icons/crew.tsx). */
+    val Crew = buildIcon(strokes = listOf("M3.2 6a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0 -4.8 0z", "M9 6.8a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z", "M1.8 13.2c.4-2.4 1.8-3.8 3.8-3.8s3.4 1.4 3.8 3.8M9.6 10a3 3 0 0 1 4.6 3"))
+
+    /** The desktop's `list` icon (apps/desktop/src/renderer/icons/list.tsx). */
+    val List = buildIcon(strokes = listOf("M6 4.2h7.4M6 8h7.4M6 11.8h7.4"), fills = listOf("M2.5 4.2a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0z", "M2.5 8a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0z", "M2.5 11.8a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0z"))
+
+    /** The desktop's `tasks` icon (apps/desktop/src/renderer/icons/tasks.tsx). */
+    val Tasks = buildIcon(strokes = listOf("M5.6 2.6h4.8a3 3 0 0 1 3 3v4.8a3 3 0 0 1 -3 3h-4.8a3 3 0 0 1 -3 -3v-4.8a3 3 0 0 1 3 -3z", "M5.4 8.2l1.8 1.7 3.4-3.6"))
+
+    /** The desktop's `compress` icon (apps/desktop/src/renderer/icons/compress.tsx). */
+    val Compress = buildIcon(strokes = listOf("M3 8h10", "M8 2.2v3.6M5.8 3.6l2.2 2.2 2.2-2.2", "M8 13.8v-3.6M5.8 12.4l2.2-2.2 2.2 2.2"))
+
+    /** The desktop's `clock` icon (apps/desktop/src/renderer/icons/clock.tsx). */
+    val Clock = buildIcon(strokes = listOf("M2.4 8a5.6 5.6 0 1 0 11.2 0a5.6 5.6 0 1 0 -11.2 0z", "M8 5v3.2l2 1.4"))
+
+    /** The desktop's `palette` icon (apps/desktop/src/renderer/icons/palette.tsx). */
+    val Palette = buildIcon(strokes = listOf("M8 2.2a5.8 5.8 0 0 0 0 11.6c1 0 1.4-.6 1.4-1.3 0-1.2-1-1.3-1-2.3 0-.8.6-1.3 1.4-1.3h1.6a2.6 2.6 0 0 0 2.6-2.6C14 4.6 11.4 2.2 8 2.2z"), fills = listOf("M4.6 7.2a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z", "M7 4.8a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z", "M10 5.8a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z"))
+
+    /** The desktop's `more` icon (apps/desktop/src/renderer/icons/more.tsx): three dots side by side, where [More] stands them on end. */
+    val MoreAcross = buildIcon(strokes = listOf(), fills = listOf("M3 8a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z", "M7.4 8a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z", "M11.8 8a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z"))
+
+    /** The desktop's `done` state mark (apps/desktop/src/renderer/marks/mark.tsx): a ring with a check. */
+    val DoneMark = buildIcon(strokes = listOf("M2.4 8a5.6 5.6 0 1 0 11.2 0a5.6 5.6 0 1 0 -11.2 0z", "M5.5 8.2l1.7 1.7 3.3-3.5"))
+
+    /** The empty ring a todo step that has not started is drawn with, on the marks' grid (apps/desktop/src/renderer/screens/thread/work-rows.tsx). */
+    val PendingMark = buildIcon(strokes = listOf("M2.4 8a5.6 5.6 0 1 0 11.2 0a5.6 5.6 0 1 0 -11.2 0z"))
 }
 
 /**

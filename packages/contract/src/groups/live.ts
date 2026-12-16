@@ -44,6 +44,7 @@ import {
   Unauthenticated,
   Validation,
 } from "../errors";
+import { Timestamp } from "../ids";
 import { Event } from "./event-record";
 import { TranscriptRow } from "./transcript";
 
@@ -260,11 +261,32 @@ export type InvalidateKind = Schema.Schema.Type<typeof InvalidateKind>;
  * question opened, a run ended), and no field of the Task record changed. A
  * client reads only what draws such a card, which is the Work board.
  *
+ * A `task` push that is not `derived` may carry `linksNothing: true`. It then
+ * names Tasks that link no outside thing: a Task made from a new Thread, or
+ * one a person made or edited by hand without naming one. Only a Task's links
+ * put it in front of an outside thing, so such a change shows on no Inbox
+ * card, in no entity pane and in no suggestion list, and a client reads none
+ * of them again for it. A change that takes a link away names the thing on
+ * the `externalEntity` topic as well, so the Task it leaves without links
+ * still reaches what showed the link.
+ *
  * A `workflow` push may carry `derived: true` too. It then names workflows
  * whose triggers changed only in what the controller computes (the runs a
  * trigger used, the events it holds, its next fire time, its health), and no
  * field of the definition changed. A client reads only the workflow screens,
  * not what draws the workflows' names or the offers made from them.
+ *
+ * A `session` push may carry `countsOnly: true`. It then names sessions whose
+ * only change is their counts, their Token Usage and their tool calls, and
+ * their last activity, which a working agent changes about once a second.
+ * Their status, title, Requests and membership in any list are as before.
+ * The push then also carries `lastActivityAt`: for each session in `ids`, its
+ * last activity once the change was written. A client reads again only what
+ * draws the counts, which is the named sessions' own records, and writes the
+ * last activity into the copies of those sessions it already holds, such as
+ * its session lists and a conversation's current session, rather than
+ * reading them again. It never moves a held last activity back, because a
+ * read can be newer than a push that arrives after it.
  */
 export const Invalidate = Schema.Struct({
   _tag: Schema.Literal("invalidate"),
@@ -272,6 +294,9 @@ export const Invalidate = Schema.Struct({
   kind: InvalidateKind,
   conversationIds: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
   derived: Schema.optionalKey(Schema.Literal(true)),
+  countsOnly: Schema.optionalKey(Schema.Literal(true)),
+  lastActivityAt: Schema.optionalKey(Schema.Record(Schema.String, Timestamp)),
+  linksNothing: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type Invalidate = Schema.Schema.Type<typeof Invalidate>;

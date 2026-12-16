@@ -52,6 +52,12 @@ class MockController(
     /** When set, the ticket request fails with 401, as it does for a revoked API key. */
     val refuseTickets = AtomicBoolean(false)
 
+    /** When set, the ticket request fails with 503, as it does while the controller cannot serve. */
+    val failTickets = AtomicBoolean(false)
+
+    /** How many ticket requests arrived, answered or not. */
+    val ticketRequests = AtomicInteger()
+
     /** The sockets the app opened, in order, not yet taken by [awaitSocket]. */
     val sockets = LinkedBlockingQueue<ServerSocket>()
 
@@ -61,11 +67,15 @@ class MockController(
     init {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/v1/auth/ws-ticket" -> if (refuseTickets.get()) {
-                    MockResponse.Builder().code(401)
-                        .body("""{"error":{"code":"unauthenticated","message":"the API key was revoked"}}""").build()
-                } else {
-                    MockResponse.Builder().body("""{"ticket":"ticket-${ticketsIssued.incrementAndGet()}"}""").build()
+                "/api/v1/auth/ws-ticket" -> {
+                    ticketRequests.incrementAndGet()
+                    when {
+                        refuseTickets.get() -> MockResponse.Builder().code(401)
+                            .body("""{"error":{"code":"unauthenticated","message":"the API key was revoked"}}""").build()
+                        failTickets.get() -> MockResponse.Builder().code(503)
+                            .body("""{"error":{"code":"internal","message":"The controller is starting."}}""").build()
+                        else -> MockResponse.Builder().body("""{"ticket":"ticket-${ticketsIssued.incrementAndGet()}"}""").build()
+                    }
                 }
                 "/ws" -> MockResponse.Builder().webSocketUpgrade(ServerSocket().also(sockets::add)).build()
                 else -> {

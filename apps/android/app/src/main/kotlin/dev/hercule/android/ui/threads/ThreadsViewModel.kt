@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerApiException
+import dev.hercule.android.controller.StoreList
 import dev.hercule.android.office.listWaiting
 import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.DONE_SHELF_LIMIT
@@ -16,7 +17,9 @@ import dev.hercule.android.threads.nextSnoozeWakeAt
 import dev.hercule.android.threads.readSidebarPreferences
 import dev.hercule.android.threads.selectSidebar
 import dev.hercule.android.ui.CallFailures
+import dev.hercule.android.ui.ReadFailure
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
+import dev.hercule.android.ui.observeReadFailure
 import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.tickEveryMinute
 import dev.hercule.android.wire.SidebarGrouping
@@ -34,7 +37,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
@@ -103,6 +105,19 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
     /** The failures of the settings read and writes, for the screen to show. */
     val calls = CallFailures()
 
+    /**
+     * Why the tab's lists could not be read, for the screen to show while [state] is null: null
+     * until a read fails. The tab reads the lists its presentation is prepared from.
+     */
+    val readFailure: StateFlow<ReadFailure?> = client
+        .readFromClient { open -> open.store.observeReadFailure(listOf(StoreList.Sessions, StoreList.Projects, StoreList.Runners)) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
+
+    /** Reads the lists that failed again. */
+    fun retry() {
+        client.value?.store?.retryFailedReads()
+    }
+
     private val memory = MutableStateFlow(
         TabMemory(
             ExpandedSections(waiting = false, projectIds = emptySet()),
@@ -153,8 +168,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
     val state: StateFlow<ThreadsUiState?> = client
         .readFromClient { open ->
             val store = open.store
-            val ticks = merge(tickEveryMinute(clock), wakeAtSnoozeEnds(store.presentation))
-            combine(store.presentation, store.projects, ticks, memory, preferences) { presentation, projects, _, memory, preferences ->
+            combine(wakeAtSnoozeEnds(store.presentation), store.projects, tickEveryMinute(clock), memory, preferences) { presentation, projects, _, memory, preferences ->
                 if (presentation == null || projects == null || preferences == null) return@combine null
                 val now = clock.now()
                 val choices = SidebarChoices(
@@ -183,17 +197,23 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
 
     /**
-     * Emits when the first timed snooze of [presentation]'s rows ends, and again for each one
-     * after it. The timer is set again whenever the presentation changes, and none runs while
-     * no row is snoozed until a time.
+     * Emits each of [presentation]'s values, and emits it again when the first timed snooze of
+     * its rows ends and for each one after it. The timer is set again whenever the presentation
+     * changes, and none runs while no row is snoozed until a time.
+     *
+     * The tab reads the presentation only through this flow, never through a second
+     * subscription to the store. The store's thread resumes each subscription on its own, so a
+     * second one could get the presentation only after the tab has drawn it, miss a snooze that
+     * ended in between, and leave its row asleep until the next minute tick.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun wakeAtSnoozeEnds(presentation: Flow<SessionPresentation?>): Flow<Unit> = presentation.transformLatest { current ->
+    private fun wakeAtSnoozeEnds(presentation: Flow<SessionPresentation?>): Flow<SessionPresentation?> = presentation.transformLatest { current ->
+        emit(current)
         while (current != null) {
             val now = clock.now()
             val wakeAt = nextSnoozeWakeAt(current.groupRows, now) ?: break
             delay(wakeAt - now)
-            emit(Unit)
+            emit(current)
         }
     }
 

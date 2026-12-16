@@ -1,0 +1,85 @@
+/* What the side pane shows in place of code that failed to load
+   (surface-load-failure.tsx). Built from Bureau's parts, since the book has
+   no page for it: the type follows the pane's notices (`.changes-notice`)
+   one step up, because this one asks the user to act, and the buttons are
+   the book's .btn.
+
+   This file is imported by the thread's split, not by the pane's lazily
+   loaded module, so its rules are there when that module failed to load. */
+
+/* A column in the pane's middle, a little above centre, as the pane's other
+   notices sit. It scrolls when the pane is short. */
+.surface-load-failure {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  padding: 24px 24px 64px;
+}
+.surface-load-failure-text {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  max-width: 360px;
+}
+.surface-load-failure-title {
+  margin: 0;
+  font-size: var(--t-14);
+  font-weight: var(--w-bold);
+  letter-spacing: -0.01em;
+}
+.surface-load-failure-lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+  line-height: var(--line-18);
+}
+.surface-load-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  max-width: 360px;
+}
+/* The error's own message, as the browser wrote it, so it can be copied into
+   a report. It comes after the buttons in the faint ink of metadata, because
+   the user needs it only to report the failure. A message can hold a long
+   word, such as a chunk's URL, that would otherwise run past the column. */
+.surface-load-failure-error {
+  width: 100%;
+  max-width: 360px;
+  margin: 0;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-11);
+  line-height: var(--line-16);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The pane drawn in place of the side pane whose own code failed to load
+   (thread-split.tsx): the pane's edge and tone (side-pane.css), at the
+   width the pane would take. It keeps the pane's 52px head clear, where the
+   split draws the header's right end. */
+.side-pane-failed {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: 52px;
+  background: var(--surface);
+  box-shadow: -1px 0 0 var(--divider);
+}
+/* Maximized, it covers the main pane as the side pane does (side-pane.css). */
+.side-pane-failed.is-maximized {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  box-shadow: none;
+}

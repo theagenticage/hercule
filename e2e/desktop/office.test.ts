@@ -16,7 +16,7 @@
  */
 import type { Locator } from "playwright";
 import { describe, expect, it } from "vitest";
-import { arrangeFleet, chooseMenuItem, openSignedIn, readMenuItems } from "./harness";
+import { arrangeFleet, chooseMenuItem, OFFICE_LINK, openSignedIn, readMenuItems } from "./harness";
 
 /** Returns the backdrop filter the element `locator` finds is drawn with, such as "none". */
 function readBackdropFilter(locator: Locator): Promise<string> {
@@ -27,7 +27,7 @@ describe("the Office", () => {
   it("opens from the Office button in the sidebar, and marks the button as the current page", async () => {
     const { url } = await arrangeFleet();
     const { page } = await openSignedIn(url);
-    const button = page.getByRole("link", { name: "Office ⌘⇧O" });
+    const button = page.getByRole("link", { name: OFFICE_LINK });
     expect(await button.getAttribute("aria-current")).toBeNull();
 
     await button.click();
@@ -45,7 +45,7 @@ describe("the Office", () => {
     await chooseMenuItem(app, "Go", "Office");
 
     await page.locator(".office").waitFor();
-    expect(await page.getByRole("link", { name: "Office ⌘⇧O" }).getAttribute("aria-current")).toBe(
+    expect(await page.getByRole("link", { name: OFFICE_LINK }).getAttribute("aria-current")).toBe(
       "page",
     );
   });

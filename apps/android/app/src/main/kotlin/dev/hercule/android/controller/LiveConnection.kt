@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -87,8 +88,9 @@ sealed interface LiveConnectionState {
  * holds over it.
  *
  * - Each connection fetches a new ticket with `auth.wsTicket` and sends it in `hello`.
- * - A drop is retried after a wait that starts at 1 s and doubles up to 30 s. A connection
- *   that stayed up for 30 s resets the wait to 1 s.
+ * - A drop, or a connection that could not be made, is retried after a wait that starts at
+ *   1 s and doubles up to 30 s. A connection that stayed up for 30 s resets the wait to 1 s.
+ *   [failure] says why the latest attempt failed, and [retryNow] ends the wait early.
  * - The `ping` request goes out every 30 s. A ping that gets no reply within 10 s means the
  *   socket is dead, and a new connection is made.
  * - Every subscription is made again on each new connection. A log topic resumes from the
@@ -115,6 +117,18 @@ class LiveConnection(
     /** Where the connection stands. */
     val state: StateFlow<LiveConnectionState> = mutableState.asStateFlow()
 
+    private val mutableFailure = MutableStateFlow<String?>(null)
+
+    /**
+     * Why the latest attempt to connect failed, as a sentence to show the user, or null when no
+     * attempt has failed since the last connection came up or [retryNow] was called. A
+     * connection that drops is not a failure; the attempt after it may be.
+     */
+    val failure: StateFlow<String?> = mutableFailure.asStateFlow()
+
+    // [retryNow] puts a token here to end the wait before the next attempt.
+    private val retries = Channel<Unit>(Channel.CONFLATED)
+
     private val events = Channel<Event>(Channel.UNLIMITED)
 
     // Every subscription a collector holds, kept across connections.
@@ -139,6 +153,17 @@ class LiveConnection(
         supervisor?.cancel()
         supervisor = null
         mutableState.value = LiveConnectionState.Stopped
+        mutableFailure.value = null
+    }
+
+    /**
+     * Ends the wait before the next attempt to connect, so it starts at once, and clears
+     * [failure] until that attempt ends. The backoff still grows as if the wait had run out.
+     * Called during an attempt, it ends the wait after that attempt instead.
+     */
+    fun retryNow() {
+        mutableFailure.value = null
+        retries.trySend(Unit)
     }
 
     /**
@@ -148,6 +173,11 @@ class LiveConnection(
      */
     private fun publishState(owner: Job, newState: LiveConnectionState): Unit = synchronized(stateLock) {
         if (owner.isActive) mutableState.value = newState
+    }
+
+    /** Sets [failure] to [reason], unless [owner] was cancelled, as [publishState] does for the state. */
+    private fun publishFailure(owner: Job, reason: String?): Unit = synchronized(stateLock) {
+        if (owner.isActive) mutableFailure.value = reason
     }
 
     /**
@@ -196,10 +226,13 @@ class LiveConnection(
                     publishState(supervisor, LiveConnectionState.SignedOut)
                     return
                 }
+                publishFailure(supervisor, describeReadFailure(e))
                 null
-            } catch (_: IOException) {
+            } catch (e: IOException) {
+                publishFailure(supervisor, describeReadFailure(e))
                 null
-            } catch (_: SerializationException) {
+            } catch (e: SerializationException) {
+                publishFailure(supervisor, describeReadFailure(e))
                 null
             }
             if (ticket != null) {
@@ -210,9 +243,12 @@ class LiveConnection(
                     // A connection that outlasted the longest wait shows the controller can be
                     // reached, so the backoff starts over rather than continuing from long ago.
                     if (connectedFor >= MAX_WAIT) wait = FIRST_WAIT
+                } else {
+                    publishFailure(supervisor, CONTROLLER_UNREACHABLE)
                 }
             }
-            delay(shortenByJitter(wait))
+            // The wait ends early when [retryNow] is called.
+            withTimeoutOrNull(shortenByJitter(wait)) { retries.receive() }
             wait = minOf(wait * 2, MAX_WAIT)
         }
     }
@@ -322,6 +358,9 @@ class LiveConnection(
         connection.helloSucceeded = true
         connection.connectedAt = timeSource.markNow()
         publishState(connection.supervisor, LiveConnectionState.Connected(api.origin.host))
+        publishFailure(connection.supervisor, null)
+        // A retry asked for while this connection was being made is answered by it.
+        retries.tryReceive()
         connection.timers.launch {
             while (true) {
                 delay(PING_INTERVAL)

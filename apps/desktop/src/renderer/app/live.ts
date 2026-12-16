@@ -8,7 +8,8 @@
  *   main conversation (and an open thread's own reads). An assistant's
  *   current session is read again only when the push names a session of its
  *   conversation, so a push about a thread or a workflow run's session reads
- *   no assistant's session;
+ *   no assistant's session. Fleet's list of every live session reads only the
+ *   one session a push names when it can (`invalidateForSessionPush`);
  * - `runner`, for the runners, whose connectivity draws a thread as away;
  * - `workspace`, for working files, observations and retained work;
  * - `provider`, for the Provider Accounts and the Model Profiles, whose entries
@@ -23,8 +24,12 @@
  *   screen, and the Inbox's count, which an open signal changes;
  * - `plugin`, for the plugins whose names label each signal's source.
  *
- * Each push invalidates the query keys it lists. The screens never deal with
- * the socket.
+ * It also holds `run` and `notification`, but only while the window is
+ * visible (see `VISIBLE_SHELL_TOPICS`).
+ *
+ * Each push invalidates the query keys it lists, except that a push about one
+ * updated workspace reads that workspace into the list instead of the whole
+ * list (`invalidateForWorkspacePush`). The screens never deal with the socket.
  *
  * Projects and resources have no live topic yet (#279 adds
  * them). After a reconnect, pushes may have been lost while the connection
@@ -37,14 +42,22 @@ import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import {
+  invalidateForSessionPush,
+  invalidateForWorkspacePush,
   invalidateWithoutCancelling,
+  isAwaitingFirstPush,
+  onAwaitingFirstPushChange,
   queryKeys,
+  subscribeAwaitingFirstPush,
+  writeSessionActivity,
+  type HerculeClient,
   type Live,
   type LiveInvalidatePush,
   type LiveQueryKey,
 } from "@hercule/client-core";
 import type { MutableLiveTopic } from "@hercule/contract";
 import { ageClock } from "./age-clock";
+import { fleetSessionsQuery } from "./queries";
 import { useWindowVisible } from "./window-visibility";
 
 /**
@@ -70,10 +83,12 @@ const SHARED_READ_KEYS: ReadonlySet<string> = new Set([
  * its request again: a page reload read the Inbox six times.
  *
  * A change is always followed by a read that starts after its push arrived:
- * the read starts when the window ends, and a push that arrives after that
- * opens a window of its own, which ends in another read. A push never joins a
+ * the window ends in `invalidateWithoutCancelling`, which starts a read, or,
+ * when one is already running, reads again once it ends. A push never joins a
  * read that is already running, because that read may have been answered
- * before the change the push reports.
+ * before the change the push reports. Plain invalidation would join one: a
+ * query that holds no data yet, such as an entity pane's first read, is not
+ * cancelled by it.
  */
 export const SHARED_READ_WINDOW_MS = 50;
 
@@ -128,7 +143,7 @@ const queueSharedReads = (
         for (const listener of [...(inboxPushListeners.get(queryClient) ?? [])]) listener(change);
       }
       for (const queryKey of opened.keys.values()) {
-        void queryClient.invalidateQueries({ queryKey, refetchType: "active" });
+        invalidateWithoutCancelling(queryClient, queryKey);
       }
     }, SHARED_READ_WINDOW_MS);
   }
@@ -163,7 +178,9 @@ export const listenForInboxPushes = (
  * Reads again every query a push on `topic` makes stale: the queries under
  * `keys`. The large reads that several pushes of one change name are read
  * once per window (see `queueSharedReads`), and derived `task` pushes tell
- * the Inbox which Tasks changed (see `InboxPushChange`).
+ * the Inbox which Tasks changed (see `InboxPushChange`). A counts-only
+ * `session` push's last activity is written into the cached sessions first
+ * (`writeSessionActivity`).
  */
 export const invalidateForPush = (
   queryClient: QueryClient,
@@ -171,6 +188,7 @@ export const invalidateForPush = (
   keys: ReadonlyArray<LiveQueryKey>,
   push: LiveInvalidatePush,
 ): void => {
+  if (push.lastActivityAt !== undefined) writeSessionActivity(queryClient, push.lastActivityAt);
   const sharedKeys = keys.filter((queryKey) => SHARED_READ_KEYS.has(queryKey[0] as string));
   const changedTaskIds = topic === "task" && push.derived ? push.ids : [];
   if (sharedKeys.length > 0 || changedTaskIds.length > 0) {
@@ -218,16 +236,24 @@ const SHELL_TOPICS: readonly MutableLiveTopic[] = [
  *   drop often follows a Mac's sleep, which a timer may not have counted.
  *   The first connection does neither: the loader has just read the lists.
  */
-export const useLiveConnection = (live: Live, queryClient: QueryClient): void => {
+export const useLiveConnection = (
+  live: Live,
+  queryClient: QueryClient,
+  client: HerculeClient,
+): void => {
   const router = useRouter();
-  // The runs, while the window is visible. This is the only `run`
-  // subscription: the screens that read runs rely on it.
-  useScreenTopicsLive(live, queryClient, RUN_TOPICS);
+  // The runs and the notifications, while the window is visible. These are
+  // the only subscriptions on the two topics: the screens rely on them.
+  useScreenTopicsLive(live, queryClient, VISIBLE_SHELL_TOPICS);
 
   useEffect(() => {
+    const fleetSessionsKey = fleetSessionsQuery(client).queryKey;
     const unsubscribes = SHELL_TOPICS.map((topic) =>
       live.subscribe(topic, (keys, push) => {
-        invalidateForPush(queryClient, topic, keys, push);
+        if (topic === "workspace") invalidateForWorkspacePush(queryClient, client, keys, push);
+        else if (topic === "session")
+          invalidateForSessionPush(queryClient, client, keys, push, fleetSessionsKey);
+        else invalidateForPush(queryClient, topic, keys, push);
       }),
     );
 
@@ -250,7 +276,7 @@ export const useLiveConnection = (live: Live, queryClient: QueryClient): void =>
       stopFollowingStatus();
       void live.stop();
     };
-  }, [live, queryClient, router]);
+  }, [live, queryClient, client, router]);
 };
 
 /**
@@ -282,19 +308,26 @@ export const useSubagentsLive = (
 
 /**
  * The topic the workflow pages hold: the workflows with their triggers. Not
- * the runs: the shell holds `run` (see `RUN_TOPICS`), and a push on it reads
+ * the runs: the shell holds `run` (see `VISIBLE_SHELL_TOPICS`), and a push on it reads
  * every run list and run again, whichever screen shows them.
  */
 export const WORKFLOW_TOPICS: readonly MutableLiveTopic[] = ["workflow"];
 
 /**
- * The topic the shell holds while the window is visible: the runs. The
- * Workflows pages, a run's page, Work and the Office read the runs. It is one
- * subscription, held by the shell, so a
- * push arrives once. It is dropped while the window is hidden and read again
- * when it shows, as `useScreenTopicsLive` does for every screen's topics.
+ * The topics the shell holds while the window is visible:
+ *
+ * - `run`: the Workflows pages, a run's page, Work and the Office read the
+ *   runs. It is one subscription, held by the shell, so a push arrives once.
+ * - `notification`: the count of new notifications beside the Notifications
+ *   row, and the Notifications screen's lists while it is open. A push reads
+ *   again the count and, when the screen is open, every page of its lists.
+ *
+ * Both are dropped while the window is hidden, as `useScreenTopicsLive` does
+ * for every screen's topics, so a hidden window reads neither, however many
+ * pushes it misses. When it shows, the controller's first push on each topic
+ * reads them again.
  */
-export const RUN_TOPICS: readonly MutableLiveTopic[] = ["run"];
+const VISIBLE_SHELL_TOPICS: readonly MutableLiveTopic[] = ["run", "notification"];
 
 /**
  * The topic a thread's pages hold, and the Office's drawer while it shows a
@@ -335,80 +368,15 @@ export const SKILL_TOPICS: readonly MutableLiveTopic[] = ["skill"];
 export const MCP_SERVER_TOPICS: readonly MutableLiveTopic[] = ["mcpServer"];
 
 /**
- * For each live connection, how many subscriptions `useScreenTopicsLive`
- * holds on each topic that still wait for the controller's first push, and
- * who listens for a change (see `useAwaitingFirstPush`).
- */
-const awaitingFirstPush = new WeakMap<
-  Live,
-  { readonly counts: Map<MutableLiveTopic, number>; readonly listeners: Set<() => void> }
->();
-
-const readAwaiting = (live: Live) => {
-  let awaiting = awaitingFirstPush.get(live);
-  if (awaiting === undefined) {
-    awaiting = { counts: new Map(), listeners: new Set() };
-    awaitingFirstPush.set(live, awaiting);
-  }
-  return awaiting;
-};
-
-/**
- * Subscribes to `topic` for `useScreenTopicsLive`, and counts the
- * subscription as awaiting the controller's first push while it does: from
- * when it is made, and from each new connection, until its first push
- * arrives. While the connection is down, from a drop until the next
- * connection, it awaits nothing, as no push can come. Returns a function that
- * ends the subscription.
- */
-const subscribeScreenTopic = (
-  live: Live,
-  queryClient: QueryClient,
-  topic: MutableLiveTopic,
-): (() => void) => {
-  const { counts, listeners } = readAwaiting(live);
-  let awaiting = false;
-  const setAwaiting = (next: boolean): void => {
-    if (next === awaiting) return;
-    awaiting = next;
-    counts.set(topic, (counts.get(topic) ?? 0) + (next ? 1 : -1));
-    for (const listener of listeners) listener();
-  };
-  let down = false;
-  const stopFollowingStatus = live.onStatus((status) => {
-    if (status === "connected") down = false;
-    else if (status !== "idle" && status !== "connecting") down = true;
-    setAwaiting(!down);
-  });
-  const unsubscribe = live.subscribe(topic, (keys, push) => {
-    // The reads are marked stale first, so nothing reads the topic as current
-    // before its queries are.
-    invalidateForPush(queryClient, topic, keys, push);
-    setAwaiting(false);
-  });
-  return () => {
-    unsubscribe();
-    stopFollowingStatus();
-    setAwaiting(false);
-  };
-};
-
-/**
  * Checks whether a subscription `useScreenTopicsLive` holds on `topic` still
- * awaits the controller's first push. Until that push, the reads the topic
- * covers may miss a change made before the subscription, and the push will
- * mark them stale.
+ * awaits the controller's first push (`isAwaitingFirstPush`). Until that push,
+ * the reads the topic covers may miss a change made before the subscription,
+ * and the push will mark them stale.
  */
 export const useAwaitingFirstPush = (live: Live, topic: MutableLiveTopic): boolean =>
   useSyncExternalStore(
-    (listener) => {
-      const { listeners } = readAwaiting(live);
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => (readAwaiting(live).counts.get(topic) ?? 0) > 0,
+    (listener) => onAwaitingFirstPushChange(live, listener),
+    () => isAwaitingFirstPush(live, topic),
   );
 
 /**
@@ -416,8 +384,8 @@ export const useAwaitingFirstPush = (live: Live, topic: MutableLiveTopic): boole
  * the window is visible, by subscribing to each of `topics`. A push on a
  * topic reads again every query it names.
  *
- * The shell holds none of these topics except `run` (see `RUN_TOPICS`, which
- * `useLiveConnection` holds this way too): the `workflow` topic is pushed at
+ * The shell holds none of these topics except `run` and `notification` (see
+ * `VISIBLE_SHELL_TOPICS`, which `useLiveConnection` holds this way too): the `workflow` topic is pushed at
  * every cron fire, and the Discussions, Wiki and Skills pages are read only
  * by their own screens. While the window is hidden nobody reads the screen,
  * so its topics are dropped (spec 17 §Rules, rule 3). When the window shows
@@ -438,7 +406,11 @@ export const useScreenTopicsLive = (
   // again before the screen is painted, and never shows the time between.
   useLayoutEffect(() => {
     if (!visible) return;
-    const unsubscribes = topics.map((topic) => subscribeScreenTopic(live, queryClient, topic));
+    const unsubscribes = topics.map((topic) =>
+      subscribeAwaitingFirstPush(live, topic, (keys, push) => {
+        invalidateForPush(queryClient, topic, keys, push);
+      }),
+    );
     return () => {
       for (const unsubscribe of unsubscribes) unsubscribe();
     };

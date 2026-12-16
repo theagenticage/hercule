@@ -16,27 +16,32 @@
  * - the divider that shows how long the agent worked, or how the turn ended,
  *   when `showsTurnDivider` returns true.
  *
- * The messages and the agent's prose are rendered as markdown. While a
- * running turn's last message is still being written, the code of the
- * prose's last block stays plain, so a code block is never coloured before
- * it is finished. Spec 14 §The thread surface owns the turn's layout.
+ * The messages and the agent's prose are rendered as markdown. While the
+ * agent writes, only the prose's finished paragraphs are; the paragraph being
+ * written shows as plain text until it finishes (`LiveProse`).
  */
-import type { JSX, ReactNode, RefObject } from "react";
-import { showsTurnDivider, type ThreadTurn, type ThreadUserMessage } from "@hercule/client-core";
+import { useState, type JSX, type ReactNode } from "react";
+import {
+  showsTurnDivider,
+  splitTurnProse,
+  type ThreadTurn,
+  type ThreadUserMessage,
+} from "@hercule/client-core";
 import { MessageBubble } from "../bubble";
 import { useAttachmentImages } from "../use-attachment-images";
 import { TimeSeparator } from "../time-separator";
-import { Markdown } from "../markdown";
+import { Markdown, PARAGRAPH } from "../markdown";
 import { TurnDivider } from "./turn-divider";
 import { AgentSentMessage } from "./agent-sent-message";
 import { WithMessageContext } from "./message-context";
 import { NoteLine } from "./note-line";
+import type { AttachLiveProse } from "./use-agent-live";
 
 export function Turn({
   turn,
   spawnLines,
   live,
-  tailRef,
+  attachLiveProse,
   stamp,
   hidesOpeningMessage = false,
 }: {
@@ -45,8 +50,8 @@ export function Turn({
   readonly spawnLines: ReactNode;
   /** Whether the turn is running: the last turn of a busy session, with no `turn.completed` yet. */
   readonly live: boolean;
-  /** The element the live tail streams text into; set only on the live turn. */
-  readonly tailRef?: RefObject<HTMLSpanElement | null> | undefined;
+  /** Attaches the element the paragraph being written is painted into; set only on the live turn. */
+  readonly attachLiveProse?: AttachLiveProse | undefined;
   /** The time separator to show above the turn; none when undefined. */
   readonly stamp: string | undefined;
   /**
@@ -65,14 +70,19 @@ export function Turn({
       ))}
       {spawnLines}
       {turn.assistantText === "" && !live ? null : (
-        // Until the first word streams into the tail, the prose is hidden, so
-        // the flex gap above it does not count. The divider under the turn
-        // then sits at the same height while the turn runs and after it ends.
-        <div className="w-full text-row text-ink has-[>span:only-child:empty]:hidden">
-          <Markdown text={turn.assistantText} unfinished={live && turn.hasOpenMessage} />
-          {/* The tail is plain text while the agent writes, so its whitespace
-              is kept as sent; the finished prose is rendered as markdown. */}
-          {tailRef === undefined ? null : <span ref={tailRef} className="whitespace-pre-wrap" />}
+        // Until the first word streams in, the prose is hidden, so the flex
+        // gap above it does not count. The divider under the turn then sits
+        // at the same height while the turn runs and after it ends.
+        <div className="w-full text-row text-ink has-[>p:only-child:empty]:hidden">
+          {attachLiveProse === undefined ? (
+            <Markdown text={turn.assistantText} />
+          ) : (
+            <LiveProse
+              storedText={turn.assistantText}
+              endsOpen={turn.hasOpenMessage}
+              attach={attachLiveProse}
+            />
+          )}
         </div>
       )}
       {turn.runtimeNotes.map((note) => (
@@ -80,6 +90,46 @@ export function Turn({
       ))}
       {showsTurnDivider(turn, live) ? <TurnDivider turn={turn} live={live} /> : null}
     </div>
+  );
+}
+
+/**
+ * Draws the prose of the live turn: its finished paragraphs as markdown, then
+ * the paragraph being written as plain text, in an element the live hook
+ * writes (`useAgentLive`). The hook hands this component each paragraph that
+ * finishes, so it renders once per paragraph, not once per token.
+ *
+ * A paragraph is drawn as markdown only once it has finished, because the
+ * text arrives cut anywhere: rows every 4 KB, even inside a word, and tokens
+ * even inside a code block. Markdown drawn from a cut would end its paragraph
+ * at the cut. A finished paragraph's code blocks are finished too, so they
+ * are coloured at once.
+ */
+function LiveProse({
+  storedText,
+  endsOpen,
+  attach,
+}: {
+  readonly storedText: string;
+  readonly endsOpen: boolean;
+  readonly attach: AttachLiveProse;
+}): JSX.Element {
+  const [settledText, setSettledText] = useState(
+    () => splitTurnProse(storedText, endsOpen, "").settled,
+  );
+  return (
+    <>
+      <Markdown text={settledText} />
+      {/* The live hook writes this paragraph's text, keeping its whitespace as
+          sent; React keeps the element empty. An empty one is hidden, so it
+          adds no gap under the finished paragraphs. */}
+      <p
+        className={`${PARAGRAPH} whitespace-pre-wrap empty:hidden`}
+        ref={(element) =>
+          attach(element, { storedText, endsOpen, settledText, onSettle: setSettledText })
+        }
+      />
+    </>
   );
 }
 

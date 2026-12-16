@@ -185,6 +185,7 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
         currentSessions = BOOK_LISTS.currentSessions,
         runners = BOOK_LISTS.runners,
         projects = BOOK_LISTS.projects,
+        liveSessions = BOOK_LISTS.sessions + BOOK_LISTS.currentSessions.values,
         now = BOOK_NOW,
     ),
     projects = PROJECTS,

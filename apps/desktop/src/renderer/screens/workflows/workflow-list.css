@@ -369,7 +369,7 @@ a.table-row:is(:hover, .is-on) + .table-row::before {
   font: inherit;
 }
 .find > input::placeholder {
-  color: var(--faint);
+  color: var(--muted);
 }
 /* Not in the book, whose browser draws no clear button in a search field.
    Chromium draws one, which would crowd the ⌘F hint. */
@@ -413,5 +413,12 @@ a.table-row:is(:hover, .is-on) + .table-row::before {
   .pill.find > input:not(:focus) {
     flex: none;
     width: 0;
+  }
+}
+/* On Linux the hint spells its keys out, "Ctrl+F", and is 15px wider than
+   "⌘F". Below 675px it would cut the placeholder, so there it goes first. */
+@container workflows-page (width < 675px) {
+  .pill.find[data-platform="linux"] > kbd {
+    display: none;
   }
 }

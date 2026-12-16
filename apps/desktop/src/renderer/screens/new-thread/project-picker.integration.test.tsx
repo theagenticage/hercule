@@ -32,7 +32,8 @@ const openPicker = async (platform: DesktopPlatform = "mac") => {
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer", platform }),
     { path: THREAD_PATH },
   );
-  await userEvent.click(await screen.findByRole("button", { name: "New thread ⌘N" }));
+  const newThread = platform === "mac" ? "New thread ⌘N" : "New thread Ctrl+N";
+  await userEvent.click(await screen.findByRole("button", { name: newThread }));
   const dialog = await screen.findByRole<HTMLDialogElement>("dialog", { name: "New thread in" });
   const rows = within(dialog).getAllByRole("button");
   return { dialog, rows, ...app };
