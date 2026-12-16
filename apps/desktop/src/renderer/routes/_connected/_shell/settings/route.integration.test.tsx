@@ -132,6 +132,7 @@ describe("the Settings list", () => {
       "Signals",
       "Thread card",
       "Assistants",
+      "Triage",
       "Skills",
       "MCP servers",
       "Connections",

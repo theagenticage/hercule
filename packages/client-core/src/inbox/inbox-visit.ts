@@ -141,11 +141,23 @@ export interface InboxVisitSnapshot<Row extends InboxVisitRow, Query> {
   readonly order: InboxOrder | undefined;
   readonly facets: readonly InboxFacet[];
   /**
+   * The failure of the last read of the next page, or null. While it is set,
+   * nearing the end reads nothing; only `retryNextPage` reads the page again.
+   * The same object until the failure changes.
+   */
+  readonly nextPageFailure: InboxNextPageFailure | null;
+  /**
    * The latest transition of the rows, or null. A new object per
    * transition and the same object until the next one, so a screen that sees
    * a different object knows something new happened.
    */
   readonly lastChange: InboxVisitChange | null;
+}
+
+/** Why the next page is missing, and whether `retryNextPage` is reading it again. */
+export interface InboxNextPageFailure {
+  readonly error: unknown;
+  readonly isRetrying: boolean;
 }
 
 /** How a `seek` ended: the thing is current, the list does not hold it, or the seek was replaced. */
@@ -184,9 +196,12 @@ export interface InboxVisit<Row extends InboxVisitRow, Query> {
   /**
    * Tells the visit which entries the user sees (indexes into `snapshot.entries`,
    * both ends included). Rows near the viewport that missed the latest push
-   * are re-read, and the next page is read near the end.
+   * are re-read, and the next page is read near the end, unless its last read
+   * failed (see `nextPageFailure`).
    */
   readonly viewportChanged: (firstIndex: number, lastIndex: number) => void;
+  /** Reads the next page again after its read failed. Does nothing while no read failed or one is under way. */
+  readonly retryNextPage: () => void;
   /** Takes the arrivals in ("Show"), after re-reading the first page. */
   readonly show: () => void;
   /**
@@ -315,6 +330,8 @@ export function createInboxVisit<Row extends InboxVisitRow, Query>(
   let opening: { readonly query: Query; read: Read | null; error: unknown } | null = null;
   let refreshing: Read | null = null;
   let nextPage: (Read & { readonly after: string }) | null = null;
+  /** Why the last read of the next page failed, until one succeeds or another list is shown. */
+  let nextPageFailure: InboxNextPageFailure | null = null;
   const rowReads = new Set<Read>();
   /** The list each move was made in, by receipt id, so an undo can find its list again. */
   const receiptQueries = new Map<number, Query>();
@@ -368,6 +385,7 @@ export function createInboxVisit<Row extends InboxVisitRow, Query>(
       total: state?.total,
       order: state?.order,
       facets: state?.facets ?? NO_FACETS,
+      nextPageFailure,
       lastChange,
     };
   }
@@ -518,6 +536,7 @@ export function createInboxVisit<Row extends InboxVisitRow, Query>(
         opening = null;
         cancelAll();
         visitId += 1;
+        nextPageFailure = null;
         isShowPending = false;
         pendingLink = null;
         viewport = { first: 0, last: 0 };
@@ -638,12 +657,17 @@ export function createInboxVisit<Row extends InboxVisitRow, Query>(
         const accepted = acceptRead(read);
         if (accepted === null) return;
         nextPage = null;
+        nextPageFailure = null;
         setState(applyNextPage(accepted, { ...page, after }, read.ticket));
         readStaleRows();
       },
-      () => {
-        // The next time the viewport nears the end reads this page again.
-        if (nextPage === read) nextPage = null;
+      (error: unknown) => {
+        if (nextPage !== read) return;
+        // Kept until Retry: reading the failing page again on every scroll near the end would
+        // ask the controller for it without end and still show nothing.
+        nextPage = null;
+        nextPageFailure = { error, isRetrying: false };
+        commit();
       },
     );
   }
@@ -751,8 +775,16 @@ export function createInboxVisit<Row extends InboxVisitRow, Query>(
       if (state === null) return;
       const entries = snapshot.entries;
       viewport = findViewedRowRange(state.rows, entries, firstIndex, lastIndex) ?? viewport;
-      if (lastIndex >= entries.length - 1 - NEAR_END_ROWS) readNextPage();
+      if (nextPageFailure === null && lastIndex >= entries.length - 1 - NEAR_END_ROWS) {
+        readNextPage();
+      }
       readStaleRows();
+    },
+    retryNextPage() {
+      if (nextPageFailure === null || nextPage !== null) return;
+      nextPageFailure = { ...nextPageFailure, isRetrying: true };
+      readNextPage();
+      commit();
     },
     show() {
       if (state === null || state.arrivals.length === 0) return;

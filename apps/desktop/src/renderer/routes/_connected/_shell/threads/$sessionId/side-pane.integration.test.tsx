@@ -2,14 +2,20 @@
  * Tests the thread's side pane as the app mounts it beside the open page:
  * closed until opened, kept per work across the thread's pages and mounted
  * across its sibling threads, "Open a surface" while it holds no tab, its
- * maximize, its Subagents surface with each subagent's face, row and Stop,
+ * maximize, its Subagents surface with each subagent's row and Stop,
  * its drag and keyboard resize, and durations that stand still while the
  * window is hidden.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { SUBAGENTS_TAB, resolveWorkKey, toggleSidePaneTab } from "@hercule/client-core";
+import {
+  ARTIFACTS_TAB,
+  SUBAGENTS_TAB,
+  openSidePaneTab,
+  resolveWorkKey,
+  toggleSidePaneTab,
+} from "@hercule/client-core";
 import type { Subagent } from "@hercule/contract";
 import {
   buildSidebarHandlers,
@@ -166,7 +172,7 @@ const findRow = async (name: string): Promise<HTMLElement> =>
   (await screen.findByRole("link", { name })).closest<HTMLElement>(".subagent-row")!;
 
 describe("the thread's side pane", () => {
-  it("starts closed, and opens on the Subagents surface with a face per subagent", async () => {
+  it("starts closed, and opens on the Subagents surface with the Thread Card's row per subagent", async () => {
     await openApp(`/threads/${SESSION_ID}`);
     await screen.findByRole("textbox");
     expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
@@ -177,21 +183,47 @@ describe("the thread's side pane", () => {
       "true",
     );
     const panel = within(pane).getByRole("tabpanel", { name: "Subagents" });
-    const rows = [...panel.querySelectorAll(".subagent-row")];
-    expect(rows.map((row) => row.querySelector(".subagent-row-name")?.textContent)).toEqual([
+    const rows = within(panel).getAllByRole("link");
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "List the webhook tests",
       "Find the flaky webhook test",
       "Read the retry helper",
     ]);
-    // Every row shows its face, and no face in the pane moves.
-    expect(rows.every((row) => row.querySelector(":scope > .cr") !== null)).toBe(true);
-    expect(pane.querySelector(".cr--animated")).toBeNull();
+    // Each row reads as the Thread Card's agent row: its name, its type, and
+    // under them what it found, told once to a screen reader.
+    within(rows[0]!).getByText("Explore");
+    within(rows[0]!).getByText("Twelve tests under test/webhooks.");
+    expect(rows[0]!.getAttribute("aria-description")).toBe(
+      "List the webhook tests (Explore) finished: Twelve tests under test/webhooks.",
+    );
     // The subagent the fixture subagent started sits under it.
     expect(rows[2]!.closest("ul")?.classList.contains("subagents-tree--nested")).toBe(true);
 
     // The dock pill, which the split draws over the pane's tab bar, closes the pane.
     await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
     expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
+  });
+
+  it("opens a subagent's card from its row, as the Thread Card does, with what it used", async () => {
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    openPane();
+    const row = await screen.findByRole("link", { name: "List the webhook tests" });
+    // The card is hidden from assistive technology, so it is found by its text.
+    const findCard = (): HTMLElement | null =>
+      screen.queryByText("2 tools")?.closest<HTMLElement>("[popover]") ?? null;
+    expect(findCard()).toBeNull();
+
+    await userEvent.hover(row);
+    await waitFor(() => {
+      expect(findCard()).not.toBeNull();
+    });
+    expect(within(findCard()!).getByText("Finished")).toBeTruthy();
+    expect(within(findCard()!).getByText("Twelve tests under test/webhooks.")).toBeTruthy();
+
+    // A press closes it and opens the subagent's page as before.
+    fireEvent.pointerDown(row);
+    expect(findCard()).toBeNull();
   });
 
   it('shows "Open a surface" while it holds no tab, and opens Subagents from its row or its key', async () => {
@@ -258,6 +290,141 @@ describe("the thread's side pane", () => {
     );
   });
 
+  it("keeps the open tab, and a tab that takes the focus, whole in a tab list too narrow for them", async () => {
+    // jsdom lays nothing out, and measures every element as an empty box at 0, 0. Here the tab
+    // list is 68px wide from x 100, 60px inside its padding, as in a 1040px window. Its tabs sit
+    // 2px apart from 4px in, where its scroll puts them: the open one is 51px wide, its icon and
+    // its close button, and the others 32px, their icon. A close button is the last 24px of its
+    // tab, 20px wide with 4px after it, and the tab's own button the rest.
+    let openWidth = 51;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const list = this.closest('[role="tablist"][aria-label="Surfaces"]');
+      if (list === null) return new DOMRect();
+      if (this === list) return new DOMRect(100, 0, 68, 28);
+      const width = (tab: Element): number =>
+        tab.querySelector('[aria-selected="true"]') === null ? 32 : openWidth;
+      const tabs = [...list.children];
+      const tab = tabs.find((child) => child.contains(this))!;
+      const before = tabs.slice(0, tabs.indexOf(tab));
+      const left = 104 + before.reduce((sum, other) => sum + width(other) + 2, 0) - list.scrollLeft;
+      if (this === tab) return new DOMRect(left, 0, width(tab), 28);
+      if (this.getAttribute("role") === "tab") return new DOMRect(left, 0, width(tab) - 24, 28);
+      if (this.getAttribute("aria-label")?.startsWith("Close ") === true) {
+        return new DOMRect(left + width(tab) - 24, 0, 20, 28);
+      }
+      return new DOMRect();
+    });
+    // jsdom tells the keyboard's focus from a pointer's only by guesswork; here every focus is
+    // the keyboard's, and shows its ring. Any other selector matches as before: `closest` starts
+    // at the element itself.
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (
+      this: Element,
+      selector: string,
+    ) {
+      return selector === ":focus-visible"
+        ? this === document.activeElement
+        : this.closest(selector) === this;
+    });
+    let resizeList: (() => void) | undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element): void {
+          if (target.getAttribute("aria-label") === "Surfaces") {
+            resizeList = () => {
+              this.callback([], this);
+            };
+          }
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    openPane();
+    const pane = await findPane();
+    const list = within(pane).getByRole("tablist", { name: "Surfaces" });
+    // A browser stops a scroll at its start; jsdom does not.
+    let scrolled = 0;
+    Object.defineProperty(list, "scrollLeft", {
+      get: () => scrolled,
+      set: (value: number) => {
+        scrolled = Math.max(0, value);
+      },
+    });
+    /** Whether the tab named `name`, with the 4px of its focus ring on each side, is in the list's view. */
+    const isWhole = (name: string): boolean => {
+      const listBox = list.getBoundingClientRect();
+      const tabBox = within(list).getByRole("tab", { name }).parentElement!.getBoundingClientRect();
+      return tabBox.left - 4 >= listBox.left && tabBox.right + 4 <= listBox.right;
+    };
+    /**
+     * Presses Tab, or Shift+Tab, until `target` has the focus. jsdom applies no container
+     * query, so the tab order here also has the close buttons a narrow bar hides.
+     */
+    const tabTo = async (target: HTMLElement, shift: boolean): Promise<void> => {
+      for (let press = 0; press < 8 && document.activeElement !== target; press++) {
+        await userEvent.tab({ shift });
+      }
+      expect(document.activeElement).toBe(target);
+    };
+    /** Whether the focus ring of the focused element, 4px all round it, is in the list's view. */
+    const isRingWhole = (): boolean => {
+      const listBox = list.getBoundingClientRect();
+      const box = document.activeElement!.getBoundingClientRect();
+      return box.left - 4 >= listBox.left && box.right + 4 <= listBox.right;
+    };
+    const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
+
+    // Tabs opened from the "+" land past the list's end, so the list scrolls each into view.
+    fireEvent.keyDown(menu, { key: "c" });
+    expect(isWhole("Changes")).toBe(true);
+    const { result } = renderHook(() => useSidePaneLayout(WORK_KEY));
+    act(() => {
+      result.current.changeLayout((current) => openSidePaneTab(current, ARTIFACTS_TAB));
+    });
+    expect(isWhole("Artifacts")).toBe(true);
+
+    // The middle tab, opened, fits with its ring though the list has only 17px to spare.
+    await userEvent.click(within(list).getByRole("tab", { name: "Changes" }));
+    expect(isWhole("Changes")).toBe(true);
+
+    // Revealing it again, on a resize or when its close button takes the focus, moves nothing.
+    const revealed = list.scrollLeft;
+    act(() => {
+      resizeList!();
+    });
+    await tabTo(within(list).getByRole("button", { name: "Close Changes" }), false);
+    expect(list.scrollLeft).toBe(revealed);
+    expect(isWhole("Changes")).toBe(true);
+
+    // A tab that takes the keyboard's focus is brought whole into view, and a resize brings the
+    // open tab back.
+    await tabTo(within(list).getByRole("tab", { name: "Subagents" }), true);
+    expect(isWhole("Subagents")).toBe(true);
+    act(() => {
+      resizeList!();
+    });
+    expect(isWhole("Changes")).toBe(true);
+
+    // An open tab too wide for the list with its ring, as one with a long count in the narrowest
+    // bar, keeps the ring of whichever of its buttons has the keyboard's focus in view.
+    openWidth = 70;
+    act(() => {
+      resizeList!();
+    });
+    await tabTo(within(list).getByRole("tab", { name: "Changes" }), false);
+    expect(isRingWhole()).toBe(true);
+    await tabTo(within(list).getByRole("button", { name: "Close Changes" }), false);
+    expect(isRingWhole()).toBe(true);
+  });
   it("stays mounted, as it was, when the user moves to a sibling thread of the same work", async () => {
     const { router } = await openApp(`/threads/${SESSION_ID}`);
     await screen.findByRole("textbox");
@@ -448,30 +615,27 @@ describe("the thread's side pane", () => {
     // A synchronous read, because Testing Library's async queries wait on
     // `setTimeout`, which never fires on its own once it is faked.
     const readDuration = (name: string) =>
-      screen
-        .getByRole("link", { name })
-        .closest(".subagent-row")
-        ?.querySelector(".subagent-row-end")?.textContent;
+      screen.getByRole("link", { name }).querySelector("[data-subagent-duration]")?.textContent;
 
     fakeClockTimers();
     setVisibility("visible");
-    expect(readDuration("Find the flaky webhook test")).toBe("working ·1m 20s");
-    expect(readDuration("List the webhook tests")).toBe("done ·30s");
+    expect(readDuration("Find the flaky webhook test")).toBe("1m 20s");
+    // An ended row says how long ago it ended, as the Thread Card's does, and has no duration.
+    expect(readDuration("List the webhook tests")).toBeUndefined();
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
-    expect(readDuration("Find the flaky webhook test")).toBe("working ·1m 30s");
+    expect(readDuration("Find the flaky webhook test")).toBe("1m 30s");
 
     setVisibility("hidden");
     act(() => {
       vi.advanceTimersByTime(30_000);
     });
-    expect(readDuration("Find the flaky webhook test")).toBe("working ·1m 30s");
+    expect(readDuration("Find the flaky webhook test")).toBe("1m 30s");
 
-    // Shown again, the duration catches up at once. An ended one never moves.
+    // Shown again, the duration catches up at once.
     setVisibility("visible");
-    expect(readDuration("Find the flaky webhook test")).toBe("working ·2m 0s");
-    expect(readDuration("List the webhook tests")).toBe("done ·30s");
+    expect(readDuration("Find the flaky webhook test")).toBe("2m 0s");
   });
 
   it("stops counting a running subagent's duration while its row is scrolled out of view", async () => {

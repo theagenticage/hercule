@@ -1,5 +1,5 @@
 import { Fragment, type JSX } from "react";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   buildAutoCompactionField,
@@ -7,6 +7,7 @@ import {
   describeTextGenerationProblem,
   formatAccessMode,
   formatRunnerLabel,
+  readErrorMessage,
 } from "@hercule/client-core";
 import { ACCESS_MODE_CHAIN, type TextGenerationModel } from "@hercule/contract";
 import { rememberSettingsSection } from "../../../../app/last-settings-section";
@@ -19,6 +20,7 @@ import {
   readOnOpen,
   runnersQuery,
   settingsQuery,
+  turnResultNotificationsQuery,
 } from "../../../../app/queries";
 import { SettingRow } from "../../../../screens/settings/setting-row";
 import { useSavedSetting } from "./-saved-setting";
@@ -27,20 +29,23 @@ import { useSavedSetting } from "./-saved-setting";
  * Settings > System: the controller's record, the model that makes text
  * generations, the context cap of new sessions, and the access-mode fallback
  * policy, which is read-only (spec 17 §Settings, System). The text generation
- * model and the context cap save as soon as they are picked.
+ * model and the context cap save as soon as they are picked. Below them, apart
+ * from what the controller holds, the notifications of this device.
  *
  * The loader reads the controller's record and the settings each time the
  * section opens, because no live topic keeps them current: its default
  * runner can change from the CLI while the app runs, and so can the model
  * Automatic resolves to. The runners and the providers are the shell's
- * reads, which the live connection keeps current.
+ * reads, which the live connection keeps current. The notifications switch
+ * is read from main once, and kept.
  */
 export const Route = createFileRoute("/_connected/_shell/settings/system")({
   staticData: { title: "System" },
-  loader: ({ context: { controller, queryClient } }) =>
+  loader: ({ context: { bridge, controller, queryClient } }) =>
     Promise.all([
       readOnOpen(queryClient, controllerQuery(controller.client)),
       readOnOpen(queryClient, settingsQuery(controller.client)),
+      queryClient.ensureQueryData(turnResultNotificationsQuery(bridge)),
     ]),
   onEnter: () => {
     rememberSettingsSection("/settings/system");
@@ -95,6 +100,10 @@ function System(): JSX.Element {
           permissive mode that harness does support. The substitution never goes the other way: a
           thread never runs more permissively than it asked for.
         </p>
+      </section>
+      <section className="set-sec">
+        <h2>Notifications on this device</h2>
+        <TurnResultNotificationsRow />
       </section>
     </>
   );
@@ -203,6 +212,52 @@ function AutoCompactionRow(): JSX.Element {
       />
       {unsupportedNote === null ? null : <p className="set-note">{unsupportedNote}</p>}
     </>
+  );
+}
+
+/**
+ * Renders the switch that turns off, on this device only, the notification
+ * of a Thread's turn that finishes or fails while the window is in the
+ * background. It saves as soon as it is pressed, in main's settings file:
+ * while the save runs the switch shows the new choice, and a failed save
+ * puts it back and says why under the row. Saves run one after another, so
+ * two quick presses end as the second one.
+ */
+function TurnResultNotificationsRow(): JSX.Element {
+  const { bridge } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const query = turnResultNotificationsQuery(bridge);
+  const saved = useSuspenseQuery(query).data;
+  const mutation = useMutation({
+    scope: { id: "turn-result-notifications" },
+    mutationFn: async (on: boolean) => {
+      const outcome = await bridge.turnResultNotifications.save(on);
+      if (outcome._tag === "NotSaved") throw new Error(outcome.reason);
+      return on;
+    },
+    onSuccess: (on) => {
+      queryClient.setQueryData(query.queryKey, on);
+    },
+  });
+  const on = mutation.isPending ? mutation.variables : saved;
+  return (
+    <SettingRow
+      label="Notify when a thread finishes or fails"
+      hint="Only while Hercule is in the background. Requests waiting on you and urgent signals notify either way."
+      error={mutation.error === null ? null : `Could not save: ${readErrorMessage(mutation.error)}`}
+      control={(labels) => (
+        <button
+          {...labels}
+          type="button"
+          className="toggle"
+          role="switch"
+          aria-checked={on}
+          onClick={() => {
+            mutation.mutate(!on);
+          }}
+        />
+      )}
+    />
   );
 }
 
