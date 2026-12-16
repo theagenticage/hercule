@@ -33,6 +33,7 @@ import {
   at,
   listFrames,
   listInputs,
+  readSession,
   reportEvent,
   spawnSessionOrFail,
   waitForSession,
@@ -469,28 +470,31 @@ describe("a session its runner stops holding", () => {
     });
   });
 
-  it("writes that the assistant was interrupted when its runner is lost for longer than the session's time limit", async () => {
+  it("writes that the assistant was interrupted when its runner is not heard from for eight hours", async () => {
     await withAgentFleet(
       async (arranged) => {
         const { conversation, session } = await startAda(arranged);
         await startTurn(arranged, session.id);
 
         arranged.wire.close();
-        // Nothing has been heard about the session for longer than its
-        // absolute timeout, eight hours by default.
-        await Effect.runPromise(
-          Effect.orDie(
-            withTransaction(
-              arranged.harness.sql,
-              arranged.harness.sql`
-                UPDATE sessions SET last_activity_at = '2026-01-01T00:00:00.000Z'
-                WHERE id = unhex(replace(${session.id}, '-', ''))
-              `,
+        // The runner is not heard from for longer than the lost-runner grace,
+        // eight hours. The time is set again on every poll, because a pong
+        // the runner sent before the close can still be recorded after it.
+        await waitUntil("ended the session", async () => {
+          await Effect.runPromise(
+            Effect.orDie(
+              withTransaction(
+                arranged.harness.sql,
+                arranged.harness.sql`
+                  UPDATE runners SET last_seen_at = '2026-01-01T00:00:00.000Z'
+                  WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))
+                `,
+              ),
             ),
-          ),
-        );
-
-        await waitForSession(arranged, session.id, (one) => one.status === "exited");
+          );
+          const read = await readSession(arranged, session.id);
+          return read.status === "exited" ? read : undefined;
+        });
         await expectSessionNotice(
           arranged,
           conversation.id,

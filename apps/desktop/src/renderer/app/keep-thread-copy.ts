@@ -5,17 +5,20 @@
  * store that keeps it is `thread-copies.ts`.
  */
 import { useEffect, useRef } from "react";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, type QueryClient } from "@tanstack/react-query";
 import { isNotFound, queryKeys, type ThreadCopy } from "@hercule/client-core";
 import type { Input, Session, SessionStatus, Subagent, TranscriptRow } from "@hercule/contract";
 import type { SavedController } from "./context";
-import { sessionQuery } from "./queries";
+import { readTranscriptExtent, sessionQuery } from "./queries";
 
 /**
  * Builds the thread's copy from what the query cache holds now, without
  * reading from the network. Returns undefined when the cache lacks one of the
  * thread's four reads (session, subagents, queued inputs, own transcript), so
- * a thread that is still opening is never saved half empty.
+ * a thread that is still opening is never saved half empty, and while the
+ * cached transcript is only its latest turns (`readTranscriptExtent`): a copy
+ * is read as the transcript's start, so the next open would never read the
+ * earlier turns.
  *
  * The copy holds references to the cached values, not clones, so it costs
  * almost nothing to build. It also holds the transcript of every subagent
@@ -32,7 +35,8 @@ const buildThreadCopy = (queryClient: QueryClient, sessionId: string): ThreadCop
     session === undefined ||
     subagents === undefined ||
     queuedInputs === undefined ||
-    transcript === undefined
+    transcript === undefined ||
+    readTranscriptExtent(queryClient, sessionId) === "latestTurns"
   ) {
     return undefined;
   }
@@ -73,6 +77,35 @@ const saveOrDeleteThreadCopy = (
 };
 
 /**
+ * Saves the thread's copy as `saveOrDeleteThreadCopy` does when its page
+ * closes. A page that closes while its transcript is still only its latest
+ * turns (`readTranscriptExtent`), because the earlier turns are still being
+ * read, saves the copy once they have arrived instead, so the next open of
+ * the thread is not a first open again. It gives up when that read ends
+ * without them or the transcript leaves the cache.
+ */
+const saveThreadCopyOnClose = (
+  queryClient: QueryClient,
+  controller: Pick<SavedController, "client" | "threadCopies">,
+  sessionId: string,
+): void => {
+  if (readTranscriptExtent(queryClient, sessionId) === "whole") {
+    saveOrDeleteThreadCopy(queryClient, controller, sessionId);
+    return;
+  }
+  const transcriptHash = hashKey(queryKeys.transcript(sessionId));
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (event.query.queryHash !== transcriptHash) return;
+    if (readTranscriptExtent(queryClient, sessionId) === "whole") {
+      unsubscribe();
+      saveOrDeleteThreadCopy(queryClient, controller, sessionId);
+    } else if (event.type === "removed" || event.query.state.fetchStatus === "idle") {
+      unsubscribe();
+    }
+  });
+};
+
+/**
  * Selects the session's status. It is declared once, outside the hook, so the
  * query reuses its selection instead of running it again on every render.
  */
@@ -83,7 +116,8 @@ const selectStatus = (session: Session): SessionStatus => session.status;
  * unmounts or the session id changes) and when a turn ends (the session's
  * status leaves `busy`). It saves nothing per stored row, so a streaming
  * thread costs no disk work. Where the thread no longer exists, it deletes
- * the copy instead.
+ * the copy instead. A page that closes before its earlier turns have been
+ * read saves the copy when they arrive (`saveThreadCopyOnClose`).
  *
  * Only the thread's own route calls it. The Office's drawer shows a thread
  * page outside that route and does not save copies.
@@ -103,7 +137,7 @@ export const useKeepThreadCopy = (
 
   useEffect(
     () => () => {
-      saveOrDeleteThreadCopy(queryClient, { client, threadCopies }, sessionId);
+      saveThreadCopyOnClose(queryClient, { client, threadCopies }, sessionId);
     },
     [queryClient, client, threadCopies, sessionId],
   );

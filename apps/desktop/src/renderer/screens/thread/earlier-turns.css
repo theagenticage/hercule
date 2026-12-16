@@ -1,0 +1,20 @@
+/* The quiet line above the latest turns while the earlier ones are read
+   (earlier-turns.tsx). Centred over the column, muted, like the day stamps,
+   so it reads as a note about the transcript and not as a message. */
+.earlier-turns {
+  margin: 0;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+  text-align: center;
+}
+.earlier-turns button {
+  margin-left: 6px;
+  color: var(--ink);
+  font-weight: var(--w-medium);
+  text-decoration: underline;
+}
+.earlier-turns button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
