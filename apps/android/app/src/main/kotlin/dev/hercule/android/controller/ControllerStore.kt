@@ -240,6 +240,12 @@ class ControllerStore(
     // For each assistant, the number of the newest read of its current session that started.
     private val newestSessionReads = HashMap<String, Long>()
 
+    // For each read of an assistant's current session in flight, by its number: the last
+    // activity counts-only pushes wrote while it ran, by session id. The read may have been
+    // answered before those times, so they are laid over its result. Each map lives only as
+    // long as its read.
+    private val activityDuringSessionReads = HashMap<Long, MutableMap<String, Instant>>()
+
     /**
      * Subscribes to the topics above and starts the live connection. Call it once. The first
      * push of every subscription names nothing, so it triggers the first read of every list.
@@ -649,15 +655,22 @@ class ControllerStore(
      *   does not say;
      * - the current session of each assistant whose main conversation it names;
      * - both, for every assistant, when it names nothing or a session whose conversation it
-     *   does not say, because that session could be any assistant's.
+     *   does not say, because that session could be any assistant's;
+     * - [liveSessions], while a screen collects it.
+     *
+     * A counts-only push ([Invalidate.countsOnly]) re-reads none of them: no list draws the
+     * counts, and the push carries the one other field that changed, the last activity, which
+     * [writeSessionActivity] writes into the sessions held. A burst is counts-only only when
+     * every push in it is ([mergeInvalidates]).
      */
     private suspend fun rereadSessions(invalidate: Invalidate): Unit = coroutineScope {
-        // Any session that changed may have taken or freed a runner's slot, unless only its
-        // counts changed: a slot follows the status alone.
-        if (!invalidate.countsOnly) {
-            liveSessionsStale.set(true)
-            if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
+        if (invalidate.countsOnly) {
+            writeSessionActivity(invalidate.lastActivityAt.orEmpty())
+            return@coroutineScope
         }
+        // Any session that changed may have taken or freed a runner's slot.
+        liveSessionsStale.set(true)
+        if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
         val conversationIds = invalidate.conversationIds.orEmpty()
         val everything = invalidate.ids.isEmpty() || invalidate.ids.any { it !in conversationIds }
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
@@ -669,6 +682,26 @@ class ControllerStore(
         val named = conversationIds.values.filterNotNull().toSet()
         val affected = mutableAssistants.value.orEmpty().filter { everything || it.mainConversationId in named }
         readCurrentSessions(affected)
+    }
+
+    /**
+     * Writes [activity], each session's new last activity by id, into the sessions [sessions]
+     * and [currentAssistantSessions] hold, and into each read of a current session in flight,
+     * since an assistant may have none held yet. A held last activity only moves forward,
+     * because the read that stored it can be newer than the push. The list keeps the number of
+     * its read, so the pending changes it retires are the same.
+     */
+    private fun writeSessionActivity(activity: Map<String, Instant>) {
+        if (activity.isEmpty()) return
+        sessionReads.update { reads ->
+            val list = reads.list ?: return@update reads
+            val moved = list.value.map { moveActivity(it, activity) }
+            if (moved == list.value) reads else reads.copy(list = HeldRead(moved, list.read))
+        }
+        synchronized(currentSessionLock) {
+            mutableCurrentAssistantSessions.update { sessions -> sessions.mapValues { (_, session) -> session?.let { moveActivity(it, activity) } } }
+            for (written in activityDuringSessionReads.values) activity.forEach { (id, at) -> written.merge(id, at, ::maxOf) }
+        }
     }
 
     /**
@@ -688,26 +721,36 @@ class ControllerStore(
     }
 
     /**
-     * Reads the current session of each of [assistants] and stores it. A read's result is
-     * dropped when a newer read of the same assistant started meanwhile, because the newer
-     * one saw a later state, or when the assistant was deleted meanwhile.
+     * Reads the current session of each of [assistants] and stores it, with the last activity
+     * counts-only pushes wrote while it ran laid over it; when it is the session already held,
+     * its last activity does not move back either. A read's result is dropped when a
+     * newer read of the same assistant started meanwhile, because the newer one saw a later
+     * state, or when the assistant was deleted meanwhile.
      */
     private suspend fun readCurrentSessions(assistants: List<Assistant>) {
         for (assistant in assistants) {
             val read = synchronized(currentSessionLock) {
-                (++lastSessionRead).also { newestSessionReads[assistant.id] = it }
+                (++lastSessionRead).also {
+                    newestSessionReads[assistant.id] = it
+                    activityDuringSessionReads[it] = HashMap()
+                }
             }
             val session = try {
                 api.readCurrentConversationSession(assistant.mainConversationId)
             } catch (e: Exception) {
+                synchronized(currentSessionLock) { activityDuringSessionReads -= read }
                 if (!isCallFailure(e)) throw e
                 logReadFailure("the current session of assistant ${assistant.id}", e)
                 continue
             }
             synchronized(currentSessionLock) {
+                val written = activityDuringSessionReads.remove(read).orEmpty()
                 val stillListed = mutableAssistants.value.orEmpty().any { it.id == assistant.id }
                 if (newestSessionReads[assistant.id] == read && stillListed) {
-                    mutableCurrentAssistantSessions.update { it + (assistant.id to session) }
+                    mutableCurrentAssistantSessions.update { sessions ->
+                        val held = sessions[assistant.id]?.let { mapOf(it.id to it.lastActivityAt) }.orEmpty()
+                        sessions + (assistant.id to session?.let { moveActivity(moveActivity(it, written), held) })
+                    }
                 }
             }
         }
@@ -918,7 +961,8 @@ private fun applyPendingChanges(sessions: List<Session>, changes: List<PendingCh
 /**
  * Merges two invalidates of one topic into one that covers both: one that names nothing
  * covers everything, otherwise the ids and the conversations of the sessions are combined. The
- * merged one is counts-only only when both are.
+ * merged one is counts-only only when both are, and then carries the later last activity of
+ * each session either names.
  */
 internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate {
     val conversationIds = if (first.conversationIds == null && second.conversationIds == null) {
@@ -927,7 +971,21 @@ internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate
         first.conversationIds.orEmpty() + second.conversationIds.orEmpty()
     }
     val ids = if (first.ids.isEmpty() || second.ids.isEmpty()) emptyList() else (first.ids + second.ids).distinct()
-    return Invalidate(ids, InvalidateKind.Updated, conversationIds, countsOnly = first.countsOnly && second.countsOnly)
+    val countsOnly = first.countsOnly && second.countsOnly
+    val lastActivityAt = if (!countsOnly) {
+        null
+    } else {
+        (first.lastActivityAt.orEmpty().asSequence() + second.lastActivityAt.orEmpty().asSequence())
+            .groupingBy { it.key }
+            .fold(Instant.DISTANT_PAST) { latest, entry -> maxOf(latest, entry.value) }
+    }
+    return Invalidate(ids, InvalidateKind.Updated, conversationIds, countsOnly, lastActivityAt)
+}
+
+/** Returns [session] with its last activity from [activity], or [session] itself when that would not move it forward. */
+private fun moveActivity(session: Session, activity: Map<String, Instant>): Session {
+    val at = activity[session.id] ?: return session
+    return if (at > session.lastActivityAt) session.copy(lastActivityAt = at) else session
 }
 
 /**
