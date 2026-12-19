@@ -23,7 +23,7 @@ process.stdout.write(
   `\nProject filter prototype: http://127.0.0.1:${String(port)}/${path}?variant=menu\n`,
 );
 process.stdout.write(
-  "Variants: current, menu, chips, scope, rail. The bar at the top switches them (or Alt+←/→).\n\n",
+  "Variants: current, menu, chips, scope, rail, workrail. The bar at the top switches them (or Alt+←/→).\n\n",
 );
 const stop = (): void => void server.close().then(() => process.exit(0));
 process.on("SIGINT", stop);

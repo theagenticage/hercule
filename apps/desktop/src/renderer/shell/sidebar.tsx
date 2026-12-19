@@ -51,6 +51,7 @@ import { toggleSidebar } from "./use-sidebar-layout";
 import { WorkSection } from "./work-section";
 import {
   ArrangeMenuProjects,
+  ConfigurableRail,
   buildProjectStats,
   FilterStrip,
   filterRowsByProject,
@@ -314,6 +315,7 @@ export const Sidebar = memo(function Sidebar({
   const filterVariant = proto?.variant ?? "current";
   const filterIds =
     filterVariant === "current" || proto === null ? new Set<string | null>() : proto.projectIds;
+  const hasMenuFilter = filterVariant === "menu" || filterVariant === "workrail";
   const projectStats = proto === null ? [] : buildProjectStats(presentation.groupRows, projects);
   const shownPresentation =
     filterIds.size === 0
@@ -403,7 +405,25 @@ export const Sidebar = memo(function Sidebar({
     ],
   );
   return (
-    <aside className={filterVariant === "rail" ? "side pf-has-rail" : "side"}>
+    <aside
+      className={
+        filterVariant === "rail"
+          ? "side pf-has-rail"
+          : filterVariant === "workrail"
+            ? "side pf-has-rail pf-has-workrail"
+            : "side"
+      }
+    >
+      {filterVariant === "workrail" && proto !== null && (
+        <ConfigurableRail
+          stats={projectStats}
+          projects={projects}
+          projectIds={filterIds}
+          face={face}
+          onFace={showSidebarFace}
+          rail={proto.rail}
+        />
+      )}
       {proto !== null && <PrototypeSwitcher current={proto} />}
       {filterVariant === "rail" && face === "threads" && (
         <ProjectRail stats={projectStats} projectIds={filterIds} />
@@ -421,7 +441,9 @@ export const Sidebar = memo(function Sidebar({
           <SidebarIcon />
         </button>
       </div>
-      <FaceSwitch face={face} onChange={showSidebarFace} listId={listId} />
+      {filterVariant !== "workrail" && (
+        <FaceSwitch face={face} onChange={showSidebarFace} listId={listId} />
+      )}
       {/* The space between a row's text and its key cap keeps the row's name
           "New thread ⌘N", not "New thread⌘N". A row is a flex box, which
           draws no space between its items, so the layout is the book's. The
@@ -443,21 +465,23 @@ export const Sidebar = memo(function Sidebar({
         </button>
         {/* On a Mac the tooltip keeps the order it was drawn with, ⌘⇧O,
             though the menu writes ⇧⌘O. */}
-        <Link
-          to="/office"
-          className="icon-btn"
-          title={`Office ${bridge.platform === "mac" ? "⌘⇧O" : formatAccelerator(MENU_ACCELERATORS.openOffice, bridge.platform)}`}
-          activeProps={SELECTED_LINK_PROPS}
-        >
-          <OfficeIcon />
-        </Link>
+        {filterVariant !== "workrail" && (
+          <Link
+            to="/office"
+            className="icon-btn"
+            title={`Office ${bridge.platform === "mac" ? "⌘⇧O" : formatAccelerator(MENU_ACCELERATORS.openOffice, bridge.platform)}`}
+            activeProps={SELECTED_LINK_PROPS}
+          >
+            <OfficeIcon />
+          </Link>
+        )}
         {face === "threads" && (
           <ArrangeMenu
             preferences={preferences}
             onChoose={chooseArrangement}
-            isFiltered={filterVariant === "menu" && filterIds.size > 0}
+            isFiltered={hasMenuFilter && filterIds.size > 0}
             renderExtra={
-              filterVariant === "menu"
+              hasMenuFilter
                 ? (buildItemProps) => (
                     <ArrangeMenuProjects
                       stats={projectStats}
@@ -473,7 +497,7 @@ export const Sidebar = memo(function Sidebar({
       {filterVariant === "chips" && face === "threads" && (
         <ProjectChips stats={projectStats} projectIds={filterIds} />
       )}
-      {filterVariant === "menu" && face === "threads" && (
+      {hasMenuFilter && face === "threads" && (
         <FilterStrip stats={projectStats} projectIds={filterIds} />
       )}
       {/* One list for both faces, so a focused row both faces show, such as

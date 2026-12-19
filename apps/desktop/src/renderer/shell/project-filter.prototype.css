@@ -234,6 +234,65 @@
   font-weight: var(--w-bold);
 }
 
+/* ---------- E: the configurable rail ---------- */
+.pf-rail--work {
+  bottom: 0;
+  padding-bottom: 12px;
+  overflow: visible;
+}
+.pf-rail-spacer {
+  flex: 1;
+}
+.pf-tile--icon {
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+}
+.pf-tile--icon:hover {
+  background: var(--hover);
+  box-shadow: none;
+  color: var(--ink);
+}
+.pf-tile--icon.is-on {
+  background: var(--selected);
+  box-shadow: none;
+  color: var(--ink);
+}
+.pf-tile--add {
+  color: var(--faint);
+}
+.pf-tile-badge--count {
+  background: var(--raised);
+  box-shadow:
+    0 0 0 2px var(--bg),
+    inset 0 0 0 1px var(--divider);
+  color: var(--muted);
+}
+.pf-tile-fail {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--failed-dot);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+[aria-label="Customize the rail"].pop.popover-menu.menu--tool {
+  width: 240px;
+  margin: 0 0 0 8px;
+  position-area: inline-end span-block-start;
+}
+.pf-rail-hint {
+  margin: 4px 8px 6px;
+  color: var(--faint);
+  font-size: var(--t-12);
+}
+/* Variant E's sidebar: no face switch, so the actions row sits under the top strip. */
+.side.pf-has-rail.pf-has-workrail .side-actions {
+  margin-top: 0;
+}
+
 /* ---------- the prototype's own bar ---------- */
 .pf-bar {
   position: fixed;

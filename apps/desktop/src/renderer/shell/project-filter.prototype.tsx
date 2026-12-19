@@ -16,18 +16,42 @@
  * the project sections, Snoozed and Done). Waiting on you is never filtered,
  * as Show never filters it. The open thread's row always stays.
  */
-import { useEffect, useRef, useSyncExternalStore, type JSX, type MouseEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type DragEvent,
+  type JSX,
+  type MouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import type { GroupRow } from "@hercule/client-core";
 import type { Project, SidebarGrouping, SidebarShow } from "@hercule/contract";
 import { joinClassNames } from "../app/join-class-names";
+import { Link } from "@tanstack/react-router";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
+import { useFailedRun } from "../app/failed-run";
+import { inboxCountQuery } from "../app/queries";
+import type { SidebarFace } from "../app/sidebar-face";
+import { BellIcon } from "../icons/bell";
+import { ChatIcon } from "../icons/chat";
 import { ChevronDownIcon } from "../icons/chevron-down";
+import { DiscussionsIcon } from "../icons/discussions";
+import { FleetIcon } from "../icons/fleet";
+import { InboxIcon } from "../icons/inbox";
+import { OfficeIcon } from "../icons/office";
+import { OverviewIcon } from "../icons/overview";
+import { PlusIcon } from "../icons/plus";
+import { WikiIcon } from "../icons/wiki";
+import { WorkflowsIcon } from "../icons/workflows";
+import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
 import { MenuHeading, MenuLine, MenuPick, ToolMenu } from "../screens/desk/tool-menu";
 import { pickProjectTint, type ProjectTint } from "../screens/project-tile";
 import { usePopoverMenu } from "../screens/use-popover-menu";
 import "./project-filter.prototype.css";
 
-export type FilterVariant = "current" | "menu" | "chips" | "scope" | "rail";
+export type FilterVariant = "current" | "menu" | "chips" | "scope" | "rail" | "workrail";
 
 export const VARIANTS: ReadonlyArray<{ readonly key: FilterVariant; readonly name: string }> = [
   { key: "current", name: "Today's sidebar" },
@@ -35,6 +59,7 @@ export const VARIANTS: ReadonlyArray<{ readonly key: FilterVariant; readonly nam
   { key: "chips", name: "B: Project chips" },
   { key: "scope", name: "C: Project scope at the top" },
   { key: "rail", name: "D: Project rail" },
+  { key: "workrail", name: "E: Configurable rail + A" },
 ];
 
 /** `null` in a set stands for the threads in no project. An empty set is every project. */
@@ -44,6 +69,8 @@ export interface PrototypeState {
   readonly grouping: SidebarGrouping | null;
   readonly show: SidebarShow | null;
   readonly bar: boolean;
+  /** Variant E: the rail's pinned items, in order (`project:<id>`, `project:none`, `page:<key>`), or `null` for the default. */
+  readonly rail: readonly string[] | null;
 }
 
 const NO_PROJECT = "none";
@@ -69,6 +96,9 @@ let state: PrototypeState = {
         : null,
   show: null,
   bar: params.get("bar") !== "0",
+  rail: params.has("rail")
+    ? (params.get("rail") ?? "").split(",").filter((key) => key !== "")
+    : null,
 };
 const listeners = new Set<() => void>();
 
@@ -78,6 +108,8 @@ const writeUrl = (): void => {
   if (state.projectIds.size === 0) url.searchParams.delete("projects");
   else
     url.searchParams.set("projects", [...state.projectIds].map((id) => id ?? NO_PROJECT).join(","));
+  if (state.rail === null) url.searchParams.delete("rail");
+  else url.searchParams.set("rail", state.rail.join(","));
   if (state.grouping === null) url.searchParams.delete("grouping");
   else url.searchParams.set("grouping", state.grouping);
   history.replaceState(null, "", url);
@@ -90,6 +122,7 @@ const update = (patch: Partial<PrototypeState>): void => {
 };
 
 export const prototype = {
+  setRail: (rail: readonly string[]) => update({ rail }),
   setVariant: (variant: FilterVariant) => update({ variant }),
   cycle: (step: 1 | -1) => {
     const index = VARIANTS.findIndex((each) => each.key === state.variant);
@@ -423,6 +456,202 @@ export function ProjectRail({
           </button>
         );
       })}
+    </nav>
+  );
+}
+
+/* ------------------------------------------------------------------ E */
+
+/** The Work pages the rail can hold a shortcut to. */
+const PAGES = [
+  { key: "inbox", name: "Inbox", to: "/inbox", Icon: InboxIcon },
+  { key: "office", name: "The office", to: "/office", Icon: OfficeIcon },
+  { key: "notifications", name: "Notifications", to: "/notifications", Icon: BellIcon },
+  { key: "workflows", name: "Workflows", to: "/workflows", Icon: WorkflowsIcon },
+  { key: "discussions", name: "Discussions", to: "/discussions", Icon: DiscussionsIcon },
+  { key: "wiki", name: "Wiki", to: "/wiki", Icon: WikiIcon },
+  { key: "fleet", name: "Fleet", to: "/fleet", Icon: FleetIcon },
+] as const;
+
+const projectKey = (projectId: string | null): string => `project:${projectId ?? NO_PROJECT}`;
+
+/** What the rail holds until the user changes it: every project with a thread, then the Inbox. */
+const defaultRail = (stats: readonly ProjectStat[]): readonly string[] => [
+  ...stats.filter((each) => each.projectId !== null).map((each) => projectKey(each.projectId)),
+  "page:inbox",
+];
+
+/**
+ * Variant E: the rail replaces the Threads | Work switch. From the top: Work
+ * (the Work face, with the Inbox's count and the failed-run dot the switch
+ * carried), All threads, then what the user pinned, in their order: projects,
+ * which filter the threads, and Work pages, which open the page. The last
+ * button customizes it; a tile is dragged to move it.
+ */
+export function ConfigurableRail({
+  stats,
+  projects,
+  projectIds,
+  face,
+  onFace,
+  rail: railChoice,
+}: {
+  readonly stats: readonly ProjectStat[];
+  readonly projects: readonly Project[];
+  readonly projectIds: ReadonlySet<string | null>;
+  readonly face: SidebarFace;
+  readonly onFace: (face: SidebarFace) => void;
+  readonly rail: readonly string[] | null;
+}): JSX.Element {
+  const { client } = useRouteContext({ from: "/_connected/_shell" }).controller;
+  const { waiting } = useSuspenseQuery(inboxCountQuery(client)).data;
+  const { hasFailedRun } = useFailedRun();
+  const { triggerProps, menuProps, buildItemProps } = usePopoverMenu();
+  const dragged = useRef<string | null>(null);
+  const rail = railChoice ?? defaultRail(stats);
+  const togglePin = (key: string): void =>
+    prototype.setRail(rail.includes(key) ? rail.filter((each) => each !== key) : [...rail, key]);
+  const drop = (onto: string): void => {
+    const from = dragged.current;
+    dragged.current = null;
+    if (from === null || from === onto) return;
+    const next = rail.filter((each) => each !== from);
+    next.splice(next.indexOf(onto), 0, from);
+    prototype.setRail(next);
+  };
+  const dragProps = (key: string) => ({
+    draggable: true,
+    onDragStart: () => {
+      dragged.current = key;
+    },
+    onDragOver: (event: DragEvent) => event.preventDefault(),
+    onDrop: () => drop(key),
+  });
+  const onThreads = face === "threads";
+  const allProjects: ReadonlyArray<{ readonly projectId: string | null; readonly name: string }> = [
+    ...projects.map((project) => ({ projectId: project.id, name: project.name })),
+    { projectId: null, name: "No project" },
+  ];
+
+  return (
+    <nav className="pf-rail pf-rail--work" aria-label="Rail">
+      <button
+        type="button"
+        className={joinClassNames("pf-tile pf-tile--icon", face === "orchestration" && "is-on")}
+        title={`Work${waiting > 0 ? `: ${String(waiting)} waiting in the Inbox` : ""}${hasFailedRun ? ", a run failed" : ""}`}
+        onClick={() => onFace("orchestration")}
+      >
+        <OverviewIcon />
+        {/* The Inbox's count, as the Threads | Work switch drew it, unless the Inbox has a tile of its own. */}
+        {waiting > 0 && !rail.includes("page:inbox") && (
+          <i className="pf-tile-badge pf-tile-badge--count">{waiting}</i>
+        )}
+        {hasFailedRun && <i className="pf-tile-fail" />}
+      </button>
+      <button
+        type="button"
+        className={joinClassNames(
+          "pf-tile pf-tile--icon",
+          onThreads && projectIds.size === 0 && "is-on",
+        )}
+        title="All threads"
+        onClick={() => {
+          onFace("threads");
+          prototype.clear();
+        }}
+      >
+        <ChatIcon />
+      </button>
+      <span className="pf-rail-line" />
+      {rail.map((key) => {
+        if (key.startsWith("page:")) {
+          const page = PAGES.find((each) => `page:${each.key}` === key);
+          if (page === undefined) return null;
+          return (
+            <Link
+              key={key}
+              to={page.to}
+              className="pf-tile pf-tile--icon"
+              activeProps={SELECTED_LINK_PROPS}
+              title={page.name}
+              {...dragProps(key)}
+            >
+              <page.Icon />
+              {page.key === "inbox" && waiting > 0 && (
+                <i className="pf-tile-badge pf-tile-badge--count">{waiting}</i>
+              )}
+            </Link>
+          );
+        }
+        const id = key.slice("project:".length);
+        const projectId = id === NO_PROJECT ? null : id;
+        const name = allProjects.find((each) => each.projectId === projectId)?.name;
+        if (name === undefined) return null;
+        const stat = stats.find((each) => each.projectId === projectId);
+        const tint = projectId === null ? null : pickProjectTint(projectId, projects);
+        const on = onThreads && projectIds.has(projectId);
+        return (
+          <button
+            key={key}
+            type="button"
+            className={joinClassNames("pf-tile", `pf-tile--${tint ?? "none"}`, on && "is-on")}
+            title={`${name}${stat === undefined ? "" : `: ${String(stat.live)} threads`}${(stat?.waiting ?? 0) > 0 ? `, ${String(stat?.waiting)} need you` : ""}`}
+            aria-pressed={on}
+            onClick={(event) => {
+              onFace("threads");
+              if (isAdditive(event)) prototype.toggle(projectId);
+              else if (!(on && projectIds.size === 1)) prototype.solo(projectId);
+              else prototype.clear();
+            }}
+            {...dragProps(key)}
+          >
+            {projectId === null ? "–" : initials(name)}
+            {(stat?.waiting ?? 0) > 0 && <i className="pf-tile-badge">{stat?.waiting}</i>}
+          </button>
+        );
+      })}
+      <span className="pf-rail-spacer" />
+      <button
+        {...triggerProps}
+        type="button"
+        className="pf-tile pf-tile--icon pf-tile--add"
+        title="Customize the rail"
+      >
+        <PlusIcon />
+      </button>
+      <ToolMenu menuProps={menuProps} label="Customize the rail" edge="start">
+        <MenuHeading>Projects</MenuHeading>
+        {allProjects.map((each) => (
+          <MenuPick
+            key={projectKey(each.projectId)}
+            itemProps={buildItemProps(projectKey(each.projectId))}
+            kind="toggle"
+            name={each.name}
+            mark={
+              <Swatch
+                tint={each.projectId === null ? null : pickProjectTint(each.projectId, projects)}
+              />
+            }
+            isOn={rail.includes(projectKey(each.projectId))}
+            onPick={() => togglePin(projectKey(each.projectId))}
+          />
+        ))}
+        <MenuLine />
+        <MenuHeading>Work pages</MenuHeading>
+        {PAGES.map((page) => (
+          <MenuPick
+            key={page.key}
+            itemProps={buildItemProps(`page:${page.key}`)}
+            kind="toggle"
+            name={page.name}
+            mark={<page.Icon size={14} />}
+            isOn={rail.includes(`page:${page.key}`)}
+            onPick={() => togglePin(`page:${page.key}`)}
+          />
+        ))}
+        <MenuLine />
+        <p className="pf-rail-hint">Drag a tile in the rail to move it.</p>
+      </ToolMenu>
     </nav>
   );
 }
