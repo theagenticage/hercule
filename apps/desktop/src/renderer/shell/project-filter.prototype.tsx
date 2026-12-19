@@ -22,6 +22,7 @@ import {
   useSyncExternalStore,
   type DragEvent,
   type JSX,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -71,6 +72,12 @@ export interface PrototypeState {
   readonly bar: boolean;
   /** Variant E: the rail's pinned items, in order (`project:<id>`, `project:none`, `page:<key>`), or `null` for the default. */
   readonly rail: readonly string[] | null;
+  /**
+   * Variant E: the project the rail zoomed in on (its id, or `none` for the
+   * threads in no project), or `null`. It overrides the filter while it is
+   * on, and is never saved: the filter is the default the sidebar goes back to.
+   */
+  readonly focus: string | null;
 }
 
 const NO_PROJECT = "none";
@@ -99,6 +106,7 @@ let state: PrototypeState = {
   rail: params.has("rail")
     ? (params.get("rail") ?? "").split(",").filter((key) => key !== "")
     : null,
+  focus: params.get("focus"),
 };
 const listeners = new Set<() => void>();
 
@@ -110,6 +118,8 @@ const writeUrl = (): void => {
     url.searchParams.set("projects", [...state.projectIds].map((id) => id ?? NO_PROJECT).join(","));
   if (state.rail === null) url.searchParams.delete("rail");
   else url.searchParams.set("rail", state.rail.join(","));
+  if (state.focus === null) url.searchParams.delete("focus");
+  else url.searchParams.set("focus", state.focus);
   if (state.grouping === null) url.searchParams.delete("grouping");
   else url.searchParams.set("grouping", state.grouping);
   history.replaceState(null, "", url);
@@ -130,7 +140,16 @@ export const prototype = {
   },
   setGrouping: (grouping: SidebarGrouping) => update({ grouping }),
   setShow: (show: SidebarShow) => update({ show }),
-  clear: () => update({ projectIds: new Set() }),
+  /** Changing the filter ends the rail's focus, so the change shows. */
+  clear: () => update({ projectIds: new Set(), focus: null }),
+  /** Zooms in on `projectId`, or out again when it is already the focus. */
+  focusOn: (projectId: string | null) => {
+    const key = projectId ?? NO_PROJECT;
+    update({ focus: state.focus === key ? null : key });
+  },
+  /** Zooms in on `projectId`, even when it is already the focus. */
+  keepFocus: (projectId: string | null) => update({ focus: projectId ?? NO_PROJECT }),
+  unfocus: () => update({ focus: null }),
   /** Shows only `projectId`, or every project again when it was already the only one. */
   solo: (projectId: string | null) =>
     update({
@@ -144,7 +163,7 @@ export const prototype = {
     const next = new Set(state.projectIds);
     if (next.has(projectId)) next.delete(projectId);
     else next.add(projectId);
-    update({ projectIds: next });
+    update({ projectIds: next, focus: null });
   },
 };
 
@@ -158,6 +177,16 @@ export function useProjectFilterPrototype(): PrototypeState | null {
   const current = useSyncExternalStore(subscribe, () => state);
   return isOn ? current : null;
 }
+
+/** The projects the list shows: the rail's focus while it is on, else the filter. */
+export const shownProjectIds = (current: PrototypeState): ReadonlySet<string | null> =>
+  current.focus === null
+    ? current.projectIds
+    : new Set([current.focus === NO_PROJECT ? null : current.focus]);
+
+/** The project the New thread picker starts on: the rail's focus, when the prototype is on. */
+export const readPrototypeFocus = (): string | null =>
+  isOn && state.focus !== null && state.focus !== NO_PROJECT ? state.focus : null;
 
 /** Returns the rows the filter keeps. The open thread's row always stays. */
 export const filterRowsByProject = (
@@ -263,23 +292,43 @@ export function ArrangeMenuProjects({
 export function FilterStrip({
   stats,
   projectIds,
+  focus,
 }: {
   readonly stats: readonly ProjectStat[];
   readonly projectIds: ReadonlySet<string | null>;
+  /** Variant E: the rail's focus, which the strip names in place of the filter. */
+  readonly focus?: string | null | undefined;
 }): JSX.Element | null {
-  if (projectIds.size === 0) return null;
+  const isFocused = focus !== undefined && focus !== null;
+  const shown = isFocused ? new Set([focus === NO_PROJECT ? null : focus]) : projectIds;
+  if (shown.size === 0) return null;
   const hiddenRows = stats
-    .filter((each) => !projectIds.has(each.projectId))
+    .filter((each) => !shown.has(each.projectId))
     .reduce((sum, each) => sum + each.live, 0);
   return (
-    <div className="pf-strip">
+    <div className={joinClassNames("pf-strip", isFocused && "pf-strip--focus")}>
       <span className="pf-strip-text">
-        Only <b>{describeFilter(stats, projectIds)}</b>
+        Only <b>{describeFilter(stats, shown)}</b>
         <span className="pf-strip-hidden"> · {hiddenRows} hidden</span>
       </span>
-      <button type="button" className="link" onClick={prototype.clear}>
-        Clear
-      </button>
+      {isFocused ? (
+        <button
+          type="button"
+          className="link"
+          title={
+            projectIds.size === 0
+              ? "Show every project again"
+              : `Back to the filter: ${describeFilter(stats, projectIds)}`
+          }
+          onClick={prototype.unfocus}
+        >
+          {projectIds.size === 0 ? "Show all" : "Back to filter"}
+        </button>
+      ) : (
+        <button type="button" className="link" onClick={prototype.clear}>
+          Clear
+        </button>
+      )}
     </div>
   );
 }
@@ -481,24 +530,53 @@ const defaultRail = (stats: readonly ProjectStat[]): readonly string[] => [
   "page:inbox",
 ];
 
+/** Moves the focus to the next or previous tile, or the first or last: the rail is one tab stop. */
+const moveRailFocus = (event: ReactKeyboardEvent<HTMLElement>): void => {
+  const steps: Readonly<Record<string, number>> = {
+    ArrowDown: 1,
+    ArrowUp: -1,
+    Home: -Infinity,
+    End: Infinity,
+  };
+  const step = steps[event.key];
+  if (step === undefined) return;
+  event.preventDefault();
+  const tiles = [...event.currentTarget.querySelectorAll<HTMLElement>(".pf-tile")];
+  const at = tiles.findIndex((tile) => tile === document.activeElement);
+  const next =
+    step === -Infinity
+      ? 0
+      : step === Infinity
+        ? tiles.length - 1
+        : (at + step + tiles.length) % tiles.length;
+  tiles[next]?.focus();
+};
+
+/** The rail's shortcut for its `index`-th tile, ⌥⌘1 to ⌥⌘9 (Ctrl+Alt on Linux), or "". */
+const railShortcut = (index: number): string => (index < 9 ? ` (⌥⌘${String(index + 1)})` : "");
+
 /**
  * Variant E: the rail replaces the Threads | Work switch. From the top: Work
  * (the Work face, with the Inbox's count and the failed-run dot the switch
- * carried), All threads, then what the user pinned, in their order: projects,
- * which filter the threads, and Work pages, which open the page. The last
- * button customizes it; a tile is dragged to move it.
+ * carried), Threads (the Threads face as the filter has it), then what the
+ * user pinned, in their order: projects, which zoom the list in on one
+ * project until they are clicked again, and Work pages, which open the page.
+ * The last button customizes it; a tile is dragged to move it.
+ *
+ * The keyboard: the rail is one tab stop, ↑ and ↓ move between its tiles,
+ * and ⌥⌘1 to ⌥⌘9 press its first nine tiles from anywhere.
  */
 export function ConfigurableRail({
   stats,
   projects,
-  projectIds,
+  focus,
   face,
   onFace,
   rail: railChoice,
 }: {
   readonly stats: readonly ProjectStat[];
   readonly projects: readonly Project[];
-  readonly projectIds: ReadonlySet<string | null>;
+  readonly focus: string | null;
   readonly face: SidebarFace;
   readonly onFace: (face: SidebarFace) => void;
   readonly rail: readonly string[] | null;
@@ -508,7 +586,21 @@ export function ConfigurableRail({
   const { hasFailedRun } = useFailedRun();
   const { triggerProps, menuProps, buildItemProps } = usePopoverMenu();
   const dragged = useRef<string | null>(null);
+  const navRef = useRef<HTMLElement>(null);
   const rail = railChoice ?? defaultRail(stats);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (!event.altKey || !(event.metaKey || event.ctrlKey)) return;
+      const digit = /^Digit([1-9])$/u.exec(event.code)?.[1];
+      if (digit === undefined) return;
+      event.preventDefault();
+      navRef.current
+        ?.querySelectorAll<HTMLElement>(".pf-tile:not(.pf-tile--add)")
+        [Number(digit) - 1]?.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const togglePin = (key: string): void =>
     prototype.setRail(rail.includes(key) ? rail.filter((each) => each !== key) : [...rail, key]);
   const drop = (onto: string): void => {
@@ -532,13 +624,25 @@ export function ConfigurableRail({
     ...projects.map((project) => ({ projectId: project.id, name: project.name })),
     { projectId: null, name: "No project" },
   ];
+  // One tab stop: the selected tile, or Work when none is.
+  const isWorkOn = face === "orchestration";
+  const isThreadsOn = onThreads && focus === null;
+  const hasSelectedTile = isWorkOn || isThreadsOn || rail.includes(`project:${focus ?? ""}`);
+  const tabIndexFor = (on: boolean, isFirst = false): 0 | -1 =>
+    on || (isFirst && !hasSelectedTile) ? 0 : -1;
+  const drawn = rail.filter((key) =>
+    key.startsWith("page:")
+      ? PAGES.some((each) => `page:${each.key}` === key)
+      : allProjects.some((each) => projectKey(each.projectId) === key),
+  );
 
   return (
-    <nav className="pf-rail pf-rail--work" aria-label="Rail">
+    <nav ref={navRef} className="pf-rail pf-rail--work" aria-label="Rail" onKeyDown={moveRailFocus}>
       <button
         type="button"
-        className={joinClassNames("pf-tile pf-tile--icon", face === "orchestration" && "is-on")}
-        title={`Work${waiting > 0 ? `: ${String(waiting)} waiting in the Inbox` : ""}${hasFailedRun ? ", a run failed" : ""}`}
+        className={joinClassNames("pf-tile pf-tile--icon", isWorkOn && "is-on")}
+        tabIndex={tabIndexFor(isWorkOn, true)}
+        title={`Work${waiting > 0 ? `: ${String(waiting)} waiting in the Inbox` : ""}${hasFailedRun ? ", a run failed" : ""}${railShortcut(0)}`}
         onClick={() => onFace("orchestration")}
       >
         <OverviewIcon />
@@ -550,30 +654,29 @@ export function ConfigurableRail({
       </button>
       <button
         type="button"
-        className={joinClassNames(
-          "pf-tile pf-tile--icon",
-          onThreads && projectIds.size === 0 && "is-on",
-        )}
-        title="All threads"
+        className={joinClassNames("pf-tile pf-tile--icon", isThreadsOn && "is-on")}
+        tabIndex={tabIndexFor(isThreadsOn)}
+        title={`Threads${railShortcut(1)}`}
         onClick={() => {
           onFace("threads");
-          prototype.clear();
+          prototype.unfocus();
         }}
       >
         <ChatIcon />
       </button>
       <span className="pf-rail-line" />
-      {rail.map((key) => {
+      {drawn.map((key, index) => {
+        const shortcut = railShortcut(index + 2);
         if (key.startsWith("page:")) {
-          const page = PAGES.find((each) => `page:${each.key}` === key);
-          if (page === undefined) return null;
+          const page = PAGES.find((each) => `page:${each.key}` === key)!;
           return (
             <Link
               key={key}
               to={page.to}
               className="pf-tile pf-tile--icon"
               activeProps={SELECTED_LINK_PROPS}
-              title={page.name}
+              tabIndex={-1}
+              title={`${page.name}${shortcut}`}
               {...dragProps(key)}
             >
               <page.Icon />
@@ -585,28 +688,29 @@ export function ConfigurableRail({
         }
         const id = key.slice("project:".length);
         const projectId = id === NO_PROJECT ? null : id;
-        const name = allProjects.find((each) => each.projectId === projectId)?.name;
-        if (name === undefined) return null;
+        const name = allProjects.find((each) => each.projectId === projectId)!.name;
         const stat = stats.find((each) => each.projectId === projectId);
         const tint = projectId === null ? null : pickProjectTint(projectId, projects);
-        const on = onThreads && projectIds.has(projectId);
+        const on = onThreads && focus === id;
+        const waitingHere = stat?.waiting ?? 0;
         return (
           <button
             key={key}
             type="button"
             className={joinClassNames("pf-tile", `pf-tile--${tint ?? "none"}`, on && "is-on")}
-            title={`${name}${stat === undefined ? "" : `: ${String(stat.live)} threads`}${(stat?.waiting ?? 0) > 0 ? `, ${String(stat?.waiting)} need you` : ""}`}
+            tabIndex={tabIndexFor(on)}
+            title={`${on ? `${name}: click to zoom out` : name}${stat === undefined ? "" : `, ${String(stat.live)} threads`}${waitingHere > 0 ? `, ${String(waitingHere)} ${waitingHere === 1 ? "needs" : "need"} you` : ""}${shortcut}`}
             aria-pressed={on}
-            onClick={(event) => {
+            onClick={() => {
+              // From the Work face, a project's tile always zooms in on it.
+              if (onThreads) prototype.focusOn(projectId);
+              else prototype.keepFocus(projectId);
               onFace("threads");
-              if (isAdditive(event)) prototype.toggle(projectId);
-              else if (!(on && projectIds.size === 1)) prototype.solo(projectId);
-              else prototype.clear();
             }}
             {...dragProps(key)}
           >
             {projectId === null ? "–" : initials(name)}
-            {(stat?.waiting ?? 0) > 0 && <i className="pf-tile-badge">{stat?.waiting}</i>}
+            {waitingHere > 0 && <i className="pf-tile-badge">{waitingHere}</i>}
           </button>
         );
       })}
@@ -615,6 +719,7 @@ export function ConfigurableRail({
         {...triggerProps}
         type="button"
         className="pf-tile pf-tile--icon pf-tile--add"
+        tabIndex={-1}
         title="Customize the rail"
       >
         <PlusIcon />

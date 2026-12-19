@@ -7,6 +7,7 @@ import { projectsQuery, resourcesQuery, threadsQuery, workspacesQuery } from "..
 import { GlassDialog } from "../glass-dialog";
 import { pickProjectTint, ProjectTile } from "../project-tile";
 import "./project-picker.css";
+import { readPrototypeFocus } from "../../shell/project-filter.prototype";
 
 /**
  * Returns the button after, or before, the focused one among the rows of
@@ -71,7 +72,14 @@ export function ProjectPicker({
     // Which element a modal dialog focuses when it opens has changed between
     // browser versions, so the first row is focused here. The dialog has
     // opened by now: a child's effects run before its parent's.
-    listRef.current?.querySelector("button")?.focus();
+    // PROTOTYPE: the rail's focus, when on, preselects its project.
+    const focus = readPrototypeFocus();
+    (
+      (focus === null
+        ? null
+        : listRef.current?.querySelector<HTMLElement>(`[data-project="${focus}"]`)) ??
+      listRef.current?.querySelector("button")
+    )?.focus();
   }, []);
 
   const openProject = (projectId: string | undefined): void => {
@@ -116,6 +124,7 @@ export function ProjectPicker({
         {rows.map((row) => (
           <button
             key={row.projectId}
+            data-project={row.projectId}
             type="button"
             className="line picker-row"
             onClick={() => {

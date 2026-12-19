@@ -288,6 +288,14 @@
   color: var(--faint);
   font-size: var(--t-12);
 }
+/* Variant E's sidebar is the rail's 44px wider than the width the user gave it. */
+.side-slot:has(> .pf-has-workrail) {
+  grid-template-columns: clamp(276px, calc(var(--sidebar-w) + 44px), min(464px, 100vw - 476px));
+  width: clamp(276px, calc(var(--sidebar-w) + 44px), min(464px, 100vw - 476px));
+}
+.pf-strip--focus {
+  background: var(--selected);
+}
 /* Variant E's sidebar: no face switch, so the actions row sits under the top strip. */
 .side.pf-has-rail.pf-has-workrail .side-actions {
   margin-top: 0;

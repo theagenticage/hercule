@@ -60,6 +60,7 @@ import {
   ProjectScope,
   prototype,
   PrototypeSwitcher,
+  shownProjectIds,
   useProjectFilterPrototype,
 } from "./project-filter.prototype";
 import "./sidebar.css";
@@ -315,14 +316,17 @@ export const Sidebar = memo(function Sidebar({
   const filterVariant = proto?.variant ?? "current";
   const filterIds =
     filterVariant === "current" || proto === null ? new Set<string | null>() : proto.projectIds;
+  // Variant E: the rail's focus overrides the filter while it is on.
+  const shownIds =
+    filterVariant === "workrail" && proto !== null ? shownProjectIds(proto) : filterIds;
   const hasMenuFilter = filterVariant === "menu" || filterVariant === "workrail";
   const projectStats = proto === null ? [] : buildProjectStats(presentation.groupRows, projects);
   const shownPresentation =
-    filterIds.size === 0
+    shownIds.size === 0
       ? presentation
       : {
           ...presentation,
-          groupRows: filterRowsByProject(presentation.groupRows, filterIds, selectedId),
+          groupRows: filterRowsByProject(presentation.groupRows, shownIds, selectedId),
         };
   const chooseArrangement =
     proto === null
@@ -418,7 +422,7 @@ export const Sidebar = memo(function Sidebar({
         <ConfigurableRail
           stats={projectStats}
           projects={projects}
-          projectIds={filterIds}
+          focus={proto.focus}
           face={face}
           onFace={showSidebarFace}
           rail={proto.rail}
@@ -498,7 +502,11 @@ export const Sidebar = memo(function Sidebar({
         <ProjectChips stats={projectStats} projectIds={filterIds} />
       )}
       {hasMenuFilter && face === "threads" && (
-        <FilterStrip stats={projectStats} projectIds={filterIds} />
+        <FilterStrip
+          stats={projectStats}
+          projectIds={filterIds}
+          focus={filterVariant === "workrail" ? proto?.focus : undefined}
+        />
       )}
       {/* One list for both faces, so a focused row both faces show, such as
           a Waiting on you row, keeps its focus when the face changes. */}

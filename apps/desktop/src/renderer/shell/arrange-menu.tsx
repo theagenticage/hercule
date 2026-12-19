@@ -42,9 +42,9 @@ export function ArrangeMenu({
   /** PROTOTYPE: a project filter is on. */
   readonly isFiltered?: boolean;
   /** PROTOTYPE: a group of choices after Show. */
-  readonly renderExtra?: (
-    buildItemProps: ReturnType<typeof usePopoverMenu>["buildItemProps"],
-  ) => ReactNode;
+  readonly renderExtra?:
+    | ((buildItemProps: ReturnType<typeof usePopoverMenu>["buildItemProps"]) => ReactNode)
+    | undefined;
 }): JSX.Element {
   const { triggerProps, menuProps, buildItemProps, close } = usePopoverMenu();
   const groupingHeadingId = useId();
