@@ -11,7 +11,14 @@
  */
 import { describe, expect, it } from "vitest";
 import { readSettings } from "../../apps/desktop/scripts/packaged-app";
-import { arrangeFleet, launchForTest, OFFICE_LINK, openSignedIn } from "./harness";
+import {
+  arrangeFleet,
+  findOfficeRow,
+  launchForTest,
+  openOfficeFromSidebar,
+  openSignedIn,
+  showWorkFace,
+} from "./harness";
 
 describe("the last screen", () => {
   it("reopens the Office at launch when the user opened Settings from the Office and quit", async () => {
@@ -20,8 +27,7 @@ describe("the last screen", () => {
     // The page saves the token without waiting for main, so the test waits
     // for the file: without a token the relaunch would not be signed in.
     await expect.poll(() => readSettings(first.userDataDir)["token"]).toBeTypeOf("string");
-    await first.page.getByRole("link", { name: OFFICE_LINK }).click();
-    await first.page.locator(".office").waitFor();
+    await openOfficeFromSidebar(first.page);
     await first.page.locator(".side-foot").getByRole("link", { name: "Settings" }).click();
     await first.page.getByRole("navigation", { name: "Settings" }).waitFor();
     await first.close();
@@ -29,9 +35,8 @@ describe("the last screen", () => {
     const { page } = await launchForTest(first.userDataDir);
 
     await page.locator(".office").waitFor();
-    expect(await page.getByRole("link", { name: OFFICE_LINK }).getAttribute("aria-current")).toBe(
-      "page",
-    );
+    await showWorkFace(page);
+    expect(await findOfficeRow(page).getAttribute("aria-current")).toBe("page");
     expect(await page.getByRole("navigation", { name: "Settings" }).count()).toBe(0);
   });
 });

@@ -6,6 +6,7 @@ import { drawSidebarWidth, SidebarHandle } from "./sidebar-handle";
 import { DoneToastHost } from "./done-toast";
 import { Sidebar } from "./sidebar";
 import { showSidebarFace } from "../app/sidebar-face";
+import { showThreads } from "../app/sidebar-zoom";
 import { toggleSidebar, useSidebarLayout } from "./use-sidebar-layout";
 import "./shell.css";
 
@@ -46,7 +47,7 @@ export function Shell({
     () =>
       bridge.menu.onCommand((command) => {
         if (command === "toggleSidebar") toggleSidebar();
-        if (command === "showThreadsFace") showSidebarFace("threads");
+        if (command === "showThreadsFace") showThreads();
         if (command === "showOrchestrationFace") showSidebarFace("orchestration");
       }),
     [bridge],

@@ -245,7 +245,7 @@ describe("the Work screen", () => {
     await screen.findByRole("button", { name: /^Tidy the depot labels/ });
 
     // Fold ops, then apply a filter that matches a card inside ops.
-    await user.click(screen.getByRole("button", { name: /^ops/ }));
+    await user.click(within(screen.getByRole("main")).getByRole("button", { name: /^ops/ }));
     expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
 
     await user.click(
@@ -404,7 +404,11 @@ describe("the Work screen's keys", () => {
         "GET /api/v1/external-entities/inbox/count": { body: buildInboxCounts() },
       },
     });
-    await user.click(await screen.findByRole("link", { name: /^Inbox/ }));
+    await user.click(
+      await within(screen.getByRole("navigation", { name: "Work" })).findByRole("link", {
+        name: /^Inbox/,
+      }),
+    );
     await waitFor(() => {
       expect(document.querySelector(".ib")).not.toBeNull();
     });
@@ -527,7 +531,7 @@ describe("the Work screen's keys", () => {
 
     await user.keyboard("f");
     expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
-    const opsHead = screen.getByRole("button", { name: /^ops/ });
+    const opsHead = within(screen.getByRole("main")).getByRole("button", { name: /^ops/ });
     expect(opsHead.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(opsHead);
     await user.keyboard("f");
@@ -631,7 +635,9 @@ describe("the Work screen grouped by an outside place", () => {
       STORE_LANE,
     ]);
     expect(
-      screen.getAllByRole("button").filter((button) => button.getAttribute("tabindex") === "0"),
+      within(screen.getByRole("main"))
+        .getAllByRole("button")
+        .filter((button) => button.getAttribute("tabindex") === "0"),
     ).toHaveLength(1);
   });
 

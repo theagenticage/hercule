@@ -26,6 +26,7 @@ import {
 import {
   arrangeFleet,
   clickWaitingNotification,
+  findRail,
   hideWindow,
   openSignedIn,
   readWaitingNotifications,
@@ -53,15 +54,14 @@ describe("an urgent signal's notification", () => {
     await arranged.restartController(() => writeDatabase(arranged.home, writeInboxWorld));
     const { app, page } = await openSignedIn(arranged.url);
     // The shell has read the open signals, none of them urgent, once the
-    // Work segment counts the Inbox.
+    // rail's Inbox tile counts the Inbox.
     await expect
       .poll(() =>
-        page
-          .getByRole("tablist", { name: "Sidebar" })
-          .getByRole("tab", { name: /^Work/ })
+        findRail(page)
+          .getByRole("link", { name: /^Inbox/ })
           .getAttribute("aria-label"),
       )
-      .toBe(`Work, ${String(INBOX_CARDS)} waiting`);
+      .toBe(`Inbox, ${String(INBOX_CARDS)} waiting`);
     await hideWindow(app);
     expect(await readWaitingNotifications(app)).toEqual([]);
 

@@ -36,9 +36,10 @@ import type { Assistant, Session } from "../../packages/contract/src/index";
 import {
   arrangeFleet,
   createUserDataDirForTest,
+  findRail,
   keepWindowOnTop,
   launchForTest,
-  OFFICE_LINK,
+  openOfficeFromSidebar,
   openSignedIn,
   readNewestSession,
   signInAndReadToken,
@@ -149,14 +150,15 @@ async function readAssistantRows(page: Page): Promise<Array<string | null>> {
 }
 
 /**
- * Opens the Office from the sidebar's Office button, once the sidebar shows
+ * Opens the Office from the sidebar's Work face, once the sidebar shows
  * every assistant in the pose `arrangeSecretariat` set, and waits for the
- * Office to show.
+ * Office to show. The sidebar then shows the Threads face again, where the
+ * assistants are.
  */
 async function openOffice(page: Page): Promise<void> {
   await expect.poll(() => readAssistantRows(page)).toEqual(SECRETARIAT_ROWS);
-  await page.getByRole("link", { name: OFFICE_LINK }).click();
-  await page.locator(".office").waitFor();
+  await openOfficeFromSidebar(page);
+  await findRail(page).getByRole("button", { name: "Threads" }).click();
 }
 
 /** Returns the accessible names of the top bar's counts, left to right, such as "2 idle". */

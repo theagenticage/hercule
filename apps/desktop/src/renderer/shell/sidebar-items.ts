@@ -891,7 +891,10 @@ const buildSidebarItems = (view: SidebarView, sources: SidebarSources): readonly
  */
 export interface SidebarSources extends Omit<SidebarChoices, "draft" | "expanded"> {
   readonly presentation: SessionPresentation;
-  /** What "Archive all" archives now, as `planArchiveAll` returns it for the presentation's rows. */
+  /**
+   * What "Archive all" archives now, as `planArchiveAll` returns it for the
+   * presentation's rows in the projects `shownProjects` holds.
+   */
   readonly archiveAll: ArchivePlan;
   /**
    * The runs' sessions waiting on the user, newest activity first, as

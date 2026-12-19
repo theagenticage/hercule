@@ -1,9 +1,10 @@
-import { useEffect, useRef, type JSX, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { buildProjectPickerRows } from "@hercule/client-core";
 import { isPrimaryModifierHeld } from "../../app/primary-modifier";
 import { projectsQuery, resourcesQuery, threadsQuery, workspacesQuery } from "../../app/queries";
+import { readSidebarZoom } from "../../app/sidebar-zoom";
 import { GlassDialog } from "../glass-dialog";
 import { pickProjectTint, ProjectTile } from "../project-tile";
 import "./project-picker.css";
@@ -27,8 +28,9 @@ const findNextRow = (list: HTMLElement, step: 1 | -1): HTMLButtonElement | undef
  *
  * The picker is a modal dialog over a scrim, with one row per project: its
  * tile and name, its shortcut at the right, and what it holds under the
- * name. The row with focus is the one ⏎ picks, and focus starts on the
- * first row.
+ * name. The row with focus is the one ⏎ picks. Focus starts on the row of
+ * the project the sidebar's rail zooms in on, as it is when the picker
+ * opens, else on the first row: the project is preselected, not picked.
  *
  * - ↑ and ↓ move between the rows, and go round at either end.
  * - ⏎, or a click, picks a row.
@@ -66,13 +68,20 @@ export function ProjectPicker({
   const rows = buildProjectPickerRows({ projects, resources, workspaces, sessions: threads });
   const dialogRef = useRef<HTMLDialogElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // The row focus starts on, read once: a zoom that changes later moves nothing.
+  const [firstRow] = useState(() =>
+    Math.max(
+      0,
+      rows.findIndex((row) => row.projectId === readSidebarZoom()?.projectId),
+    ),
+  );
 
   useEffect(() => {
     // Which element a modal dialog focuses when it opens has changed between
     // browser versions, so the first row is focused here. The dialog has
     // opened by now: a child's effects run before its parent's.
-    listRef.current?.querySelector("button")?.focus();
-  }, []);
+    listRef.current?.querySelectorAll("button")[firstRow]?.focus();
+  }, [firstRow]);
 
   const openProject = (projectId: string | undefined): void => {
     dialogRef.current?.close();

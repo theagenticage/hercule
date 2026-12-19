@@ -4,7 +4,7 @@ import { useLocation } from "@tanstack/react-router";
 /**
  * Which of its two faces the sidebar shows: `threads`, the user's threads
  * and assistants, or `orchestration`, the places of Hercule itself, which
- * the switch labels "Work".
+ * the rail's tile labels "Work".
  */
 export type SidebarFace = "threads" | "orchestration";
 
@@ -18,9 +18,9 @@ export type SidebarFace = "threads" | "orchestration";
  *   Discussions, the Wiki and Fleet (the Fleet page and a machine's pages)
  *   show the orchestration face, where their rows are. A run's page belongs
  *   to the Workflows row.
- * - The Office and Settings keep the face, because their ways in sit on both
- *   faces: the Office in the shared row, Settings at the foot. So nothing on
- *   the sidebar moves when one of them opens.
+ * - The Office and Settings keep the face, so nothing on the sidebar moves
+ *   when one of them opens: the Office opens from the Overview's pill as
+ *   well as from its row, and Settings from the foot of both faces.
  */
 export const decideScreenFace = (pathname: string): SidebarFace | null => {
   if (pathname === "/" || pathname.startsWith("/threads/") || pathname.startsWith("/assistants/")) {
@@ -54,7 +54,7 @@ const subscribe = (listener: () => void): (() => void) => {
 };
 
 /**
- * Shows `face` on the sidebar. The switch, View › Threads and View › Work in
+ * Shows `face` on the sidebar. The rail, View › Threads and View › Work in
  * the menu, and the palette's Show Threads and Show Work all call it, and none
  * of them leaves the screen. A hidden sidebar stays hidden.
  */

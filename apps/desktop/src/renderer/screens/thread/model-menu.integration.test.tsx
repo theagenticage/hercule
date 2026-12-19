@@ -9,7 +9,7 @@
  * sends when the popover opens or closes.
  */
 import { describe, expect, it } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { ModelProfile, ModelProfileUpdateInput } from "@hercule/contract";
 import {
   buildErrorBody,
@@ -97,7 +97,12 @@ describe("the composer's model menu", () => {
       ["Work", "false"],
     ]);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Work/, hidden: true }));
+    fireEvent.click(
+      within(document.querySelector<HTMLElement>("[popover][aria-label='Model']")!).getByRole(
+        "button",
+        { name: /^Work/, hidden: true },
+      ),
+    );
     expect(readHeads()).toEqual([
       ["Main", "false"],
       ["Work", "true"],

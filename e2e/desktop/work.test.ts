@@ -40,6 +40,7 @@ import {
   keepWindowOnTop,
   launchForTest,
   openSignedIn,
+  showWorkFace,
   type ArrangedFleet,
 } from "./harness";
 
@@ -221,9 +222,9 @@ async function runTerminal(
   return ran.stdout;
 }
 
-/** Opens Work from the Hercule face of the sidebar, by its Overview row, and waits for the board's cards. */
+/** Opens Work from the Work face of the sidebar, by its Overview row, and waits for the board's cards. */
 async function openWork(page: Page): Promise<void> {
-  await page.getByRole("tablist", { name: "Sidebar" }).getByRole("tab", { name: "Work" }).click();
+  await showWorkFace(page);
   await page
     .getByRole("navigation", { name: "Work", exact: true })
     .getByRole("link", { name: "Overview", exact: true })

@@ -100,8 +100,26 @@ export function createUserDataDirForTest(): string {
  */
 export const ON_HOSTED_MAC = RUNS_ON_MAC && process.env["GITHUB_ACTIONS"] === "true";
 
-/** The sidebar's Office link, named with its shortcut as this platform writes it. */
-export const OFFICE_LINK = RUNS_ON_MAC ? "Office ⌘⇧O" : "Office Ctrl+Shift+O";
+/** Returns the rail along the sidebar's left edge. */
+export const findRail = (page: Page): Locator => page.getByRole("navigation", { name: "Rail" });
+
+/** Shows the sidebar's Work face from the rail's Work tile, which may carry a count in its name. */
+export async function showWorkFace(page: Page): Promise<void> {
+  await findRail(page).getByRole("button", { name: /^Work/ }).click();
+}
+
+/** Returns The office row of the sidebar's Work face, once that face shows. */
+export const findOfficeRow = (page: Page): Locator =>
+  page
+    .getByRole("navigation", { name: "Work", exact: true })
+    .getByRole("link", { name: "The office" });
+
+/** Opens the Office from the sidebar: the Work face, then its row. */
+export async function openOfficeFromSidebar(page: Page): Promise<void> {
+  await showWorkFace(page);
+  await findOfficeRow(page).click();
+  await page.locator(".office").waitFor();
+}
 
 /** A running test package, with its one window. */
 export interface LaunchedApp {
@@ -429,7 +447,7 @@ export async function openSignedIn(url: string, username: string = USERNAME): Pr
 
 /** Opens the Fleet page from the sidebar: the Hercule face, then its Fleet row. */
 export async function openFleet(page: Page): Promise<void> {
-  await page.getByRole("tablist", { name: "Sidebar" }).getByRole("tab", { name: "Work" }).click();
+  await showWorkFace(page);
   await page
     .getByRole("navigation", { name: "Work", exact: true })
     .getByRole("link", { name: "Fleet" })

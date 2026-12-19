@@ -2,8 +2,9 @@
  * Tests the Inbox in the packaged app, signed in to a real controller.
  * Three journeys, kept to what only the packaged app proves:
  *
- * - the sidebar's Inbox row, and the Work segment in grey, say how many
- *   things someone waits on, and the row opens the Inbox; the rail lists the
+ * - the sidebar's Inbox row, and the Inbox tile on the sidebar's rail, say
+ *   how many things someone waits on, and the row opens the Inbox; the
+ *   Inbox's rail lists the
  *   saved queries with their counts; the list draws rows, and a virtual list
  *   mounts only some of them; the pane shows the current row; J moves the
  *   current row and the pane follows; a token typed in the search narrows the
@@ -13,7 +14,7 @@
  *   title and the thing leaves the list; "With Hercule" then holds it, and G
  *   on it goes to that Task on Work, where its card is drawn;
  * - E dismisses the current thing and the undo key puts it back, each seen in
- *   the list, in the Work segment's count and in the controller's count.
+ *   the list, in the rail tile's count and in the controller's count.
  *
  * GitHub cannot be reached offline, so the things are written into the
  * scratch database while the controller is stopped, in the shape the GitHub
@@ -30,7 +31,7 @@ import type { Locator, Page } from "playwright";
 import { describe, expect, it } from "vitest";
 import { RUNS_ON_MAC } from "../../apps/desktop/scripts/packaged-app";
 import { INBOX_CARDS, writeInboxWorld } from "../../apps/desktop/scripts/perf-inbox.ts";
-import { arrangeFleet, openSignedIn, type ArrangedFleet } from "./harness";
+import { arrangeFleet, findRail, openSignedIn, showWorkFace, type ArrangedFleet } from "./harness";
 
 /** The key that starts a shortcut: ⌘ on a Mac, Ctrl on Linux. */
 const PRIMARY_KEY = RUNS_ON_MAC ? "Meta" : "Control";
@@ -44,8 +45,8 @@ interface OpenInbox {
   readonly page: Page;
   /** The sidebar's Inbox row. */
   readonly sidebarRow: Locator;
-  /** The Work segment of the sidebar's face switch. */
-  readonly segment: Locator;
+  /** The Inbox tile on the sidebar's rail. */
+  readonly railTile: Locator;
   /** The mounted rows of the list, top to bottom. */
   readonly rows: Locator;
   /** The pane beside the list. */
@@ -79,10 +80,7 @@ async function arrangeInbox(): Promise<OpenInbox> {
     seedInbox(arranged.home);
   });
   const { page } = await openSignedIn(arranged.url);
-  const segment = page
-    .getByRole("tablist", { name: "Sidebar" })
-    .getByRole("tab", { name: /^Work/ });
-  await segment.click();
+  await showWorkFace(page);
   const sidebarRow = page
     .getByRole("navigation", { name: "Work", exact: true })
     .getByRole("link", { name: /^Inbox/ });
@@ -90,15 +88,15 @@ async function arrangeInbox(): Promise<OpenInbox> {
     arranged,
     page,
     sidebarRow,
-    segment,
+    railTile: findRail(page).getByRole("link", { name: /^Inbox/ }),
     rows: page.getByRole("tree").getByRole("treeitem"),
     pane: page.getByLabel("The open thing"),
   };
 }
 
-/** Returns the accessible name of the Work segment, such as "Work, 300 waiting". */
-const readSegmentName = (segment: Locator): Promise<string | null> =>
-  segment.getAttribute("aria-label");
+/** Returns the accessible name of the rail's Inbox tile, such as "Inbox, 300 waiting". */
+const readRailTileName = (railTile: Locator): Promise<string | null> =>
+  railTile.getAttribute("aria-label");
 
 /** Returns the title of the row `row`, as the list draws it. */
 const readRowTitle = (row: Locator): Promise<string> =>
@@ -114,15 +112,13 @@ const locateRow = (page: Page, ref: string): Locator =>
 
 describe("Inbox", () => {
   it("opens from the sidebar's count, lists the saved queries with their counts, moves with J, narrows with a token, and keeps the bar's controls out of the drag strip", async () => {
-    const { arranged, page, sidebarRow, segment, rows, pane } = await arrangeInbox();
+    const { arranged, page, sidebarRow, railTile, rows, pane } = await arrangeInbox();
     const waiting = await readWaitingCount(arranged);
     expect(waiting).toBe(INBOX_CARDS);
 
-    // The Work segment counts the same things, in grey: none of them is a
-    // thread waiting on the user.
-    await expect.poll(() => readSegmentName(segment)).toBe(`Work, ${String(waiting)} waiting`);
-    expect(await segment.locator("b").getAttribute("class")).toBe("count");
-    expect(await segment.locator("b").textContent()).toBe(String(waiting));
+    // The rail's Inbox tile counts the same things.
+    await expect.poll(() => readRailTileName(railTile)).toBe(`Inbox, ${String(waiting)} waiting`);
+    expect(await railTile.textContent()).toBe(String(waiting));
 
     // The sidebar's row says how many things someone waits on, and opens the Inbox.
     await expect
@@ -274,7 +270,7 @@ describe("Inbox", () => {
   });
 
   it("dismisses the current thing with E and puts it back with the undo key", async () => {
-    const { arranged, page, sidebarRow, segment, rows } = await arrangeInbox();
+    const { arranged, page, sidebarRow, railTile, rows } = await arrangeInbox();
     await sidebarRow.click();
     const first = rows.first();
     await first.waitFor();
@@ -285,7 +281,9 @@ describe("Inbox", () => {
     await page.keyboard.press("e");
     await expect.poll(() => locateRow(page, ref).count()).toBe(0);
     await expect.poll(() => readWaitingCount(arranged)).toBe(waiting - 1);
-    await expect.poll(() => readSegmentName(segment)).toBe(`Work, ${String(waiting - 1)} waiting`);
+    await expect
+      .poll(() => readRailTileName(railTile))
+      .toBe(`Inbox, ${String(waiting - 1)} waiting`);
     await page.locator(".undo-line.is-on").waitFor();
     // The line is as wide as its content and centred on the list, not squeezed into half of it.
     const box = await page.locator(".undo-line.is-on").evaluate((line) => {
@@ -304,6 +302,6 @@ describe("Inbox", () => {
     await page.keyboard.press(`${PRIMARY_KEY}+z`);
     await expect.poll(() => locateRow(page, ref).count()).toBe(1);
     await expect.poll(() => readWaitingCount(arranged)).toBe(waiting);
-    await expect.poll(() => readSegmentName(segment)).toBe(`Work, ${String(waiting)} waiting`);
+    await expect.poll(() => readRailTileName(railTile)).toBe(`Inbox, ${String(waiting)} waiting`);
   });
 });

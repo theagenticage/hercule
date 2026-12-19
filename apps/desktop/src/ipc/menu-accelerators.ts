@@ -24,12 +24,21 @@ export const MENU_ACCELERATORS = {
   send: "CmdOrCtrl+Enter",
   undo: "CmdOrCtrl+Z",
   redo: "Shift+CmdOrCtrl+Z",
-  showThreadsFace: "Alt+CmdOrCtrl+1",
-  showOrchestrationFace: "Alt+CmdOrCtrl+2",
+  showThreadsFace: "Alt+CmdOrCtrl+2",
+  showOrchestrationFace: "Alt+CmdOrCtrl+1",
   toggleSidebar: "CmdOrCtrl+B",
   toggleSidePaneMaximized: "CmdOrCtrl+Shift+M",
   toggleChanges: "CmdOrCtrl+Shift+D",
 } as const satisfies Partial<Record<MenuCommand, string>>;
+
+/**
+ * Returns the accelerator of the sidebar rail's tile at `position`, counted
+ * from 0 down the rail: ⌥⌘1 to ⌥⌘9 (Ctrl+Alt on Linux) for its first nine
+ * tiles, or `null` past them. Work is first and Threads second, so they match
+ * `showOrchestrationFace` and `showThreadsFace`.
+ */
+export const railAccelerator = (position: number): string | null =>
+  position < 9 ? `Alt+CmdOrCtrl+${String(position + 1)}` : null;
 
 /** The keys a Mac writes as a glyph rather than as their name. */
 const MAC_KEY_LABELS: Readonly<Record<string, string>> = { Enter: "↵", Plus: "+", "-": "−" };

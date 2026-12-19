@@ -1,7 +1,8 @@
 /**
  * Tests how the user arranges the sidebar's thread list, as the signed-in app
- * renders it against the stubbed controller: the Arrange threads menu and the
- * Working shelf's fold, which save settings, and the hold that keeps rows
+ * renders it against the stubbed controller: the Arrange threads menu, with
+ * its Projects filter, the Working shelf's fold and the rail's tiles, which
+ * save settings, the rail's zoom on one project, and the hold that keeps rows
  * where they are while the pointer is over the list.
  *
  * jsdom has no popover API, so the menu is drawn open: its items are found by
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
+import { buildInboxCounts } from "@hercule/client-core/inbox/testing";
 import {
   buildSidebarHandlers,
   CONTROLLER_URL,
@@ -25,8 +27,13 @@ import {
   type SidebarRecords,
   type Handler,
 } from "../app/testing";
+import { showSidebarFace } from "../app/sidebar-face";
+import { setSidebarZoom } from "../app/sidebar-zoom";
 
 beforeEach(() => {
+  // The face and the zoom outlive a test, as they outlive a screen in the app.
+  showSidebarFace("threads");
+  setSidebarZoom(null);
   stubElementSize(272, 800);
 });
 
@@ -154,7 +161,7 @@ describe("the Arrange threads menu", () => {
     const choose = (name: string) =>
       userEvent.click(within(getMenu()).getByRole("menuitemradio", { name, hidden: true }));
 
-    expect(readChecked()).toEqual(["By state", "Everything"]);
+    expect(readChecked()).toEqual(["By state", "Everything", "All projects"]);
     expect(
       within(nav)
         .getAllByRole("heading")
@@ -167,7 +174,7 @@ describe("the Arrange threads menu", () => {
 
     await choose("By project");
     expect(readSaves(calls)).toEqual([{ "ui.sidebar.grouping": "project" }]);
-    expect(readChecked()).toEqual(["By project", "Everything"]);
+    expect(readChecked()).toEqual(["By project", "Everything", "All projects"]);
     expect(
       within(nav)
         .getAllByRole("heading")
@@ -179,7 +186,7 @@ describe("the Arrange threads menu", () => {
       { "ui.sidebar.grouping": "project" },
       { "ui.sidebar.show": "hideWorking" },
     ]);
-    expect(readChecked()).toEqual(["By project", "Hide working"]);
+    expect(readChecked()).toEqual(["By project", "Hide working", "All projects"]);
     expect(within(nav).queryByRole("button", { name: /^Working/ })).toBeNull();
   });
 
@@ -189,7 +196,7 @@ describe("the Arrange threads menu", () => {
       threads: () => THREADS.filter((thread) => thread.id !== FIXTURE_THREAD_IDS.runbook),
       path: "/settings",
     });
-    expect(readChecked()).toEqual(["By project", "Only what needs me"]);
+    expect(readChecked()).toEqual(["By project", "Only what needs me", "All projects"]);
     expect(within(nav).queryByText("No threads yet")).toBeNull();
     expect(within(nav).getByText(/Nothing needs you/)).toBeTruthy();
 
@@ -222,20 +229,214 @@ describe("the Arrange threads menu", () => {
     await choose("By project");
     await screen.findByText(/Couldn't save the sidebar choice/);
     await waitFor(() => {
-      expect(readChecked()).toEqual(["By state", "Everything"]);
+      expect(readChecked()).toEqual(["By state", "Everything", "All projects"]);
     });
 
     // Out-of-order earlier failure keeps the newer successful choice.
     await choose("Hide working");
     await choose("Only what needs me");
-    expect(readChecked()).toEqual(["By state", "Only what needs me"]);
+    expect(readChecked()).toEqual(["By state", "Only what needs me", "All projects"]);
     first.answer({ status: 500, body: { _tag: "Internal", message: "disk full" } });
     await waitFor(() => {
       expect(saves).toBe(3);
     });
     await waitFor(() => {
-      expect(readChecked()).toEqual(["By state", "Only what needs me"]);
+      expect(readChecked()).toEqual(["By state", "Only what needs me", "All projects"]);
     });
+  });
+});
+
+const [WEBSHOP_ID, OPS_ID] = RECORDS.projects.map((project) => project.id) as [string, string];
+
+/** Returns the rail. */
+const getRail = (): HTMLElement => screen.getByRole("navigation", { name: "Rail" });
+
+/** Returns the names of the rail's tiles, top to bottom, Customize the rail last. */
+const readTiles = (): readonly (string | null)[] =>
+  [...getRail().querySelectorAll(":scope > button, :scope > a")].map((tile) =>
+    tile.getAttribute("aria-label"),
+  );
+
+/** Returns what the strip over the list says, or `null` while the list shows every project. */
+const readStrip = (): string | null =>
+  screen.queryByText(/hidden$/)?.closest("div")?.textContent ?? null;
+
+/** Picks the project named `name` under Projects in the Arrange threads menu. */
+const pickProject = (name: string) =>
+  userEvent.click(
+    within(getMenu()).getByRole("menuitemcheckbox", { name: new RegExp(`^${name}`), hidden: true }),
+  );
+
+/** Tells whether the thread list draws a link whose name starts with `title`. */
+const isListed = (nav: HTMLElement, title: string): boolean =>
+  within(nav).queryByRole("link", { name: new RegExp(`^${title}`) }) !== null;
+
+describe("the Projects filter", () => {
+  it("narrows the thread rows to the projects picked, says so over the list, saves the filter and clears it", async () => {
+    const { calls, nav } = await startSidebar();
+    expect(readStrip()).toBeNull();
+
+    await pickProject("ops");
+    expect(readSaves(calls)).toEqual([{ "ui.sidebar.projects": [OPS_ID] }]);
+    expect(readChecked()).toEqual(["By state", "Everything"]);
+    expect(readStrip()).toBe("Only ops · 4 hidden Clear");
+    expect(isListed(nav, "Rotate the backups key")).toBe(true);
+    expect(isListed(nav, "Bump the Bun pin")).toBe(false);
+    // Waiting on you is never narrowed.
+    expect(isListed(nav, "Write the retry runbook")).toBe(true);
+
+    await pickProject("No project");
+    expect(readSaves(calls).at(-1)).toEqual({ "ui.sidebar.projects": [OPS_ID, null] });
+    expect(readStrip()).toBe("Only ops, No project · 3 hidden Clear");
+    expect(isListed(nav, "Sketch the pricing page")).toBe(true);
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(readSaves(calls).at(-1)).toEqual({ "ui.sidebar.projects": [] });
+    expect(readStrip()).toBeNull();
+    expect(readChecked()).toEqual(["By state", "Everything", "All projects"]);
+    expect(isListed(nav, "Bump the Bun pin")).toBe(true);
+  });
+
+  it("zooms in on a project from the rail, over the filter, and back out to the filter", async () => {
+    const { calls, nav } = await startSidebar({ savedUser: { "ui.sidebar.projects": [OPS_ID] } });
+    const webshop = within(getRail()).getByRole("button", { name: "webshop, 1 waiting" });
+    expect(readStrip()).toBe("Only ops · 4 hidden Clear");
+
+    await userEvent.click(webshop);
+    expect(webshop.getAttribute("aria-pressed")).toBe("true");
+    expect(readStrip()).toBe("Only webshop · 2 hidden Back to filter");
+    expect(isListed(nav, "Bump the Bun pin")).toBe(true);
+    expect(isListed(nav, "Rotate the backups key")).toBe(false);
+
+    // Pressing the tile again zooms out, and so does the strip.
+    await userEvent.click(webshop);
+    expect(webshop.getAttribute("aria-pressed")).toBe("false");
+    expect(readStrip()).toBe("Only ops · 4 hidden Clear");
+    await userEvent.click(webshop);
+    await userEvent.click(screen.getByRole("button", { name: "Back to filter" }));
+    expect(readStrip()).toBe("Only ops · 4 hidden Clear");
+
+    // From the Work face, a project's tile always zooms in, on the Threads face.
+    await userEvent.click(within(getRail()).getByRole("button", { name: "Work" }));
+    await userEvent.click(webshop);
+    expect(within(getRail()).getByRole("button", { name: "Threads" }).ariaPressed).toBe("false");
+    expect(readStrip()).toBe("Only webshop · 2 hidden Back to filter");
+
+    // Changing the filter ends the zoom, so the change shows. The zoom is never saved.
+    await pickProject("No project");
+    expect(webshop.getAttribute("aria-pressed")).toBe("false");
+    expect(readStrip()).toBe("Only ops, No project · 3 hidden Clear");
+    expect(readSaves(calls)).toEqual([{ "ui.sidebar.projects": [OPS_ID, null] }]);
+  });
+
+  it("zooms out to every project from Threads, and says Show all without a filter", async () => {
+    const { nav } = await startSidebar();
+    await userEvent.click(within(getRail()).getByRole("button", { name: "ops" }));
+    expect(readStrip()).toBe("Only ops · 4 hidden Show all");
+
+    await userEvent.click(within(getRail()).getByRole("button", { name: "Threads" }));
+    expect(readStrip()).toBeNull();
+    expect(isListed(nav, "Bump the Bun pin")).toBe(true);
+  });
+});
+
+describe("the rail's zoom and a new thread", () => {
+  it("starts the New thread picker on the project the rail zooms in on, without picking it", async () => {
+    await startSidebar();
+    await userEvent.click(screen.getByRole("button", { name: "New thread ⌘N" }));
+    await screen.findByRole("dialog", { name: "New thread in" });
+    expect(document.activeElement?.textContent).toMatch(/^webshop/);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(within(getRail()).getByRole("button", { name: "ops" }));
+    await userEvent.click(screen.getByRole("button", { name: "New thread ⌘N" }));
+    const picker = await screen.findByRole("dialog", { name: "New thread in" });
+    expect(document.activeElement?.textContent).toMatch(/^ops/);
+    expect(picker.hasAttribute("open")).toBe(true);
+  });
+});
+
+describe("the rail's tiles", () => {
+  /**
+   * Toggles the tile named `name` in the Customize the rail menu, which sits
+   * in the rail. jsdom gives a closed menu no name.
+   */
+  const pin = (name: string) =>
+    userEvent.click(within(getRail()).getByRole("menuitemcheckbox", { name, hidden: true }));
+
+  it("pins and unpins tiles, moves a dragged tile, and moves the Inbox's count to Work without the Inbox's tile", async () => {
+    const { calls } = await startSidebar({
+      handlers: {
+        "GET /api/v1/external-entities/inbox/count": {
+          body: buildInboxCounts({ waiting: 2 }),
+        },
+      },
+    });
+    expect(await within(getRail()).findByRole("link", { name: "Inbox, 2 waiting" })).toBeTruthy();
+    expect(readTiles()).toEqual([
+      "Work",
+      "Threads",
+      "webshop, 1 waiting",
+      "ops",
+      "Inbox, 2 waiting",
+      "Customize the rail",
+    ]);
+
+    await pin("Inbox");
+    expect(readSaves(calls)).toEqual([
+      {
+        "ui.sidebar.rail": [
+          { kind: "project", projectId: WEBSHOP_ID },
+          { kind: "project", projectId: OPS_ID },
+        ],
+      },
+    ]);
+    expect(readTiles()).toEqual([
+      "Work, 2 waiting",
+      "Threads",
+      "webshop, 1 waiting",
+      "ops",
+      "Customize the rail",
+    ]);
+
+    await pin("No project");
+    expect(readTiles().at(-2)).toBe("No project");
+
+    const dragged = within(getRail()).getByRole("button", { name: "No project" });
+    const target = within(getRail()).getByRole("button", { name: "webshop, 1 waiting" });
+    fireEvent.dragStart(dragged);
+    fireEvent.dragOver(target);
+    fireEvent.drop(target);
+    await waitFor(() => {
+      expect(readSaves(calls).at(-1)).toEqual({
+        "ui.sidebar.rail": [
+          { kind: "project", projectId: null },
+          { kind: "project", projectId: WEBSHOP_ID },
+          { kind: "project", projectId: OPS_ID },
+        ],
+      });
+    });
+    expect(readTiles()).toEqual([
+      "Work, 2 waiting",
+      "Threads",
+      "No project",
+      "webshop, 1 waiting",
+      "ops",
+      "Customize the rail",
+    ]);
+  });
+
+  it("draws the saved tiles, and opens a page from its tile", async () => {
+    const { router } = await startSidebar({
+      savedUser: { "ui.sidebar.rail": [{ kind: "page", page: "wiki" }] },
+    });
+    expect(readTiles()).toEqual(["Work", "Threads", "Wiki", "Customize the rail"]);
+
+    await userEvent.click(within(getRail()).getByRole("link", { name: "Wiki" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/wiki");
+    });
+    expect(within(getRail()).getByRole("link", { name: "Wiki" }).ariaCurrent).toBe("page");
   });
 });
 
