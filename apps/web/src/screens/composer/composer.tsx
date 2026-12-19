@@ -1,8 +1,9 @@
-import { useRef, useState, type DragEvent, type JSX } from "react";
+import { useCallback, useRef, useState, type DragEvent, type JSX } from "react";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
   buildBranchField,
+  findArrowUpEditTarget,
   findDraftSubject,
   buildModelMenu,
   buildOptionsLabel,
@@ -17,6 +18,7 @@ import {
   isMutationRunning,
   readErrorMessage,
   resolveWorkKey,
+  splitQueuedInputs,
 } from "@hercule/client-core";
 import { buildReviewContext, countCommentsOverLimit } from "@hercule/client-core/changes";
 import { resolveDraftMcpServerIds } from "@hercule/client-core/mcp-servers";
@@ -24,6 +26,7 @@ import { Button, cn, ImageLightbox } from "@hercule/ui";
 import { settingsQuery } from "../../app/queries";
 import {
   harnessesQuery,
+  inputsQuery,
   localRunnerQuery,
   modelProfilesQuery,
   pluginsQuery,
@@ -41,8 +44,9 @@ import { ComposerCard } from "./composer-card";
 import { ProviderMark } from "../provider-mark";
 import { SESSION_STOP_TITLE, StopButton } from "../stop-button";
 import { ThreadServersProvider } from "../thread-servers";
-import { ReviewChips } from "../review/review-chips";
+import { QueuedReviewChips, ReviewChips } from "../review/review-chips";
 import { reviewCommentMutationKey, useNextMessageComments } from "../review/use-review-comments";
+import { useWebQueuedEdit } from "../thread/use-queued-edit";
 import { PreviousButton, SendButton, StepButton, VoiceButton } from "./controls";
 import { DraftHero } from "./draft-hero";
 import { Lip } from "./lip";
@@ -139,6 +143,7 @@ export function Composer({
   const [open, setOpen] = useState<SelectorKey | null>(null);
   // The model pill's element. The lip's branch menu measures it to stay clear of the pill.
   const pill = useRef<HTMLSpanElement>(null);
+  const messageBoxRef = useRef<HTMLTextAreaElement>(null);
   const [filter, setFilter] = useState("");
   // The profile the user opened in the model menu by clicking its head. It
   // lasts as long as the menu is open, like the filter.
@@ -149,11 +154,35 @@ export function Composer({
   const newModelSave = useNewModelSave(client);
   const model = useComposerModel(thread, catalogs, client, uploads, onSend);
   const guard = useTypingGuard();
-  const answer = useComposerAnswer(
-    client,
-    thread.kind === "active" ? thread.session : null,
-    guard.holding,
+  const session = thread.kind === "active" ? thread.session : null;
+  const queuedRows = useQuery({
+    ...inputsQuery(client, session?.id ?? ""),
+    enabled: session !== null,
+  }).data;
+  const waitingInputs =
+    session === null || queuedRows === undefined
+      ? undefined
+      : splitQueuedInputs(session, queuedRows).waiting;
+  const focusMessageBox = useCallback(() => {
+    messageBoxRef.current?.focus();
+  }, []);
+  const recoverUnsavedEdit = useCallback(
+    (unsaved: string) => {
+      const existing = model.message.text;
+      model.setMessage(existing.trim() === "" ? unsaved : `${unsaved}\n\n${existing}`);
+    },
+    [model],
   );
+  const queuedEdit = useWebQueuedEdit({
+    session,
+    waiting: waitingInputs,
+    model: model.fields.model,
+    readOnly: model.readOnly !== null,
+    onRecoverUnsaved: recoverUnsavedEdit,
+    onFocusField: focusMessageBox,
+  });
+  const editing = queuedEdit.active;
+  const answer = useComposerAnswer(client, session, guard.holding || editing !== null);
   const fields = model.fields;
   const { config } = model.resolved;
   const pending = buildPendingModelNote(model.resolved);
@@ -199,14 +228,13 @@ export function Composer({
   });
   const branch = buildBranchField(pick, { workspaces, runnerId: fields.machine.runnerId });
   const cannotSend = fields.blocked !== null || model.readOnly !== null || model.sending;
-  const shelf = model.message.attachments;
+  const shelf = editing !== null ? editing.attachments : model.message.attachments;
   // The comments included in the next message go with it, so a message of comments alone
   // sends. Send waits until the thread's comments are read, so a message never leaves without
   // a chip it should carry; a read that failed says so, with a retry. While a
   // chip's or a card's write is on its way, Send waits, so the message never carries the
   // comments as they were before it; past the most one message carries, it waits too, as the
   // chips' row says. A draft has no comments.
-  const session = thread.kind === "active" ? thread.session : null;
   const review = useNextMessageComments(session?.id ?? null);
   const canSend =
     !cannotSend &&
@@ -227,15 +255,35 @@ export function Composer({
     }
     model.submit(buildReviewContext(review.included).context);
   };
-  const notice = answer === null ? (model.refusal ?? model.attachmentBlock) : answer.notice;
-  const noticeFailed = answer === null ? model.refusal !== null : answer.refusedFile;
+  const notice =
+    editing !== null
+      ? queuedEdit.notice
+      : answer === null
+        ? (model.refusal ?? model.attachmentBlock)
+        : answer.notice;
+  const noticeFailed =
+    editing !== null
+      ? queuedEdit.noticeFailed
+      : answer === null
+        ? model.refusal !== null
+        : answer.refusedFile;
   // Each mode shows its own failure. A message that failed to send is shown
   // when the message comes back, and a failed answer is not shown beside the
   // message. A failure to stop the agent belongs to both.
   const stopFailure = model.stopError === null ? null : readErrorMessage(model.stopError);
   const sendFailure = model.sendError === null ? null : readErrorMessage(model.sendError);
   const errorText =
-    answer === null ? (sendFailure ?? stopFailure) : (answer.failure ?? stopFailure);
+    editing !== null
+      ? (queuedEdit.failure ?? stopFailure)
+      : answer === null
+        ? (sendFailure ?? stopFailure)
+        : (answer.failure ?? stopFailure);
+  const hasStashedDraft = model.message.text.trim() !== "" || model.message.attachments.length > 0;
+  const openArrowUpEdit = (): void => {
+    if (waitingInputs === undefined) return;
+    const target = findArrowUpEditTarget(waitingInputs);
+    if (target !== undefined) queuedEdit.start(target);
+  };
   const card = (
     // A draft shows its sentence above the card, and the sentence takes the free space.
     <div className={fields.lead === null ? "flex w-full flex-col" : "flex w-full flex-1 flex-col"}>
@@ -252,12 +300,14 @@ export function Composer({
           const files = [...event.clipboardData.files];
           if (files.length === 0 || model.readOnly !== null) return;
           event.preventDefault();
-          if (answer === null) model.attachFiles(files);
+          if (editing !== null) queuedEdit.attachFiles(files);
+          else if (answer === null) model.attachFiles(files);
           else answer.attachments.onFiles();
         }}
         onDragEnter={(event) => {
           // An answer takes no files, so it offers no place to drop them.
-          if (isFileDrag(event) && model.readOnly === null && answer === null) setDragging(true);
+          if (isFileDrag(event) && model.readOnly === null && (editing !== null || answer === null))
+            setDragging(true);
         }}
         onDragOver={(event) => {
           // Without this the browser refuses the drop and opens the file instead.
@@ -272,34 +322,69 @@ export function Composer({
           setDragging(false);
           if (!isFileDrag(event) || model.readOnly !== null) return;
           event.preventDefault();
-          if (answer === null) model.attachFiles([...event.dataTransfer.files]);
+          if (editing !== null) queuedEdit.attachFiles([...event.dataTransfer.files]);
+          else if (answer === null) model.attachFiles([...event.dataTransfer.files]);
           else answer.attachments.onFiles();
         }}
       >
-        <ComposerCard>
+        <ComposerCard editing={editing !== null}>
           {dragging ? <DropOverlay /> : null}
-          {/* While the composer answers a question, the answer carries no comments. */}
-          {answer === null && session !== null ? (
+          {editing !== null ? (
+            <>
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-control bg-surface px-2.5 py-1 text-fine text-live"
+              >
+                <span className="font-emph">Editing queued message</span>
+                <span className="text-muted">
+                  {hasStashedDraft ? "Draft kept · Esc to cancel" : "Esc to cancel"}
+                </span>
+              </div>
+              {session !== null && editing.carriedCommentIds.length > 0 ? (
+                <QueuedReviewChips sessionId={session.id} ids={editing.carriedCommentIds} />
+              ) : null}
+            </>
+          ) : null}
+          {/* While the composer answers a question or edits a queued message, new review comments are hidden. */}
+          {editing === null && answer === null && session !== null ? (
             <ReviewChips
               sessionId={session.id}
               workKey={resolveWorkKey(session)}
               workspaceId={session.workspaceId ?? undefined}
             />
           ) : null}
-          {answer === null ? (
+          {editing !== null || answer === null ? (
             <AttachmentShelf
               shelf={shelf}
               model={fields.model}
               onPreview={setPreview}
-              onRemove={model.removeAttachment}
-              onRetry={model.retryAttachment}
+              onRemove={editing !== null ? queuedEdit.removeAttachment : model.removeAttachment}
+              onRetry={editing !== null ? queuedEdit.retryAttachment : model.retryAttachment}
             />
           ) : null}
           <MessageBox
-            value={answer === null ? model.message.text : answer.text}
-            placeholder={answer === null ? model.placeholder : answer.placeholder}
-            readOnly={model.readOnly !== null || (answer?.locked ?? false)}
+            onInputNode={(node) => {
+              messageBoxRef.current = node;
+            }}
+            value={
+              editing !== null ? editing.text : answer === null ? model.message.text : answer.text
+            }
+            placeholder={
+              editing !== null
+                ? "Edit queued message..."
+                : answer === null
+                  ? model.placeholder
+                  : answer.placeholder
+            }
+            readOnly={
+              model.readOnly !== null ||
+              (editing !== null ? queuedEdit.busy : (answer?.locked ?? false))
+            }
             onChange={(text) => {
+              if (editing !== null) {
+                queuedEdit.writeText(text);
+                return;
+              }
               if (answer !== null) {
                 answer.onTextChange(text);
                 return;
@@ -308,23 +393,29 @@ export function Composer({
               model.setMessage(text);
             }}
             onSubmit={() => {
-              if (answer !== null) answer.step.onStep();
+              if (editing !== null) queuedEdit.save();
+              else if (answer !== null) answer.step.onStep();
               else if (canSend) submitMessage();
               else guard.release();
             }}
+            onEscape={editing !== null ? queuedEdit.cancel : undefined}
+            onArrowUpWhenEmpty={
+              editing === null && answer === null && model.readOnly === null && session !== null
+                ? openArrowUpEdit
+                : undefined
+            }
             onBlur={guard.release}
             // Only a composition in the Message Draft holds off a question.
-            // While answering, the hold would make the composer show the
-            // Message Draft instead of the answer being composed.
+            // While answering or editing, the hold is not needed.
             onCompositionStart={
-              answer === null
+              editing === null && answer === null
                 ? () => {
                     guard.reportComposing(true);
                   }
                 : undefined
             }
             onCompositionEnd={
-              answer === null
+              editing === null && answer === null
                 ? () => {
                     guard.reportComposing(false);
                   }
@@ -354,17 +445,20 @@ export function Composer({
                   handleOpenChange("plus", next);
                 }}
                 attachDisabledReason={
-                  answer === null ? attachDisabledReason : answer.attachments.attachBlockedReason
+                  editing !== null || answer === null
+                    ? attachDisabledReason
+                    : answer.attachments.attachBlockedReason
                 }
                 serversOffReason={
-                  answer !== null && !SERVERS_WORK_WHILE_ANSWERING
+                  editing === null && answer !== null && !SERVERS_WORK_WHILE_ANSWERING
                     ? SERVERS_OFF_WHILE_ANSWERING
                     : null
                 }
                 // The picker can come back after a question took the composer
                 // over, so the mode is read when the files arrive, as for paste.
                 onFiles={(files) => {
-                  if (answer === null) model.attachFiles(files);
+                  if (editing !== null) queuedEdit.attachFiles(files);
+                  else if (answer === null) model.attachFiles(files);
                   else answer.attachments.onFiles();
                 }}
               />
@@ -402,7 +496,7 @@ export function Composer({
                     selected={config.options}
                     label={buildOptionsLabel(fields.options, config.options)}
                     modelName={fields.model.pill.name}
-                    disabled={model.readOnly !== null}
+                    disabled={model.readOnly !== null || editing !== null}
                     open={open === "options"}
                     onOpenChange={(next) => {
                       handleOpenChange("options", next);
@@ -427,7 +521,7 @@ export function Composer({
                     savingNewModels={newModelSave.saving}
                     newModelRefusal={newModelSave.refusal}
                     pill={fields.model.pill}
-                    disabled={model.readOnly !== null}
+                    disabled={model.readOnly !== null || editing !== null}
                     open={open === "model"}
                     onOpenChange={(next) => {
                       handleOpenChange("model", next);
@@ -448,7 +542,20 @@ export function Composer({
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               <VoiceButton />
               {model.busy ? <StopButton title={SESSION_STOP_TITLE} onStop={model.stop} /> : null}
-              {answer === null ? (
+              {editing !== null ? (
+                <>
+                  <PreviousButton
+                    label="Cancel"
+                    disabled={queuedEdit.busy}
+                    onPrevious={queuedEdit.cancel}
+                  />
+                  <StepButton
+                    label={queuedEdit.saveLabel}
+                    disabled={!queuedEdit.ready}
+                    onStep={queuedEdit.save}
+                  />
+                </>
+              ) : answer === null ? (
                 <SendButton tip={model.sendTip} disabled={!canSend} onSend={submitMessage} />
               ) : (
                 <>
@@ -467,7 +574,7 @@ export function Composer({
               )}
             </div>
           </div>
-          {answer !== null || review.read || review.failure === null ? null : (
+          {editing !== null || answer !== null || review.read || review.failure === null ? null : (
             <p className="flex items-center gap-2 text-fine text-fail" role="alert">
               <span className="min-w-0">
                 Could not read this thread's review comments, so the message waits:{" "}
@@ -495,7 +602,15 @@ export function Composer({
       </div>
       {preview === null ? null : (
         <ImageLightbox
-          images={shelf.map((item) => ({ key: item.key, name: item.name, blob: item.file }))}
+          images={shelf.map((item) => ({
+            key: item.key,
+            name: item.name,
+            blob:
+              item.file ??
+              (item.status === "uploaded"
+                ? queryClient.getQueryData<Blob>(queryKeys.attachmentContent(item.attachment.id))
+                : undefined),
+          }))}
           index={Math.min(preview, shelf.length - 1)}
           onIndexChange={setPreview}
           onClose={() => {

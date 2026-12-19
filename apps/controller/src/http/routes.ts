@@ -935,10 +935,10 @@ const sessionRoutes = HttpApiBuilder.group(api, "session", (handlers) =>
 );
 
 /**
- * A session's inputs are part of the session's state, so the session service
- * serves them; the group is separate because the operations are `input.*`.
- * Steering is the exception: it sends a row to the runner, which is the
- * controller daemon's job.
+ * A session's inputs are part of the session's state, so `input.query` reads
+ * them from `SessionService`. `input.update`, `input.cancel` and `input.steer`
+ * go through `Live`, because unpausing, cancelling a paused head or steering
+ * can deliver a waiting input to the runner.
  */
 const inputRoutes = HttpApiBuilder.group(api, "input", (handlers) =>
   Effect.gen(function* () {
@@ -949,11 +949,9 @@ const inputRoutes = HttpApiBuilder.group(api, "input", (handlers) =>
         withApiErrors(sessions.queryInputs({ id: params.id, ...query })),
       )
       .handle("update", ({ params, payload }) =>
-        withApiErrors(sessions.updateInput({ ...params, ...payload })),
+        withApiErrors(live.updateInput({ ...params, ...payload })),
       )
-      .handle("cancel", ({ params }) =>
-        withApiErrors(sessions.cancelInput(params.id, params.inputId)),
-      )
+      .handle("cancel", ({ params }) => withApiErrors(live.cancelInput(params.id, params.inputId)))
       .handle("steer", ({ params }) => withApiErrors(live.steer(params.id, params.inputId)));
   }),
 );

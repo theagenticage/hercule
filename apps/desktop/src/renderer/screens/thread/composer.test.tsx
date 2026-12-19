@@ -39,9 +39,11 @@ import {
 import { readRecentModels } from "../../app/recent-models";
 import { useRequestDraft } from "../../app/request-drafts";
 import { ThreadComposer } from "./composer";
+import { clearQueuedEdits } from "./use-queued-edit";
 import { renderThreadPart } from "./testing";
 
 afterEach(() => {
+  clearQueuedEdits();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -1600,5 +1602,101 @@ describe("the Review Comments in the composer", () => {
         context: [{ kind: "reviewComment", commentId: FOUND.id }],
       });
     });
+  });
+});
+
+describe("editing queued messages in the composer", () => {
+  it("pauses on click or pencil, preserves the stashed draft, saves with paused: false, and supports ArrowUp and Esc", async () => {
+    const user = userEvent.setup();
+    const queuedThread = THREAD_FIXTURES.queued;
+    const [older, newer] = queuedThread.inputs;
+    let items = [newer!, older!];
+    const patches: { readonly path: string; readonly body: unknown }[] = [];
+    const base = `/api/v1/sessions/${queuedThread.session.id}/inputs`;
+
+    await renderComposer(queuedThread, {
+      handlers: {
+        [`GET ${base}`]: () => ({ body: { items } }),
+        [`PATCH ${base}/${older!.id}`]: (call) => {
+          patches.push({ path: call.path, body: call.body });
+          const body = call.body as { text?: string; attachments?: string[]; paused?: boolean };
+          items = items.map((item) =>
+            item.id === older!.id
+              ? {
+                  ...item,
+                  text: body.text ?? item.text,
+                  paused: body.paused ?? item.paused,
+                }
+              : item,
+          );
+          return { body: items.find((item) => item.id === older!.id) };
+        },
+        [`PATCH ${base}/${newer!.id}`]: (call) => {
+          patches.push({ path: call.path, body: call.body });
+          const body = call.body as { text?: string; attachments?: string[]; paused?: boolean };
+          items = items.map((item) =>
+            item.id === newer!.id
+              ? {
+                  ...item,
+                  text: body.text ?? item.text,
+                  paused: body.paused ?? item.paused,
+                }
+              : item,
+          );
+          return { body: items.find((item) => item.id === newer!.id) };
+        },
+      },
+    });
+
+    // Type a Message Draft first; editing a queued message must stash and restore it.
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, "Keep this draft");
+
+    // Click the older queued row's text to open it in the composer (pausing first).
+    await user.click(screen.getByRole("button", { name: older!.text }));
+    await screen.findByText("Editing queued message");
+    expect(patches.at(-1)).toEqual({ path: `${base}/${older!.id}`, body: { paused: true } });
+    expect(readFieldText(field)).toBe(older!.text);
+    expect(screen.getByText(/Draft kept/)).toBeTruthy();
+
+    // Edit text and save: sends text + attachments + paused: false, restores draft.
+    await user.type(field, " updated");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Editing queued message")).toBeNull();
+    });
+    expect(patches.at(-1)).toEqual({
+      path: `${base}/${older!.id}`,
+      body: { text: `${older!.text} updated`, attachments: [], paused: false },
+    });
+    expect(readFieldText(field)).toBe("Keep this draft");
+    expect(screen.getByText(`${older!.text} updated`)).toBeTruthy();
+
+    // Clear the draft, press ArrowUp -> opens the newest queued message;
+    // saving with no changes sends only `{ paused: false }` to preserve the original actor,
+    // and Edit is unavailable on other rows while one edit is open.
+    await user.clear(field);
+    await user.keyboard("{ArrowUp}");
+    await screen.findByText("Editing queued message");
+    expect(patches.at(-1)).toEqual({ path: `${base}/${newer!.id}`, body: { paused: true } });
+    expect(readFieldText(field)).toBe(newer!.text);
+    expect(screen.queryByRole("button", { name: "Edit queued message" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Editing queued message")).toBeNull();
+    });
+    expect(patches.at(-1)).toEqual({ path: `${base}/${newer!.id}`, body: { paused: false } });
+
+    // Re-open with ArrowUp, then Esc cancels & unpauses.
+    await user.click(field);
+    await user.keyboard("{ArrowUp}");
+    await screen.findByText("Editing queued message");
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByText("Editing queued message")).toBeNull();
+    });
+    expect(patches.at(-1)).toEqual({ path: `${base}/${newer!.id}`, body: { paused: false } });
+    expect(readFieldText(field)).toBe("");
   });
 });

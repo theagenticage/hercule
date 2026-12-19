@@ -3,6 +3,7 @@ import { ApiError } from "../errors";
 import {
   addFilesToShelf,
   applyUploadOutcome,
+  createCarriedShelfItems,
   decideShelfTileState,
   describeSendBlock,
   EXPIRED_ATTACHMENT_MESSAGE,
@@ -118,6 +119,20 @@ describe("attachment shelf", () => {
 
     const removed = removeShelfItem([first!], first!.key);
     expect(markShelfItemUploaded(removed, first!.key, attachment)).toEqual([]);
+
+    const carried = createCarriedShelfItems([attachment]);
+    expect(carried).toMatchObject([
+      {
+        name: attachment.name,
+        sizeBytes: attachment.sizeBytes,
+        status: "uploaded",
+        attachment,
+        file: null,
+        carried: true,
+      },
+    ]);
+    expect(listUploadedAttachmentIds(carried)).toEqual([attachment.id]);
+    expect(decideShelfTileState(carried[0]!, NO_IMAGES)).toMatchObject({ name: "unsupported" });
 
     const [a, b, c] = fillShelf(3);
     let expShelf: readonly ShelfItem[] = [a!, b!, c!];

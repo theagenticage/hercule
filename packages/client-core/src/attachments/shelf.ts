@@ -64,14 +64,17 @@ const describeOverModelLimit = (
  * Where an image's upload stands:
  *
  * - `uploading`: the upload is waiting or running;
- * - `uploaded`: the controller stored it, and `attachment` is its record;
+ * - `uploaded`: the controller stored it, and `attachment` is its record. An
+ *   image already carried by a queued input being edited has `file: null` and
+ *   `carried: true`, so removing it from the edit shelf never deletes the
+ *   controller's attachment while the user can still cancel the edit;
  * - `failed`: the upload failed for `reason`; the user can retry it;
  * - `expired`: the controller deleted the unsent upload after 24 hours, so
  *   the user must attach the file again.
  */
 export type ShelfItemStatus =
   | { readonly status: "uploading" }
-  | { readonly status: "uploaded"; readonly attachment: Attachment }
+  | { readonly status: "uploaded"; readonly attachment: Attachment; readonly carried?: true }
   | { readonly status: "failed"; readonly reason: string }
   | { readonly status: "expired" };
 
@@ -80,10 +83,30 @@ export type ShelfItem = {
   readonly key: string;
   readonly name: string;
   readonly sizeBytes: number;
-  readonly file: ImageFile;
+  /** The local File held in the browser, or `null` for an image already carried by a queued input. */
+  readonly file: ImageFile | null;
 } & ShelfItemStatus;
 
 let lastKey = 0;
+
+/**
+ * Builds shelf items for the images a queued input already carries, in order,
+ * so the composer's shelf can show, preview and remove them while editing.
+ * Each item is already `uploaded` with `carried: true` and `file: null`.
+ */
+export const createCarriedShelfItems = (attachments: readonly Attachment[]): readonly ShelfItem[] =>
+  attachments.map((attachment) => {
+    lastKey += 1;
+    return {
+      key: `carried-${String(lastKey)}`,
+      name: attachment.name,
+      sizeBytes: attachment.sizeBytes,
+      status: "uploaded",
+      attachment,
+      file: null,
+      carried: true,
+    };
+  });
 
 /**
  * Adds files to the end of the shelf, each one `uploading`. Returns the new
@@ -147,7 +170,7 @@ const setShelfItemStatus = (
   status: ShelfItemStatus,
 ): readonly ShelfItem[] =>
   shelf.map((item) =>
-    item.key === key
+    item.key === key && item.file !== null
       ? { key: item.key, name: item.name, sizeBytes: item.sizeBytes, file: item.file, ...status }
       : item,
   );

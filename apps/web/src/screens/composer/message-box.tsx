@@ -15,9 +15,12 @@ export function MessageBox({
   readOnly,
   onChange,
   onSubmit,
+  onEscape,
+  onArrowUpWhenEmpty,
   onBlur,
   onCompositionStart,
   onCompositionEnd,
+  onInputNode,
 }: {
   readonly value: string;
   readonly placeholder: string;
@@ -29,17 +32,23 @@ export function MessageBox({
   readonly readOnly: boolean;
   readonly onChange: (value: string) => void;
   readonly onSubmit: () => void;
+  /** Called on Esc when not in an IME composition. */
+  readonly onEscape?: (() => void) | undefined;
+  /** Called on ArrowUp when the box is empty and editable. */
+  readonly onArrowUpWhenEmpty?: (() => void) | undefined;
   /** Called when the field loses focus. */
   readonly onBlur?: () => void;
   /** Called when an IME composition starts in the field. */
   readonly onCompositionStart?: (() => void) | undefined;
   /** Called when an IME composition in the field ends. */
   readonly onCompositionEnd?: (() => void) | undefined;
+  /** Receives the underlying textarea element when mounted or unmounted. */
+  readonly onInputNode?: ((node: HTMLTextAreaElement | null) => void) | undefined;
 }): JSX.Element {
-  const ref = useRef<HTMLTextAreaElement>(null);
+  const internalRef = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
-    const field = ref.current;
+    const field = internalRef.current;
     if (field === null) return;
     // Reset the height before measuring. `scrollHeight` is never less than
     // the current height, so without the reset a grown box would never shrink.
@@ -47,9 +56,14 @@ export function MessageBox({
     field.style.height = `${String(Math.min(field.scrollHeight, MAX_LINES * LINE_HEIGHT))}px`;
   }, [value]);
 
+  const setRef = (node: HTMLTextAreaElement | null): void => {
+    internalRef.current = node;
+    onInputNode?.(node);
+  };
+
   return (
     <textarea
-      ref={ref}
+      ref={setRef}
       rows={1}
       value={value}
       readOnly={readOnly}
@@ -62,6 +76,24 @@ export function MessageBox({
       onCompositionStart={onCompositionStart}
       onCompositionEnd={onCompositionEnd}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+          if (event.key === "Escape" && onEscape !== undefined) {
+            event.preventDefault();
+            onEscape();
+            return;
+          }
+          if (
+            event.key === "ArrowUp" &&
+            !readOnly &&
+            value === "" &&
+            onArrowUpWhenEmpty !== undefined
+          ) {
+            event.preventDefault();
+            onArrowUpWhenEmpty();
+            return;
+          }
+        }
         // Enter sends and Shift+Enter inserts a newline. The Enter that
         // commits an IME composition does not send, because treating it as
         // a send would cut off a Japanese or Chinese sentence mid-word. Most
@@ -69,7 +101,6 @@ export function MessageBox({
         // fires the keydown after the composition ends, with the legacy
         // `keyCode` 229 that means "the IME handled this key".
         if (event.key !== "Enter" || event.shiftKey) return;
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         onSubmit();
       }}

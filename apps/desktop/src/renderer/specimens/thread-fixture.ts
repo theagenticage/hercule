@@ -618,6 +618,7 @@ export const QUEUED_INPUT: Input = {
   deliveredAt: null,
   sentAt: null,
   reason: null,
+  paused: false,
 };
 
 /** The Fix thread as the thread screen reads it. */

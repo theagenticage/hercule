@@ -105,9 +105,12 @@ export function StepButton({
 export function PreviousButton({
   disabled,
   onPrevious,
+  label,
 }: {
   readonly disabled: boolean;
   readonly onPrevious: () => void;
+  /** Button label; defaults to `PREVIOUS_QUESTION_LABEL`. */
+  readonly label?: string | undefined;
 }): JSX.Element {
   return (
     <button
@@ -116,7 +119,7 @@ export function PreviousButton({
       onClick={disabled ? undefined : onPrevious}
       className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full px-2.5 text-meta leading-[18px] font-emph text-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live not-aria-disabled:hover:bg-line-soft not-aria-disabled:hover:text-ink aria-disabled:cursor-default aria-disabled:text-faint"
     >
-      {PREVIOUS_QUESTION_LABEL}
+      {label ?? PREVIOUS_QUESTION_LABEL}
     </button>
   );
 }

@@ -37,6 +37,7 @@ import {
   buildSubagentStreamTopic,
   buildSubagentTapTopic,
 } from "@hercule/contract";
+import { clearWebQueuedEdits } from "../../../../screens/thread/use-queued-edit";
 import {
   buildErrorBody,
   buildMainProfile,
@@ -1893,10 +1894,15 @@ const buildQueuedInput = (overrides: Partial<Input> = {}): Input => ({
   deliveredAt: null,
   sentAt: null,
   reason: null,
+  paused: false,
   ...overrides,
 });
 
 describe("Thread: input queue", () => {
+  afterEach(() => {
+    clearWebQueuedEdits();
+  });
+
   it("sends POST /sessions/:id/input on an idle thread and clears the textarea once the result is opened", async () => {
     const user = userEvent.setup();
     const { api } = await openApp(buildSession({ status: "idle" }), buildTwoCompletedTurns(), {
@@ -2032,6 +2038,61 @@ describe("Thread: input queue", () => {
     await waitFor(() => {
       expect(screen.queryByText("Also check the logs")).toBeNull();
     });
+  });
+
+  it("pauses on Edit, takes over the composer while stashing the draft, saves with paused: false, and supports ArrowUp and Esc", async () => {
+    const user = userEvent.setup();
+    let current = buildQueuedInput({ text: "Also check the logs" });
+    const patches: unknown[] = [];
+
+    await openApp(buildSession({ status: "busy" }), buildTwoCompletedTurns(), {
+      [`GET /api/v1/sessions/${SESSION_ID}/inputs`]: () => ({
+        body: { items: [current] },
+      }),
+      [`PATCH /api/v1/sessions/${SESSION_ID}/inputs/${INPUT_ID}`]: (call) => {
+        patches.push(call.body);
+        const body = call.body as { text?: string; attachments?: string[]; paused?: boolean };
+        current = {
+          ...current,
+          text: body.text ?? current.text,
+          paused: body.paused ?? current.paused,
+        };
+        return { body: current };
+      },
+    });
+
+    await screen.findByText("Also check the logs");
+    const box = screen.getByRole("textbox");
+    await user.type(box, "Unsent draft");
+
+    await user.click(screen.getByRole("button", { name: "Edit queued message" }));
+    await screen.findByText("Editing queued message");
+    expect(patches.at(-1)).toEqual({ paused: true });
+    expect((box as HTMLTextAreaElement).value).toBe("Also check the logs");
+
+    await user.type(box, " carefully");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Editing queued message")).toBeNull();
+    });
+    expect(patches.at(-1)).toEqual({
+      text: "Also check the logs carefully",
+      attachments: [],
+      paused: false,
+    });
+    expect((box as HTMLTextAreaElement).value).toBe("Unsent draft");
+    expect(await screen.findByText("Also check the logs carefully")).toBeTruthy();
+
+    await user.clear(box);
+    await user.keyboard("{ArrowUp}");
+    await screen.findByText("Editing queued message");
+    expect(patches.at(-1)).toEqual({ paused: true });
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByText("Editing queued message")).toBeNull();
+    });
+    expect(patches.at(-1)).toEqual({ paused: false });
   });
 
   it("calls cancel (DELETE) and removes the row from the list", async () => {

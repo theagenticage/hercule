@@ -69,6 +69,7 @@ const QUEUED_INPUT: Input = {
   deliveredAt: null,
   sentAt: null,
   reason: null,
+  paused: false,
 };
 
 /** Builds one turn's worth of rows, starting at `first`: a turn start, a tool call, text, a turn end. */

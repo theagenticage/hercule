@@ -173,10 +173,12 @@ export function useComposerModel(
     }));
   };
   const startUpload = (item: ShelfItem): void => {
-    void uploads.add(item.key, item.file).then((outcome) => {
+    if (item.file === null) return;
+    const { file } = item;
+    void uploads.add(item.key, file).then((outcome) => {
       if (outcome.status === "cancelled") return;
       if (outcome.status === "uploaded")
-        queryClient.setQueryData(queryKeys.attachmentContent(outcome.attachment.id), item.file);
+        queryClient.setQueryData(queryKeys.attachmentContent(outcome.attachment.id), file);
       changeShelf((shelf) => applyUploadOutcome(shelf, item.key, outcome));
     });
   };

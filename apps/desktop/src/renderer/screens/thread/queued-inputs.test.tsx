@@ -305,4 +305,34 @@ describe("a queued input's Review Comments", () => {
     expect(chips.textContent).toBe("retry.ts:12–14");
     expect(within(readRow(OLDER)).queryByRole("group")).toBeNull();
   });
+
+  it("shows paused status and Resume in place of Steer for a paused row, and calls input.update on Resume", async () => {
+    const user = userEvent.setup();
+    let paused = true;
+    const { calls } = await renderQueue(
+      {
+        [`GET ${INPUTS}`]: () => ({
+          body: { items: [NEWER, { ...OLDER, paused }] },
+        }),
+        [`PATCH ${INPUTS}/${OLDER.id}`]: (call) => {
+          paused = false;
+          expect(call.body).toEqual({ paused: false });
+          return { body: { ...OLDER, paused: false } };
+        },
+      },
+      [{ ...OLDER, paused: true }, NEWER],
+    );
+
+    const row = readRow(OLDER);
+    expect(within(row).getByText("paused")).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Steer" })).toBeNull();
+    await user.click(within(row).getByRole("button", { name: "Resume" }));
+
+    await waitFor(() => {
+      expect(within(readRow(OLDER)).getByText("queued · runs next")).toBeTruthy();
+    });
+    expect(
+      calls.some((call) => call.method === "PATCH" && call.path === `${INPUTS}/${OLDER.id}`),
+    ).toBe(true);
+  });
 });

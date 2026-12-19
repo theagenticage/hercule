@@ -200,6 +200,8 @@ export function MessageField({
   historyKey,
   onBlur,
   onComposingChange,
+  onEscape,
+  onArrowUpWhenEmpty,
   replaceMessageRef,
   ref,
 }: {
@@ -220,6 +222,10 @@ export function MessageField({
   readonly onBlur?: (() => void) | undefined;
   /** Called with `true` when an IME composition starts in the field, and with `false` when it ends. */
   readonly onComposingChange?: ((composing: boolean) => void) | undefined;
+  /** Called on Esc when no skill list is open. */
+  readonly onEscape?: (() => void) | undefined;
+  /** Called on ArrowUp when the field is empty and no skill list is open. */
+  readonly onArrowUpWhenEmpty?: (() => void) | undefined;
   /** Receives the function that replaces the message as one undoable edit, see above. */
   readonly replaceMessageRef?: Ref<(text: string) => void> | undefined;
   readonly ref: Ref<HTMLElement>;
@@ -274,6 +280,16 @@ export function MessageField({
   // The editor outlives the renders, so what it calls reaches the latest
   // props through effect events.
   const sendMessage = useEffectEvent(onSend);
+  const handleEscape = useEffectEvent((): boolean => {
+    if (onEscape === undefined) return false;
+    onEscape();
+    return true;
+  });
+  const handleArrowUpWhenEmpty = useEffectEvent((): boolean => {
+    if (onArrowUpWhenEmpty === undefined) return false;
+    onArrowUpWhenEmpty();
+    return true;
+  });
   // The `onTextChange` of the content the editor shows. It is renewed after
   // the effect that swaps the content (see below), so an edit that the swap
   // flushes out of the page goes to the owner of the old content.
@@ -407,8 +423,20 @@ export function MessageField({
           "aria-label": "Message",
           ...(id === undefined ? {} : { id }),
         },
-        handleKeyDown: (_view, event) => {
+        handleKeyDown: (view, event) => {
           if (handleListKey(event)) return true;
+          if (!isImeKey(event) && !event.metaKey && !event.ctrlKey && !event.altKey) {
+            if (event.key === "Escape" && !event.shiftKey && handleEscape()) return true;
+            if (
+              event.key === "ArrowUp" &&
+              !event.shiftKey &&
+              view.editable &&
+              view.state.doc.textContent === "" &&
+              handleArrowUpWhenEmpty()
+            ) {
+              return true;
+            }
+          }
           if (!isSendKey(event)) return false;
           sendMessage();
           return true;

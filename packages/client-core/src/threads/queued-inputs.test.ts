@@ -6,7 +6,19 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Input, SessionStatus, TranscriptRow } from "@hercule/contract";
-import { canSteerQueuedInputs, dropInputsInTranscript, splitQueuedInputs } from "./queued-inputs";
+import { ApiError } from "../errors";
+import {
+  buildQueuedEditSavePayload,
+  canEditQueuedInputs,
+  canSaveQueuedEdit,
+  canSteerQueuedInput,
+  canSteerQueuedInputs,
+  describeQueuedInputStatus,
+  dropInputsInTranscript,
+  findArrowUpEditTarget,
+  isQueuedInputGoneError,
+  splitQueuedInputs,
+} from "./queued-inputs";
 import { buildSession } from "./workspaces.testing";
 
 const SESSION_ID = "01a12f36-6bab-7539-97e1-94b213c91582";
@@ -24,6 +36,7 @@ const buildInput = (id: string, over: Partial<Input> = {}): Input => ({
   deliveredAt: null,
   sentAt: null,
   reason: null,
+  paused: false,
   ...over,
 });
 
@@ -187,5 +200,119 @@ describe("canSteerQueuedInputs", () => {
       conversationId: "01a12f36-0000-7000-8000-000000000001",
     });
     expect(canSteerQueuedInputs(conversation)).toBe(false);
+  });
+});
+
+describe("queued input editing helpers", () => {
+  it("allows editing only on unarchived non-conversation sessions and blocks steering paused rows", () => {
+    const busy = sessionIn("busy");
+    const archived = buildSession({
+      id: SESSION_ID,
+      status: "idle",
+      archived: { at: "2026-10-12T19:02:39.059Z", by: "user" },
+    });
+    const conversation = buildSession({
+      id: SESSION_ID,
+      status: "busy",
+      kind: "assistant",
+      conversationId: "01a12f36-0000-7000-8000-000000000001",
+    });
+    const paused = buildInput("01a1317e-d8d3-7402-8971-cfcc37f653c3", { paused: true });
+
+    expect(canEditQueuedInputs(busy)).toBe(true);
+    expect(canEditQueuedInputs(archived)).toBe(false);
+    expect(canEditQueuedInputs(conversation)).toBe(false);
+    expect(canSteerQueuedInput(busy, FIRST)).toBe(true);
+    expect(canSteerQueuedInput(busy, paused)).toBe(false);
+  });
+
+  it("picks the most recently queued input for ArrowUp, describes statuses, and gates Save", () => {
+    const paused = buildInput("01a1317e-d8d3-7402-8971-cfcc37f653c3", { paused: true });
+
+    expect(findArrowUpEditTarget([])).toBeUndefined();
+    expect(findArrowUpEditTarget([FIRST, SECOND])).toBe(SECOND);
+
+    expect(
+      describeQueuedInputStatus(FIRST, { runsNext: true, editing: false, sessionStatus: "busy" }),
+    ).toBe("queued · runs next");
+    expect(
+      describeQueuedInputStatus(SECOND, { runsNext: false, editing: false, sessionStatus: "busy" }),
+    ).toBe("queued");
+    expect(
+      describeQueuedInputStatus(paused, { runsNext: true, editing: false, sessionStatus: "busy" }),
+    ).toBe("paused");
+    expect(
+      describeQueuedInputStatus(paused, { runsNext: true, editing: true, sessionStatus: "busy" }),
+    ).toBe("paused · editing");
+    expect(
+      describeQueuedInputStatus(paused, { runsNext: true, editing: true, sessionStatus: "idle" }),
+    ).toBe("waiting · editing");
+
+    expect(
+      canSaveQueuedEdit({
+        text: "   ",
+        uploadedAttachmentCount: 0,
+        hasContext: false,
+        imageSendBlocked: false,
+        saving: false,
+      }),
+    ).toBe(false);
+    expect(
+      canSaveQueuedEdit({
+        text: "",
+        uploadedAttachmentCount: 1,
+        hasContext: false,
+        imageSendBlocked: false,
+        saving: false,
+      }),
+    ).toBe(true);
+    expect(
+      canSaveQueuedEdit({
+        text: "ok",
+        uploadedAttachmentCount: 1,
+        hasContext: false,
+        imageSendBlocked: true,
+        saving: false,
+      }),
+    ).toBe(false);
+    expect(
+      canSaveQueuedEdit({
+        text: "",
+        uploadedAttachmentCount: 0,
+        hasContext: true,
+        imageSendBlocked: false,
+        saving: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      buildQueuedEditSavePayload({
+        text: "same",
+        originalText: "same",
+        attachmentIds: ["a1", "a2"],
+        originalAttachmentIds: ["a1", "a2"],
+      }),
+    ).toEqual({ paused: false });
+    expect(
+      buildQueuedEditSavePayload({
+        text: "same",
+        originalText: "same",
+        attachmentIds: ["a2", "a1"],
+        originalAttachmentIds: ["a1", "a2"],
+      }),
+    ).toEqual({ text: "same", attachments: ["a2", "a1"], paused: false });
+    expect(
+      buildQueuedEditSavePayload({
+        text: "changed",
+        originalText: "same",
+        attachmentIds: [],
+        originalAttachmentIds: [],
+      }),
+    ).toEqual({ text: "changed", attachments: [], paused: false });
+
+    expect(isQueuedInputGoneError(new ApiError("not_found", "gone"))).toBe(true);
+    expect(isQueuedInputGoneError(new ApiError("invalid_state", "sent"))).toBe(true);
+    expect(isQueuedInputGoneError(new ApiError("internal", "offline"))).toBe(false);
+    expect(isQueuedInputGoneError(new Error("network"))).toBe(false);
   });
 });

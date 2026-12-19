@@ -107,22 +107,35 @@ export const Input = Schema.Struct({
   sentAt: Schema.NullOr(Timestamp),
   /** Why a delivery failed, on a row that is still queued or that the failure ended; null otherwise. */
   reason: Schema.NullOr(Schema.String),
+  /**
+   * Whether delivery of this queued input is held, such as while a client
+   * edits it. A paused head of the queue waits until unpaused, and inputs
+   * behind it wait for it.
+   */
+  paused: Schema.Boolean,
+  /** The actor who paused delivery of this input; absent while not paused. */
+  pausedBy: Schema.optionalKey(Schema.String),
 });
 
 export type Input = Schema.Schema.Type<typeof Input>;
 
 /**
  * Declared separately from the payload, so a service can spread these fields
- * next to the two ids. `attachments`, when given, replaces the input's images;
- * when left out, the input keeps them.
+ * next to the two ids. Every field is optional, and the service refuses a
+ * payload that changes none of them:
  *
- * `text` may be empty. Whether an empty text leaves the input with nothing to
- * send depends on the stored input (its images and its Review Comments), so
- * the service refuses that case, not the payload.
+ * - `text`, when given, replaces the input's words (may be empty if images or
+ *   Review Comments remain, which the service checks against the stored row);
+ * - `attachments`, when given, replaces the input's images; when left out, the
+ *   input keeps them;
+ * - `paused`, when given, holds or releases delivery of the queued input. A
+ *   call that sets `paused` alone leaves `text`, `actor` and `source` as they
+ *   were.
  */
 export const INPUT_UPDATE_FIELDS = {
-  text: PromptText,
+  text: Schema.optionalKey(PromptText),
   attachments: Schema.optionalKey(atMost(AttachmentId, MAX_ATTACHMENTS_PER_INPUT)),
+  paused: Schema.optionalKey(Schema.Boolean),
 } as const;
 
 export const InputUpdatePayload = closedStruct(INPUT_UPDATE_FIELDS);

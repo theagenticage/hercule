@@ -95,6 +95,7 @@ const buildInput = (inputId: string, sessionId: string) => ({
   deliveredAt: null,
   sentAt: null,
   reason: null,
+  paused: false,
 });
 
 /** Returns an open signal, as `signal list` returns it. */

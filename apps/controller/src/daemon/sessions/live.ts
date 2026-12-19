@@ -51,6 +51,7 @@ import {
   type Forbidden,
   type ArtifactContextReference,
   type ContextReference,
+  type Input,
   type ReviewCommentContextReference,
   type Session,
   type SessionIdsInput,
@@ -97,6 +98,7 @@ import {
   dedupKeyRepository,
   validateAnswers,
   validateDecision,
+  type InputUpdate,
   type StoredInput,
   type StoredSession,
 } from "../../sessions";
@@ -175,6 +177,8 @@ const NOT_WAITING =
   "that input is no longer waiting: it was sent, delivered or cancelled in the meantime";
 
 const NOT_BUSY = "only a busy session can be steered";
+
+const INPUT_PAUSED = "that queued input is paused while being edited";
 
 /**
  * The refusal of `session.input` on a session that answers an assistant's
@@ -1621,10 +1625,61 @@ const make = Effect.gen(function* () {
         // status is.
         const row = yield* sessions.queuedInput(sessionId, inputId);
         if (carriesReviewComments(row)) yield* requireReviewContextGrants;
+        if (row.paused) return yield* Effect.fail(createInvalidStateError(INPUT_PAUSED));
         if (session.status !== "busy") return yield* Effect.fail(createInvalidStateError(NOT_BUSY));
         const outcome = yield* steerInto(session, row);
         if (Option.isNone(outcome)) return yield* Effect.fail(createInvalidStateError(NOT_WAITING));
         return outcome.value;
+      }),
+
+    /**
+     * Rewrites a queued input, or pauses or resumes its delivery, through
+     * `SessionService.updateInput`. When the input is not paused afterwards,
+     * wakes delivery for an idle, queued or exited session once the write has
+     * committed, so saving or cancelling an edit delivers straight away
+     * instead of waiting for the next sweep tick.
+     */
+    updateInput: (input: InputUpdate): Effect.Effect<Input, InputError> =>
+      Effect.gen(function* () {
+        const updated = yield* sessions.updateInput(input);
+        if (!updated.paused) {
+          yield* forkAfterCommit(
+            "Delivering updated input failed",
+            Effect.gen(function* () {
+              const session = yield* readSession(updated.sessionId);
+              if (session.status === "queued") yield* dispatch(session.runnerId);
+              else if (session.status === "idle" || session.status === "exited") {
+                yield* deliverQueuedInput(updated.sessionId);
+              }
+            }),
+          );
+        }
+        return updated;
+      }),
+
+    /**
+     * Cancels a waiting input through `SessionService.cancelInput`. Wakes
+     * delivery for an idle, queued or exited session once the cancel has
+     * committed, so cancelling a paused head delivers the next waiting input
+     * straight away.
+     */
+    cancelInput: (
+      sessionId: Id,
+      inputId: Id,
+    ): Effect.Effect<Input, Exclude<InputError, Validation>> =>
+      Effect.gen(function* () {
+        const cancelled = yield* sessions.cancelInput(sessionId, inputId);
+        yield* forkAfterCommit(
+          "Delivering next queued input after cancel failed",
+          Effect.gen(function* () {
+            const session = yield* readSession(sessionId);
+            if (session.status === "queued") yield* dispatch(session.runnerId);
+            else if (session.status === "idle" || session.status === "exited") {
+              yield* deliverQueuedInput(sessionId);
+            }
+          }),
+        );
+        return cancelled;
       }),
 
     /**

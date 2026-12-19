@@ -69,6 +69,10 @@ export interface StoredInput {
    * the session.
    */
   readonly stepIteration: number | null;
+  /** Whether delivery of this queued input is held, such as while someone edits it. */
+  readonly paused: boolean;
+  /** The actor who paused delivery of this input, or null while not paused. */
+  readonly pausedBy: string | null;
 }
 
 export interface NewInput {
@@ -153,11 +157,13 @@ interface InputRow {
   readonly sent_at: string | null;
   readonly reason: string | null;
   readonly step_iteration: number | null;
+  readonly paused: number;
+  readonly paused_by: string | null;
 }
 
 const COLUMNS =
   "id, session_id, source, actor, text, context, rendered_context, status, delivery, created_at, " +
-  "delivered_at, sent_at, reason, step_iteration";
+  "delivered_at, sent_at, reason, step_iteration, paused, paused_by";
 
 const toInput = (row: InputRow, attachments: ReadonlyArray<AttachmentReference>): StoredInput => ({
   id: uuidToString(row.id),
@@ -176,6 +182,8 @@ const toInput = (row: InputRow, attachments: ReadonlyArray<AttachmentReference>)
   sentAt: row.sent_at,
   reason: row.reason,
   stepIteration: row.step_iteration,
+  paused: row.paused === 1,
+  pausedBy: row.paused_by,
 });
 
 /**
@@ -265,6 +273,8 @@ const make = Effect.gen(function* () {
           sentAt,
           reason: null,
           stepIteration,
+          paused: false,
+          pausedBy: null,
         };
       }),
 
@@ -308,6 +318,8 @@ const make = Effect.gen(function* () {
           sentAt: null,
           reason: null,
           stepIteration: null,
+          paused: false,
+          pausedBy: null,
         });
       }),
 
@@ -447,6 +459,7 @@ const make = Effect.gen(function* () {
         sql<InputRow>`
           UPDATE session_inputs SET sent_at = ${at}, reason = NULL
           WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS NULL
+            AND paused = 0
             AND EXISTS (
               SELECT 1 FROM sessions
               WHERE sessions.id = session_inputs.session_id AND sessions.status <> 'exited'
@@ -483,6 +496,7 @@ const make = Effect.gen(function* () {
                 AND status = 'queued' AND sent_at IS NULL
               ORDER BY created_at, id LIMIT 1
             )
+            AND paused = 0
             AND NOT EXISTS (
               SELECT 1 FROM session_inputs
               WHERE session_id = ${uuidFromString(sessionId)}
@@ -581,10 +595,28 @@ const make = Effect.gen(function* () {
       text: string,
       actor: string,
       renderedContext: string | null,
+      paused: boolean,
+      pausedBy: string | null,
     ): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`
         UPDATE session_inputs
-        SET text = ${text}, actor = ${actor}, source = 'user', rendered_context = ${renderedContext}
+        SET text = ${text}, actor = ${actor}, source = 'user', rendered_context = ${renderedContext},
+            paused = ${paused ? 1 : 0}, paused_by = ${pausedBy}
+        WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS NULL
+      `),
+
+    /**
+     * Holds or releases delivery of a waiting input without touching its text,
+     * actor or source, stamping `pausedBy` with who paused it (or null on resume).
+     */
+    setPaused: (
+      id: string,
+      paused: boolean,
+      pausedBy: string | null,
+    ): Effect.Effect<void, SqlError> =>
+      Effect.asVoid(sql`
+        UPDATE session_inputs
+        SET paused = ${paused ? 1 : 0}, paused_by = ${pausedBy}
         WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS NULL
       `),
 

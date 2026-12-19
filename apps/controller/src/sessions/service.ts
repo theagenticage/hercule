@@ -648,6 +648,8 @@ const buildInputRecord = (row: StoredInput): Input => ({
   deliveredAt: row.deliveredAt,
   sentAt: row.sentAt,
   reason: row.reason,
+  paused: row.paused,
+  ...(row.pausedBy === null ? {} : { pausedBy: row.pausedBy }),
 });
 
 /** Converts a page to the contract's shape, where a missing cursor is an absent key, not `null`. */
@@ -822,6 +824,9 @@ const ALREADY_SENT = "that input has already been sent to the runner";
  */
 const FIRST_INPUT_NOT_CANCELLABLE =
   "this input is what the session starts with, so it cannot be cancelled; stop the session instead";
+
+const FIRST_INPUT_NOT_PAUSABLE =
+  "this input is what the session starts with, so it cannot be paused; edit it directly or stop the session instead";
 
 /**
  * The reason stored on an input whose frame left the controller but got no
@@ -1444,6 +1449,8 @@ const make = Effect.gen(function* () {
         const session = found.value;
         if (session.status !== "exited" || !session.resumable) return false;
         if (!session.inputWaiting) return false;
+        const oldest = yield* inputs.oldestWaiting(sessionId);
+        if (Option.isNone(oldest) || oldest.value.paused) return false;
         if (yield* inputs.holdsInputOnTheWire(sessionId)) return false;
         if (isResumeHeld(session)) return false;
         // Checked here, in the transaction that queues the session, and not
@@ -3371,6 +3378,7 @@ const make = Effect.gen(function* () {
               }
               continue;
             }
+            if (waiting.value.paused) continue;
             // Checked again here, because the runner or its models may have
             // changed since the input was stored. A refused session stays
             // queued, and its input stays waiting with the reason, where the
@@ -4066,7 +4074,11 @@ const make = Effect.gen(function* () {
         const claimed =
           taking.claimWhenIdle &&
           Option.exists(yield* sessions.one(taking.sessionId), (now) => now.status === "idle") &&
-          !(yield* inputs.holdsInputOnTheWire(taking.sessionId));
+          !(yield* inputs.holdsInputOnTheWire(taking.sessionId)) &&
+          !Option.exists(
+            yield* inputs.oldestWaiting(taking.sessionId),
+            (waiting) => waiting.paused,
+          );
         const created = yield* inputs.insert({
           sessionId: taking.sessionId,
           source: "user",
@@ -4306,7 +4318,7 @@ const make = Effect.gen(function* () {
           const session = Option.getOrThrow(yield* sessions.one(sessionId));
           if (session.archived !== null) return Option.none();
           const waiting = yield* inputs.oldestWaiting(sessionId);
-          if (Option.isNone(waiting)) return Option.none();
+          if (Option.isNone(waiting) || waiting.value.paused) return Option.none();
           if (waiting.value.attachments.length > 0) {
             const held = yield* holdInputWithRefusedAttachments(waiting.value, {
               runnerId: session.runnerId,
@@ -4845,6 +4857,7 @@ const make = Effect.gen(function* () {
             if (
               session.archived === null &&
               Option.isSome(next) &&
+              !next.value.paused &&
               !(yield* holdInputWithRefusedAttachments(next.value, {
                 runnerId: session.runnerId,
                 providerAccountId: session.providerAccountId,
@@ -4968,23 +4981,65 @@ const make = Effect.gen(function* () {
     updateInput: (input: InputUpdate): Effect.Effect<Input, InputError> =>
       Effect.gen(function* () {
         yield* requireGrant("input.update");
-        const { id, inputId, text, attachments } = yield* Effect.mapError(
+        const { id, inputId, text, attachments, paused } = yield* Effect.mapError(
           decodeInputUpdate(input),
           createDecodeValidationError,
         );
+        if (text === undefined && attachments === undefined && paused === undefined) {
+          return yield* Effect.fail(
+            createValidationError([
+              { path: [], message: "Provide text, attachments, or paused to update the input." },
+            ]),
+          );
+        }
         yield* refuseArchived(yield* requireChangeableInputs(id));
         return yield* withTransaction(
           sql,
           Effect.gen(function* () {
+            const session = yield* readSession(id);
+            if (paused === true) {
+              const carriedByStart =
+                session.status === "queued"
+                  ? Option.exists(yield* inputs.oldestWaiting(id), (one) => one.id === inputId)
+                  : session.status === "starting" &&
+                    Option.exists(
+                      yield* inputs.one(id, inputId),
+                      (one) => one.status === "queued" && one.sentAt !== null,
+                    );
+              if (carriedByStart) {
+                return yield* Effect.fail(createInvalidStateError(FIRST_INPUT_NOT_PAUSABLE));
+              }
+            }
             const row = yield* queuedInput(id, inputId);
+            const actor = yield* currentStamp;
+            if (text === undefined && attachments === undefined) {
+              const nextPaused = paused!;
+              const nextPausedBy = nextPaused
+                ? row.paused && row.pausedBy !== null
+                  ? row.pausedBy
+                  : actor
+                : null;
+              if (nextPaused !== row.paused || nextPausedBy !== row.pausedBy) {
+                yield* inputs.setPaused(inputId, nextPaused, nextPausedBy);
+                yield* announceSessionChange(session);
+              }
+              return buildInputRecord({ ...row, paused: nextPaused, pausedBy: nextPausedBy });
+            }
+            const nextText = text ?? row.text;
+            const nextPaused = paused ?? row.paused;
+            const nextPausedBy = nextPaused
+              ? row.paused && row.pausedBy !== null
+                ? row.pausedBy
+                : actor
+              : null;
             const review = carriesReviewComments(row);
             if (review) yield* requireReviewContextGrants;
             // An artifact line has no boundary: it stays as the page sent it.
             const renderedContext =
               row.renderedContext === null || !review
                 ? row.renderedContext
-                : replacePromptContextBoundary(row.renderedContext, text);
-            if (composePrompt(text, renderedContext).length > MAX_PROMPT_LENGTH)
+                : replacePromptContextBoundary(row.renderedContext, nextText);
+            if (composePrompt(nextText, renderedContext).length > MAX_PROMPT_LENGTH)
               return yield* Effect.fail(
                 createValidationError([
                   {
@@ -4999,19 +5054,32 @@ const make = Effect.gen(function* () {
                 : yield* provideSql(readClaimableAttachments(attachments, row.attachments));
             // The payload cannot see the stored input, so an update that
             // leaves it with nothing to send is refused here.
-            if (text.length === 0 && references.length === 0 && renderedContext === null)
+            if (nextText.length === 0 && references.length === 0 && renderedContext === null)
               return yield* Effect.fail(
                 createValidationError([{ path: ["text"], message: EMPTY_PROMPT_MESSAGE }]),
               );
-            const actor = yield* currentStamp;
-            yield* inputs.rewrite(inputId, text, actor, renderedContext);
+            yield* inputs.rewrite(
+              inputId,
+              nextText,
+              actor,
+              renderedContext,
+              nextPaused,
+              nextPausedBy,
+            );
             yield* taint.passOn(id);
-            const changed = { ...row, source: "user" as const, actor, text, renderedContext };
+            const changed = {
+              ...row,
+              source: "user" as const,
+              actor,
+              text: nextText,
+              renderedContext,
+              paused: nextPaused,
+              pausedBy: nextPausedBy,
+            };
             if (attachments === undefined) {
-              yield* announceSessionChangeById(id);
+              yield* announceSessionChange(session);
               return buildInputRecord(changed);
             }
-            const session = yield* readSession(id);
             yield* provideAttachmentCheck(
               refuseUnacceptedAttachments({
                 runnerId: session.runnerId,

@@ -17,18 +17,39 @@ import { useSessionSkills } from "../session/use-session-skills";
 export function QueuedText({
   sessionId,
   text,
+  onClick,
+  disabled,
 }: {
   readonly sessionId: string;
   readonly text: string;
+  /** When given, renders the text as a button that opens this queued input for editing. */
+  readonly onClick?: (() => void) | undefined;
+  readonly disabled?: boolean | undefined;
 }): JSX.Element {
+  const content = containsSkillReference(text) ? (
+    <QueuedTextWithSkills sessionId={sessionId} text={text} />
+  ) : (
+    text
+  );
+  if (onClick === undefined) {
+    return (
+      <span className="queued-text" title={text}>
+        {content}
+      </span>
+    );
+  }
   return (
-    <span className="queued-text" title={text}>
-      {containsSkillReference(text) ? (
-        <QueuedTextWithSkills sessionId={sessionId} text={text} />
-      ) : (
-        text
-      )}
-    </span>
+    <button
+      type="button"
+      className="queued-text queued-text--editable"
+      title={text}
+      aria-disabled={disabled || undefined}
+      onClick={() => {
+        if (!disabled) onClick();
+      }}
+    >
+      {content}
+    </button>
   );
 }
 

@@ -1923,6 +1923,7 @@ describe("buildThreadBlocks", () => {
       deliveredAt: null,
       sentAt: buildInstant(60),
       reason: null,
+      paused: false,
     };
     const SENT_BLOCK: ThreadBlock = {
       kind: "user",

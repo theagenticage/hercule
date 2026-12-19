@@ -1026,6 +1026,7 @@ const buildQueuedInput = (
   deliveredAt: null,
   sentAt: null,
   reason: null,
+  paused: false,
 });
 
 /** The item the running fixture thread's agent is writing, for a test that taps text into it. */

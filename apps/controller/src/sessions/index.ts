@@ -50,6 +50,7 @@ export {
   endStrandedInputs,
   SessionService,
   SessionServiceLayer,
+  type InputUpdate,
   type StartRequest,
   type TaskSource,
   type TitleParts,

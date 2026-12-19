@@ -113,6 +113,7 @@ export { checkImageFile, formatAttachmentSize, type ImageFile } from "./attachme
 export {
   addFilesToShelf,
   applyUploadOutcome,
+  createCarriedShelfItems,
   decideShelfTileState,
   describeSendBlock,
   EXPIRED_ATTACHMENT_MESSAGE,
@@ -838,8 +839,15 @@ export {
 export { describeModelRow } from "./threads/model-menu-details";
 export { findOpenItem } from "./threads/open-item";
 export {
+  buildQueuedEditSavePayload,
+  canEditQueuedInputs,
+  canSaveQueuedEdit,
+  canSteerQueuedInput,
   canSteerQueuedInputs,
+  describeQueuedInputStatus,
   dropInputsInTranscript,
+  findArrowUpEditTarget,
+  isQueuedInputGoneError,
   splitQueuedInputs,
   type QueuedInputPlaces,
 } from "./threads/queued-inputs";
