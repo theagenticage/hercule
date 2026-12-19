@@ -1,5 +1,5 @@
 /**
- * Where this controller stands in a promotion (spec 03 section 8), and the
+ * Where this controller stands in a promotion, and the
  * gate every writer passes through.
  *
  * The controller is in one of three phases:
@@ -35,8 +35,7 @@
  * its transactions, not for its whole length, so a step that waits for an
  * hour never holds up a freeze. A runner's session reports pass the gate
  * too, so they wait while frozen. Those a runner sends between the copy and
- * the switch are written on neither machine, and are lost (spec 03 section
- * 8.2).
+ * the switch are written on neither machine, and are lost.
  *
  * Work started inside admitted work, on the same fiber or a forked one, is
  * let in and counted while the outer work runs. A forked fiber that outlives

@@ -1,7 +1,6 @@
 /**
  * The local-runner probe: asks a loopback port which runner is listening
- * there, so the renderer can tell which runner is on this Mac. Spec 17 (§The
- * "local" runner) owns the rules.
+ * there, so the renderer can tell which runner is on this Mac.
  *
  * Main makes the request for the renderer for two reasons: the runner's
  * identity endpoint lets only the controller's origin read its answer, and the

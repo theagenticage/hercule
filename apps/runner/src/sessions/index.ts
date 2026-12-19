@@ -1,7 +1,7 @@
 /**
  * Hosts sessions on this runner: turns the controller's start frame into
  * paths and an environment on this machine, and supervises the sessions it
- * starts (spec 06 sections 4.2 and 9.1).
+ * starts.
  */
 import { adapters } from "../harnesses";
 import { makeSupervising } from "./supervisor";

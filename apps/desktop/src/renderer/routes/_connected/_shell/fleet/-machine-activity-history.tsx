@@ -63,12 +63,12 @@ interface ReadingGain {
 /**
  * Renders the history of the machine `runnerId` in the Fleet scroll area
  * `scrollRef`: the heading and filters, the days of entries, and a line under
- * them or in their place (spec 17 §Fleet, Activity). It reads the machine's
+ * them or in their place. It reads the machine's
  * audit log a page at a time, keeps the chosen filter and which entries are
  * unfolded, and draws only the lines near the view.
  *
  * - Each day's heading, each entry and each detail of an unfolded entry is a
- *   line of a height known beforehand (spec 17 §Rules, rule 1). Unfolding a
+ *   line of a height known beforehand. Unfolding a
  *   fold of a hundred log entries draws no more than the few that are in view.
  * - The entry that holds the keyboard focus stays drawn when it scrolls out of
  *   view, so its Show or Hide button keeps the focus.

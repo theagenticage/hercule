@@ -1,5 +1,5 @@
 /**
- * The periodic update check of the Skill Library (spec 11 §2 `skill.check`):
+ * The periodic update check of the Skill Library:
  * at controller start and then every 3 hours, every Skill with a GitHub
  * source whose last check is older than that is checked.
  *

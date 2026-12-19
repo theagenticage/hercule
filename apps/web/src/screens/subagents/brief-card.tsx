@@ -6,7 +6,7 @@ import { cn } from "@hercule/ui";
 /**
  * Renders the card at the top of a subagent's page: "Brief from <parent> ·
  * <agent type> agent", then the brief its parent gave it, cut to three lines
- * until clicked (spec 14 §Subagents on the thread surface).
+ * until clicked.
  *
  * While the brief has not been read, the card shows the "Brief from" line
  * alone.

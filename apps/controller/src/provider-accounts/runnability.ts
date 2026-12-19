@@ -1,6 +1,6 @@
 /**
- * The rule for whether a Provider Account can run in a harness on a runner
- * (spec 03 section 5.1, spec 06 section 15.5), as pure functions. Listing
+ * The rule for whether a Provider Account can run in a harness on a runner,
+ * as pure functions. Listing
  * where an account can run, choosing the pairs to probe, building a frame's
  * credential and creating an account all ask these functions, so a change to
  * the rule is made here and nowhere else.

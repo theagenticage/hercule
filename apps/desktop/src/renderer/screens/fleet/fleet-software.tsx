@@ -160,7 +160,7 @@ function SoftwareColumnHead({
 }
 
 /**
- * Renders the Software section of the Fleet page (spec 17 §Fleet, Software):
+ * Renders the Software section of the Fleet page:
  * tools down and machines across, in the groups of `software`, and under the
  * grid a key to its cells.
  *

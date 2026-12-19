@@ -1,7 +1,7 @@
 /**
  * Tests what a Thread sees of the user's own material. Every test builds a
  * fake user home in a temporary directory; none reads the real one. Besides
- * what each harness gets, the tests guard two things the spec names:
+ * what each harness gets, the tests guard two things:
  *
  * - Codex and pi never get anything written into their Harness Home, which
  *   every session of the account shares;

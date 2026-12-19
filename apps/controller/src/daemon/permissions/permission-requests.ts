@@ -1,6 +1,6 @@
 /**
  * Permission Requests: a session asks the user for a grant its permission
- * profile lacks, and the user decides (spec 13 §6.4, spec 10 §7.6).
+ * profile lacks, and the user decides.
  *
  * Asking writes to four domains in one transaction: the request row
  * (permissions), the subscription that tells the session the decision

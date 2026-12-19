@@ -1,6 +1,6 @@
 /**
  * Keeps the disk usage of this runner's managed workspaces, repository caches
- * and Harness Homes, and reports it to the controller (spec 03 section 6.9).
+ * and Harness Homes, and reports it to the controller.
  *
  * One idea drives it: something is changing the workspace's files. A session
  * running in it changes them, and so does its removal. Each of those calls

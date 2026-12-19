@@ -1,6 +1,6 @@
 /**
- * Tests the app's first run on a Mac that starts Hercule itself (spec 17,
- * §First run), driven the way a user drives it: by the text on screen.
+ * Tests the app's first run on a Mac that starts Hercule itself, driven
+ * the way a user drives it: by the text on screen.
  *
  * - Open the office starts Hercule, and a step put off and the step reached
  *   both survive a relaunch.

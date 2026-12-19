@@ -1,6 +1,6 @@
 /**
  * Tests moving a controller to another machine with the release binary, the
- * way an operator does it (spec 03 section 8).
+ * way an operator does it.
  *
  * Controller A runs in one throwaway Hercule Home and gets real data: a
  * project, a secret, a skill with an executable script, and a runner joined
@@ -159,7 +159,7 @@ const expectSuccess = (ran: Ran): void => {
   expect(ran.code, `${ran.stdout}\n${ran.stderr}`).toBe(0);
 };
 
-/** The error envelope every refused request carries (spec 11 section 1.5). */
+/** The error envelope every refused request carries. */
 interface ErrorEnvelope {
   readonly error: {
     readonly code: string;
@@ -414,7 +414,7 @@ describe("hercule promote through the binary", () => {
       expect(readPinnedControllerUrl(homeRunner.home)).toBe(urlB);
       expect(readPinnedControllerUrl(homeA.home)).toBe(urlB);
 
-      // B starts a local runner of its own in its own Home (spec 03 section 8.6).
+      // B starts a local runner of its own in its own Home.
       const identityB = await waitFor(
         "B's own local runner did not join",
         async () => {

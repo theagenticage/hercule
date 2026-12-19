@@ -189,7 +189,7 @@ function ShortSessionList({
 /**
  * Renders every group, after "Show all", as a virtualized list in a scroll
  * area of its own: a machine can have a long queue, so the page never holds
- * all the rows (spec 17 §Rules, rule 1). The rows' heights follow the Text
+ * all the rows. The rows' heights follow the Text
  * size.
  */
 function ExpandedWorkList({

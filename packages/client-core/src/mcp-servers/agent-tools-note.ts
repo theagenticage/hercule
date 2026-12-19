@@ -1,6 +1,6 @@
 /**
  * The words of the "agent tools" note a Connection row shows when its plugin
- * offers an MCP Server (spec 17, Settings > Connections). The web app and the
+ * offers an MCP Server. The web app and the
  * desktop app both draw it, so the words are decided here.
  */
 import type { McpServer } from "@hercule/contract";

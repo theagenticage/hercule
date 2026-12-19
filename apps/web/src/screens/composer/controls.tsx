@@ -130,7 +130,7 @@ export function PreviousButton({
  * logo is an `svg` block and a block inside inline text breaks the line. Only
  * the name may be truncated: a model called `Default (recommended)` gets an
  * ellipsis, so the pill always stays one line high and the controls beside it
- * do not move. Spec 14 §Measurements sets the pill's size.
+ * do not move.
  */
 export function PillLabel({ pill }: { readonly pill: ModelPill }): JSX.Element {
   return (

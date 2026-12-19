@@ -1,6 +1,6 @@
 /**
  * Tests the login token against the keyring a Linux desktop really has, with
- * no mock keychain (spec 17, §Auth and the token). Every other test runs on
+ * no mock keychain. Every other test runs on
  * the mock keychain's fixed key, so none of them can tell whether the token
  * is encrypted with a key a keyring keeps.
  *

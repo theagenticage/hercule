@@ -1,7 +1,7 @@
 /**
- * Measures what images in prompts cost the packaged desktop app (spec 17
- * §What images in prompts cost), and prints one table to copy into spec 17
- * §Measured. Run it after `pnpm build:desktop` and `pnpm build:binary`:
+ * Measures what images in prompts cost the packaged desktop app, and
+ * prints one table to copy into the pull request. Run it after `pnpm
+ * build:desktop` and `pnpm build:binary`:
  *
  *     node apps/desktop/scripts/perf-images.ts
  *

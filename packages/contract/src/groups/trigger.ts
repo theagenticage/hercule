@@ -18,7 +18,7 @@
  * Every start trigger has a spawn bound: at most `maxRuns` runs started in
  * any `windowSeconds`. A match that would start one run too many trips the
  * breaker: the trigger pauses, and the events it matches from then on are
- * held rather than dropped, until someone resumes it (spec 10 section 5).
+ * held rather than dropped, until someone resumes it.
  */
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";

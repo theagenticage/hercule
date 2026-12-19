@@ -10,9 +10,8 @@ import { SUBAGENT_HUE_CLASSES, SubagentMarkGlyph } from "./subagent-mark-glyph";
  * state mark, its name, its state and duration, "N below" when it started
  * subagents of its own, and "one waits on you" when one below it asks the
  * user something. A subagent that asks itself shows "waiting on you" as its
- * state instead. A line links to the subagent's page (spec 14
- * §Subagents on the thread surface). Renders nothing for a turn that started
- * no subagent.
+ * state instead. A line links to the subagent's page. Renders nothing for a
+ * turn that started no subagent.
  *
  * A running subagent's duration counts up while the line is shown.
  */

@@ -1,6 +1,6 @@
 /**
  * One Changed File of the Changes surface: reads its diff from the checkout's
- * runner and draws it with `DiffFileCard` (spec 17 §Change views, Files).
+ * runner and draws it with `DiffFileCard`.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";

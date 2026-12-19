@@ -1,8 +1,8 @@
 /**
  * Runs one Turn of an Antigravity session. ACP has no turn, so a Turn is built
  * here from one `session/prompt` and its reply, plus one more prompt for each
- * round of denied calls (spec 06 section 6.5) and one for each input that
- * steers it (spec 06 section 5). The Turn owns:
+ * round of denied calls and one for each input that
+ * steers it. The Turn owns:
  *
  * - the handoff of its first prompt: the Turn writes the prompt itself, stays
  *   unpublished until `agy` is known to have it, and only then emits
@@ -14,7 +14,7 @@
  * - the Requests `agy` opens while the prompt runs, from the moment they open
  *   until their reply is written, and the Turn does not end before every one
  *   of them was resolved;
- * - the interrupt, and what the Turn ends as (spec 06 sections 6.2 and 10.5).
+ * - the interrupt, and what the Turn ends as.
  *
  * Translating a decision or answers into the ACP reply stays in `requests.ts`,
  * and the events of items and usage come from `normalize.ts`.
@@ -76,7 +76,7 @@ import {
   type QuestionForm,
 } from "./requests";
 
-/** How long `agy` has to answer `session/cancel` with the reply to the prompt (spec 06 section 10.5). */
+/** How long `agy` has to answer `session/cancel` with the reply to the prompt. */
 const INTERRUPT_DEADLINE = Duration.seconds(5);
 
 /** How long a reply may take to be written to `agy` before it counts as not written. */
@@ -494,7 +494,7 @@ export const startTurn = (
      * Waits until the reply to a Request was written to `agy`. Returns false
      * when the write failed or took longer than the deadline. It then logs why
      * and emits a warning, because the user may have answered something that
-     * `agy` never got (spec 06 section 6.5).
+     * `agy` never got.
      */
     const awaitReplyWritten = (
       replyWritten: Effect.Effect<void, AcpError>,

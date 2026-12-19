@@ -11,8 +11,7 @@
  *   controller reads it live from the runner, so it is the same for every
  *   harness.
  *
- * The composer lists both parts in its skill picker (spec 11 section 2,
- * `session.querySkills`).
+ * The composer lists both parts in its skill picker.
  */
 import { Schema } from "effect";
 import { CheckoutName, SkillName } from "@hercule/protocol";

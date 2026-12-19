@@ -1,7 +1,7 @@
 /**
  * The user's `PATH`, as their login shell sets it. A Mac app inherits
  * launchd's minimal `PATH`, and the Service Unit records the `PATH` of the
- * command that installs it (spec 15 §4). Without the user's own, the runner
+ * command that installs it. Without the user's own, the runner
  * would find no `claude`, `codex` or `git`.
  */
 import { randomUUID } from "node:crypto";

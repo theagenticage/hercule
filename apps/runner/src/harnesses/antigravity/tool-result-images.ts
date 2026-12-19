@@ -1,7 +1,7 @@
 /**
- * Shows the image a `read_file` of a picture showed the model (spec 06
- * §10.5). ACP carries no bytes, so the image is `agy`'s own copy, which the
- * transcript's `GENERIC` result step names in `media`.
+ * Shows the image a `read_file` of a picture showed the model. ACP carries
+ * no bytes, so the image is `agy`'s own copy, which the transcript's
+ * `GENERIC` result step names in `media`.
  *
  * The transcript has no tool call id. So ACP calls and transcript batches (a
  * `PLANNER_RESPONSE` and its results, in call order) are paired by prompt,

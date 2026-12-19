@@ -1,6 +1,5 @@
 /**
- * The update check of Skills with a GitHub source (spec 11 §2 `skill.check`,
- * spec 04 "Skill rows").
+ * The update check of Skills with a GitHub source.
  *
  * A check pass groups its Skills by repository and branch. Each group reads
  * the branch's commit once. A Skill whose stored upstream commit is that
@@ -135,7 +134,7 @@ export const makeSkillUpdateChecks = Effect.gen(function* () {
 
   /**
    * Stores an accepted tree on the Skill read in the write transaction, by
-   * the result rules of spec 11:
+   * these result rules:
    *
    * - the current revision's hash clears the available revision;
    * - another revision's hash makes that revision available, so an upstream

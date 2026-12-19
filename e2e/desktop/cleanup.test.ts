@@ -1,6 +1,6 @@
 /**
  * Tests the cleanup dialog of a machine's page in the packaged app, signed in
- * to a real controller whose own, real runner hosts a Thread (spec 17 §Fleet):
+ * to a real controller whose own, real runner hosts a Thread:
  * the dialog archives and removes a Thread's idle workspace, the workspace
  * folder is gone from the machine, and the machine's free space grows.
  *

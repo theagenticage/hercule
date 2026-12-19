@@ -16,7 +16,7 @@ Hercule is the successor to agentick (Python), built from scratch in TypeScript.
 
 ## Status
 
-**Implementing v1.** The v1 spec was assembled 2026-08-28 from the decisions worked as child issues of the [wayfinder map](https://github.com/theagenticage/hercule/issues/1); remaining open items are indexed in [docs/spec/16-open-items.md](docs/spec/16-open-items.md), each tied to a follow-up ticket or marked as an implementer's choice.
+**Implementing v1.** The work is tracked as [GitHub issues](https://github.com/theagenticage/hercule/issues). There is no separate spec: the issues say what to build, and the ADRs, the glossary and the code record what was decided.
 
 ## Install
 
@@ -71,7 +71,7 @@ Either way, Hercule keeps everything in the Hercule Home, which is `~/.hercule` 
   port = 4937
   ```
 
-  Then restart the service with `hercule service restart`. The service reads `config.toml` alone. See [spec 15 §1](docs/spec/15-packaging-and-operations.md#1-distribution) for more details.
+  Then restart the service with `hercule service restart`. The service reads `config.toml` alone.
 
 **To update, run the same line again.** It replaces the binary and the app together, so the two always agree, and restarts the service. The restart ends any turn in progress, so update when no agent is working. The controller migrates its database itself when it starts, and keeps a copy from before the migration in the Hercule Home's `backups/`.
 
@@ -117,13 +117,10 @@ If A is gone and a runner never heard the announcement, re-point it by hand: `he
 
 | Where | What |
 |---|---|
-| [docs/spec/](docs/spec/README.md) | The normative v1 spec: one document per subsystem, buildable without opening the tickets |
-| [docs/adr/](docs/adr/) | Architecture decision records - the "why" behind the spec |
+| [docs/adr/](docs/adr/) | Architecture decision records - the "why" behind the design |
 | [GLOSSARY.md](GLOSSARY.md) | The ubiquitous language: every domain term, with the synonyms to avoid |
 | [docs/design-language.md](docs/design-language.md) | The visual language and pinned UI semantics for all surfaces |
 | [AGENTS.md](AGENTS.md) | Instructions for coding agents working in this repo |
-
-Start with [the overview](docs/spec/01-overview-and-scope.md): what ships, what doesn't, and a walk of one event through the whole system.
 
 ## Tech
 

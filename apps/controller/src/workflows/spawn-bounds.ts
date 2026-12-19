@@ -1,6 +1,5 @@
 /**
- * Spawn bounds: the most runs a start trigger may start in a sliding window
- * (spec 10 section 5).
+ * Spawn bounds: the most runs a start trigger may start in a sliding window.
  *
  * A trigger's source may set its own bound, which a save copies into the
  * trigger's `spawn_bound_*` columns. A trigger whose source sets none runs

@@ -1,6 +1,6 @@
 /**
  * A run's mark and the words for where its live runs are, as the workflow
- * list and the open workflow both draw them (spec 17 §Workflows): the
+ * list and the open workflow both draw them: the
  * list's strip, the open workflow's run rows, and its timeline.
  *
  * This module is the subpath `@hercule/client-core/run-marks`, not part of

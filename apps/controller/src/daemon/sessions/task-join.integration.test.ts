@@ -1,6 +1,5 @@
 /**
- * Tests the rule that gives a Thread its Task (spec 09, "Which Task a session
- * gets", "A workspace's Task" and "Taking a Thread off Done"), through the
+ * Tests the rule that gives a Thread its Task, through the
  * operations that write or reopen a session: `session.spawn`,
  * `session.continue`, `session.reopen` and a new input.
  *

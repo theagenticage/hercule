@@ -1,7 +1,7 @@
 /**
  * Tests the Changes surface in the packaged app, signed in to a real
  * controller whose thread works in a worktree of a repository on a scripted
- * runner (spec 17, §Change views). The runner answers the changes reads with
+ * runner. The runner answers the changes reads with
  * a TypeScript file and a stylesheet (`SCRIPTED_CHANGED_FILES`).
  *
  * View › Toggle Changes, chosen while the composer has the focus, opens the

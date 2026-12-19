@@ -1,6 +1,6 @@
 /**
  * Tests handing a signal to a workflow over HTTP, against the real controller
- * and the real `BoundOperations` port (spec 11, `signal.handOff`):
+ * and the real `BoundOperations` port:
  *
  * - the Task the handoff creates or continues, the provenance entry it
  *   appends, the run it links to the Task, and the signal's resolution, both

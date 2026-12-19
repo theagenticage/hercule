@@ -1,8 +1,7 @@
 /**
  * The handoff of a signal to a workflow: the execution of `signal.handOff`,
  * the operation a signal's Hand to an agent answers bind. It starts a
- * workflow on a signal and puts the work on a Task (spec 11, `signal`;
- * ADR 0046).
+ * workflow on a signal and puts the work on a Task (ADR 0046).
  *
  * It is a service of its own, not a `SignalService` method, because
  * `SignalService.act` runs an answer's operation through the

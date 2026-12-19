@@ -1,7 +1,7 @@
 /**
- * The Review Comments a sent message carried, folded under its bubble (spec
- * 17 §Change views, Review Comments): "Review · N comments", which opens in
- * place to each comment as it was sent.
+ * The Review Comments a sent message carried, folded under its bubble:
+ * "Review · N comments", which opens in place to each comment as it was
+ * sent.
  */
 import { useState, type JSX } from "react";
 import { describeCommentFolder, describeCommentPlace } from "@hercule/client-core/changes";

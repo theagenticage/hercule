@@ -11,7 +11,7 @@ import { Mark } from "../../marks";
 import { CopyButton, FormField, Warning } from "../step";
 
 /**
- * The command that installs Hercule, from spec 15's install script. The
+ * The command that installs Hercule, from `install.sh`. The
  * welcome offers it when there is no binary to start.
  */
 const INSTALLER_COMMAND =

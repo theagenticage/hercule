@@ -2,7 +2,7 @@
  * The driver of the MCP Server checks: it starts the loop that runs the checks
  * MCP Servers are due, which are the daily list of every enabled server, the
  * retries of a server that could not be reached, and the first check of a
- * server that has none planned (spec 21 sections 5.3 and 5.4).
+ * server that has none planned.
  */
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";

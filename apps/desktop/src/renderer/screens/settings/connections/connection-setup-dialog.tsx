@@ -91,7 +91,7 @@ const describeOpenFailure = (error: unknown): string =>
  * Renders the setup of a Connection of `type` in a glass dialog, or, with
  * `connection`, a fresh credential for that Connection (Reconnect). The
  * dialog starts with the first flow the type declares and offers the others
- * as links (spec 17 §Settings, Connections):
+ * as links:
  *
  * - credentials: the pasted secrets go to `connection.create`, or to
  *   `connection.setCredentials` on a reconnect;

@@ -10,7 +10,7 @@
  * there: a shell script with a scratch Hercule Home of its own, which handles
  * the three commands main runs as the real binary does.
  *
- * - `service status --json` prints a status, as spec 15 §4 describes it.
+ * - `service status --json` prints a status, as `hercule service status --json` does.
  * - `service install --json` prints a status too, or fails; `StandInKind`
  *   lists what each kind does.
  * - `setup-url` prints the setup URL in the scratch Home, or exits with 3
@@ -75,8 +75,8 @@ function quoteForShell(value: string): string {
 }
 
 /**
- * Builds the shell command that prints a status, in the shape spec 15 §4
- * gives `hercule service <verb> --json`. `pid` is shell text, such as
+ * Builds the shell command that prints a status, in the shape of
+ * `hercule service <verb> --json`. `pid` is shell text, such as
  * `null` or `$pid`; every other value is printed as given.
  */
 function buildStatusPrintCommand(fields: {

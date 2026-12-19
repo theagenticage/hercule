@@ -1,6 +1,6 @@
 /**
  * Tests the Entity surface and the Changes surface's pull request overlay
- * against the stubbed controller (spec 17 §Change views): Review mode
+ * against the stubbed controller: Review mode
  * places a pull request's review threads by the lines they quote, counts
  * each file's open threads, and adds a thread to the next message with its
  * origin; Reference mode says when its source asked to wait and reads it

@@ -1,8 +1,8 @@
 /**
- * Tests the artifact frame the compiled binary serves (spec 13, "The artifact
- * frame") in a real browser: a page an agent wrote reaches no server, sends
- * to the thread only during user activation and only when put with input,
- * draws in the app's fonts, and reports a height that follows its content.
+ * Tests the artifact frame the compiled binary serves in a real browser: a
+ * page an agent wrote reaches no server, sends to the thread only during user
+ * activation and only when put with input, draws in the app's fonts, and
+ * reports a height that follows its content.
  *
  * A test host page embeds `/artifact-frame/` the way every client does, in
  * `<iframe sandbox="allow-scripts">`, and posts the theme and the page. The

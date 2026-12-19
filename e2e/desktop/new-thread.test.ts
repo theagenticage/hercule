@@ -1,6 +1,5 @@
 /**
- * Tests starting a thread in the packaged app, signed in to a real controller
- * (spec 17, §Design system, **A new thread**, and §The "local" runner):
+ * Tests starting a thread in the packaged app, signed in to a real controller:
  *
  * - File › New Thread opens the project picker, and ⌘1 opens a Draft Thread
  *   in the first project;

@@ -27,7 +27,7 @@ import { LazySignInDialog } from "./lazy-thread-servers";
  * least one button is drawn in the failure colours, because the user must
  * act (decided by Rogier, 2026-11-22). Every other warning stays quiet. The
  * line keeps its severity, so the marker keeps the name "Warning" for a
- * screen reader (spec 17, the runtime lines for MCP servers).
+ * screen reader.
  *
  * The servers come from the open thread's servers: its provider reads and
  * joins them once for every line (see `ThreadServersProvider`). Until they

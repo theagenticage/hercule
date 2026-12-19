@@ -1,6 +1,5 @@
 /**
- * The Ignore Rule operations: `ignoreRule.query`, `create` and `delete`
- * (spec 10 §9.9).
+ * The Ignore Rule operations: `ignoreRule.query`, `create` and `delete`.
  *
  * An Ignore Rule keeps signals of one plugin kind, with given match values,
  * from being raised. A rule hides things from the user, so only the user

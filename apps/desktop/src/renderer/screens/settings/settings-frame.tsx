@@ -36,7 +36,7 @@ const SettingsHeaderTitleSetter = createContext<(title: SettingsHeaderTitleProps
 );
 
 /**
- * Renders Settings in the main pane (spec 17 §Settings, The frame):
+ * Renders Settings in the main pane:
  *
  * - the header, the crumb "Settings /" and `title`, the open section's name,
  *   and at its end the section's actions, which the section draws with

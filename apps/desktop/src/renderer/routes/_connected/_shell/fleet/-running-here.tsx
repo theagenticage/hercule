@@ -9,11 +9,11 @@ import { useWindowVisible } from "../../../../app/window-visibility";
 import { RunningHere, type RunningHereView } from "../../../../screens/fleet/running-here";
 
 /**
- * Renders the Running here section of the machine `runner`'s page (spec 17
- * §Fleet, A machine's page): the work on the machine now, as groups or as
- * plain sessions. `timezone` is the zone its "since" times are worded in, and
- * `today` the start of the current day in it (`useFleetToday`), which the
- * machine's page holds for its own times too.
+ * Renders the Running here section of the machine `runner`'s page: the work
+ * on the machine now, as groups or as plain sessions. `timezone` is the zone
+ * its "since" times are worded in, and `today` the start of the current day
+ * in it (`useFleetToday`), which the machine's page holds for its own times
+ * too.
  *
  * - The sessions are read through `select`, which returns plain data. A push
  *   that changes only a session's usage or last activity reads the list

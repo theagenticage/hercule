@@ -3,12 +3,12 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/theagenticage/hercule/edge/install.sh | sh
 #
-# `edge` is the rolling prerelease of `main` that CI publishes (spec 15
-# section 1). The command above reads this script from the `edge` tag, so the
-# script and the files it downloads come from the same commit, except for up
-# to five minutes after a publish, while raw.githubusercontent.com may still
-# serve the previous script. Running it again is the update. For the user who
-# runs it, it installs:
+# `edge` is the rolling prerelease of `main` that CI publishes. The command
+# above reads this script from the `edge` tag, so the script and the files it
+# downloads come from the same commit, except for up to five minutes after a
+# publish, while raw.githubusercontent.com may still serve the previous
+# script. Running it again is the update. For the user who runs it, it
+# installs:
 #
 # - the binary, at ~/.local/bin/hercule;
 # - on macOS, the desktop app, at /Applications/Hercule.app.

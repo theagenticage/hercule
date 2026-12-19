@@ -1,8 +1,7 @@
 /**
  * Tests what a thread view shows as things happen while it is open, in the
  * packaged app, signed in to a real controller whose threads scripted
- * runners fill with turns and Requests (spec 17, §Design system, **The
- * thread**):
+ * runners fill with turns and Requests:
  *
  * - a Request shows the dock and the waiting note, and Allow resolves it;
  * - a queued input shows above the composer, and Cancel removes it;

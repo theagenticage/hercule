@@ -1,6 +1,6 @@
 /**
- * Tests the Inbox in the packaged app, signed in to a real controller (spec
- * 17 §Inbox). Three journeys, kept to what only the packaged app proves:
+ * Tests the Inbox in the packaged app, signed in to a real controller.
+ * Three journeys, kept to what only the packaged app proves:
  *
  * - the sidebar's Inbox row, and the Work segment in grey, say how many
  *   things someone waits on, and the row opens the Inbox; the rail lists the

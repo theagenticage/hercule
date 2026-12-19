@@ -1,5 +1,5 @@
 /**
- * The right end of a thread's header (spec 17 §The header's right end):
+ * The right end of a thread's header:
  * Copy link, the dock pill and More, in that order.
  */
 import type { JSX, Ref } from "react";

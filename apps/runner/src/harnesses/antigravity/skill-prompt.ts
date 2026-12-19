@@ -1,6 +1,6 @@
 /**
  * Builds the prompt text `agy` gets for an input that carries Skill
- * References (spec 06 section 9.4, "Composer rules").
+ * References.
  */
 import { resolveSkillFiles, type ResolvedSkillReference } from "../../skills";
 import type { AdapterTurnInput } from "../index";

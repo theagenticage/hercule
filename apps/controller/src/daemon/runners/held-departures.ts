@@ -1,7 +1,6 @@
 /**
- * The driver that writes what a promotion freeze held back about runners
- * (spec 03 section 8.2): their departures, and the folder problems and facts
- * they reported.
+ * The driver that writes what a promotion freeze held back about runners:
+ * their departures, and the folder problems and facts they reported.
  *
  * A runner whose connection ends while the controller is frozen must not be
  * written off `online` then, because the copy the new machine takes would miss

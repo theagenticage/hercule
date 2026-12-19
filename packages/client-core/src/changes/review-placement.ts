@@ -1,6 +1,6 @@
 /**
  * Where a Review Comment shows on a diff: at the lines its excerpt matches,
- * or in the file's outdated strip (spec 17 §Change views, Review Comments).
+ * or in the file's outdated strip.
  *
  * A comment is placed by the lines it quotes, never by its line numbers: the
  * file may have changed since the comment was written, and an outside review

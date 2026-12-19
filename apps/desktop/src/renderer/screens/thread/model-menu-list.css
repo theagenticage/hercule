@@ -1,7 +1,7 @@
 /* The model menu's list. The composer's menu is a flex column of the filter,
    this list, and for a thread that has started, its foot; the list scrolls
    inside it, so the filter stays in view, and the whole menu is at most 60%
-   of the window's height (spec 17 §The composer). In the composer, the
+   of the window's height. In the composer, the
    popover around it is a flex column too, which never scrolls itself
    (menus.css), so the menu also shrinks to the space above the composer and
    the list is the one place that scrolls.
@@ -125,9 +125,8 @@
    its room, so the rows keep their width and are never laid out again when
    the switch ends; only the bar's colour comes back.
 
-   Height is a layout property, which spec 17's motion rule lets transition
-   only where a measurement shows it is cheap (§Measured, "The model menu's
-   fold"): the popover sits in the top layer, so a frame lays out only the
+   Height is a layout property, which the motion rule lets transition
+   only where a measurement shows it is cheap (the model menu's fold): the popover sits in the top layer, so a frame lays out only the
    menu, never the page behind it. */
 @media (prefers-reduced-motion: no-preference) {
   .model-menu-list {

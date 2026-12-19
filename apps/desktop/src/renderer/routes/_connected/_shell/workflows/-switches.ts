@@ -29,8 +29,7 @@ const isOnlyPendingSave = (
 
 /**
  * Returns the switch that turns `workflow` on or off, saved with
- * `workflow.update { enabled }`. It saves as Settings' switches do (spec 17
- * §Settings, Saving):
+ * `workflow.update { enabled }`. It saves as Settings' switches do:
  *
  * - While saves run, `value` is the newest press still saving.
  * - Every save of the workflow shares one mutation scope, so presses made

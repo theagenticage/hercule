@@ -1,6 +1,6 @@
 /**
- * The changes the Fix thread's Changes tab reads, as a runner returns them
- * (spec 11 "Changes of a workspace, read on demand"): its branch against
+ * The changes the Fix thread's Changes tab reads, as a runner returns them:
+ * its branch against
  * `main`, with each file's diff. The thread fixes 3-D Secure for EU cards,
  * so it changes the checkout's payment code, adds a 3-D Secure module and
  * its test, renames the card errors, touches a stylesheet, adds a badge

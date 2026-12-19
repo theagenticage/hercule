@@ -1,5 +1,5 @@
 /**
- * Tests Work, the Overview's board of Tasks (spec 17 §Work), in the packaged
+ * Tests Work, the Overview's board of Tasks, in the packaged
  * app signed in to a real controller. One journey, kept to what only the
  * packaged app proves:
  *

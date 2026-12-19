@@ -1,6 +1,6 @@
 /**
  * The Fix thread's Review Comments, for the Changes specimen's comment
- * states (spec 17 §Change views, Review Comments), placed on the diffs of
+ * states, placed on the diffs of
  * changes-fixture.ts:
  *
  * - a finding the Stripe changelog thread wrote on the card errors, waiting

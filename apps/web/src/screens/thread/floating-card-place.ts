@@ -1,7 +1,6 @@
 /**
  * Where the floating Thread Card goes, in the window, from where the
- * header's toggle that opens it is (spec 14 §Change views on the thread
- * surface).
+ * header's toggle that opens it is.
  */
 
 /** The card's width where the window has room for it, in px. */

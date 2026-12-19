@@ -1,8 +1,7 @@
 /**
- * Tests that Reduce transparency removes the glass blur completely (spec 17,
- * §Performance, rule 5). Every glass surface reads its `backdrop-filter`
- * from one token, so the test reads what that token computes to on a probe
- * element.
+ * Tests that Reduce transparency removes the glass blur completely. Every
+ * glass surface reads its `backdrop-filter` from one token, so the test
+ * reads what that token computes to on a probe element.
  *
  * A filter that changes no pixel, such as `blur(0px)`, is not enough: Chromium
  * still draws a backdrop filter for it, and holds about 400 MB more GPU memory

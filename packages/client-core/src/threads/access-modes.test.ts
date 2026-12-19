@@ -2,7 +2,7 @@
  * Tests the access modes as the user picks them: `buildAccessModeMenu`, the
  * rows of the composer's menu, and the controls of an assistant's settings and
  * of Settings > Threads. A mode the harness does not declare `native` is greyed
- * out with its reason (spec 06 §8.4), except in Settings > Threads. When it is
+ * out with its reason, except in Settings > Threads. When it is
  * the current value, the reason adds the mode it runs as, the nearest less
  * permissive native mode.
  */

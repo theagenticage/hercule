@@ -1,6 +1,6 @@
 /**
  * The Appearance the page shows, and the system settings the Appearance page
- * reads (spec 17 §Settings, Appearance).
+ * reads.
  *
  * The page never sets the theme or the glass on the document itself.
  * `public/theme-init.js` applies the Appearance before the first paint, and

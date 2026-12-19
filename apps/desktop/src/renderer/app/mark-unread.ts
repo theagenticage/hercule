@@ -1,9 +1,8 @@
 /**
- * Marking a session unread (`session.markUnread`, spec 17 section Sidebar,
- * "Seeing a session"), from the sidebar row's context menu and from the
- * thread's More menu. The move draws the unread mark at once as a pending
- * change over the cached session, and latches the unread latch when the session's
- * transcript is on screen (`UnreadLatch`).
+ * Marking a session unread (`session.markUnread`), from the sidebar row's context
+ * menu and from the thread's More menu. The move draws the unread mark at once as
+ * a pending change over the cached session, and latches the unread latch when the
+ * session's transcript is on screen (`UnreadLatch`).
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";

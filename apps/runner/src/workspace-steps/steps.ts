@@ -251,7 +251,7 @@ export const makeWorkspaceSteps = (options: {
   /**
    * The agent steps whose turn runs, by name. They are kept apart from the
    * action steps because they take no workspace lock. Sessions may work side
-   * by side in one workspace (spec 07 section 4.4), and an agent's turn can
+   * by side in one workspace, and an agent's turn can
    * run for hours, which would hold up every commit in the workspace.
    */
   const agentSteps = new Map<string, AgentStep>();

@@ -1,7 +1,7 @@
 /**
  * The header of a subagent's page. Only the subagent's page imports this
  * module, so the header loads the first time a subagent's page opens, not
- * with the thread's page (spec 17 §What subagents cost).
+ * with the thread's page.
  */
 import type { JSX } from "react";
 import { Link } from "@tanstack/react-router";

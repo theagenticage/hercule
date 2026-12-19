@@ -21,10 +21,9 @@ export interface ProfileListEntry {
 const MAX_STACKED_FACES = 3;
 
 /**
- * Renders the list of permission profiles (spec 17 §Settings, Permission
- * profiles): a lead and a table with one row per entry, in the order given.
- * Each row links to the profile's page, and shows at most
- * `MAX_STACKED_FACES` faces of its agents.
+ * Renders the list of permission profiles: a lead and a table with one row
+ * per entry, in the order given. Each row links to the profile's page, and
+ * shows at most `MAX_STACKED_FACES` faces of its agents.
  *
  * The table drops its Used by column below 600px of width, and its shield
  * below 400px, as the book draws it.

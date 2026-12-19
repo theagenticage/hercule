@@ -1,7 +1,7 @@
 /**
  * The answers of a signal, in the order and the style the Inbox's pane draws
  * them: the plugin's or the raiser's actions, then each Hand to an agent,
- * then Done. Spec 10 §9 owns the Signal record and its actions.
+ * then Done.
  */
 import {
   DONE_ACTION_ID,
@@ -44,7 +44,7 @@ const chooseAnswerStyle = (action: SignalAction): SignalAnswerStyle => {
 
 /**
  * Returns the workflow a Hand to an agent answer starts: the `workflowId` of
- * the `signal.handOff` the core binds (spec 10 §9.4), or of the `run.start` it
+ * the `signal.handOff` the core binds, or of the `run.start` it
  * bound on signals written before `signal.handOff` existed. Returns `null`
  * for any other answer, a raiser's own `run.start` included.
  */

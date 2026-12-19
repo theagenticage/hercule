@@ -61,7 +61,7 @@ const appendDetail = (text: string, detail: string | undefined): string =>
  *   with `schema_failure`;
  * - otherwise: completed with the turn's final message as
  *   `{ text, exitStatus: "completed" }`, the output of a step without a
- *   schema (spec 07 section 6).
+ *   schema.
  */
 export const buildAgentStepOutcome = (
   ending: StepTurnEnding,

@@ -5,7 +5,7 @@
  * the remote git is about to contact and who is asking: a session, identified
  * by the token it was started with, or the runner itself, naming a workspace.
  * The runner asks as itself only while it provisions that workspace or runs
- * a workspace step in it (spec 13 section 9.1). A session is entitled only
+ * a workspace step in it. A session is entitled only
  * while it holds an active lease on its workspace. The credential is valid
  * for that request alone. A device-flow token inside its refresh margin is
  * refreshed first, which calls GitHub, so answering never runs inside a

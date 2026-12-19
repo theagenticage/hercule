@@ -1,9 +1,9 @@
 /**
- * Tests the Thread Card as the thread's layout draws it (spec 14 §Change
- * views on the thread surface): inline beside the transcript while the main
- * pane has room, floating as the browser's popover otherwise, its rows and
- * what they open, its toggle in the header's dock pill, and no redraw on the
- * session's once-a-second push. The tests drive the app through `renderApp`.
+ * Tests the Thread Card as the thread's layout draws it: inline beside the
+ * transcript while the main pane has room, floating as the browser's popover
+ * otherwise, its rows and what they open, its toggle in the header's dock
+ * pill, and no redraw on the session's once-a-second push. The tests drive
+ * the app through `renderApp`.
  */
 import type { ComponentProps, JSX } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";

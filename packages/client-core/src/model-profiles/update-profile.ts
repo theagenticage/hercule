@@ -3,7 +3,7 @@
  * with `conflict` when the profile changed since the revision the write
  * carries, so a change is built from the profile as it was read, and built
  * again from a fresh read when the controller says another write got there
- * first (spec 17, Settings > Providers, Saving).
+ * first.
  */
 import type { ModelProfile, ModelProfileUpdateInput } from "@hercule/contract";
 import type { HerculeClient } from "../client";

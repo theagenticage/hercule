@@ -1,9 +1,9 @@
 /**
- * How the two Fleet pages read and follow Runner Metrics (spec 17 §Graphs and
- * the forecast): the query of one history, and the hook that reads it again on
- * a `runnerMetrics` nudge. They live beside the Fleet routes, not in
- * `app/queries.ts` and `app/live.ts`, because those load with the shell and
- * this pulls the Fleet modules of `client-core` in with it.
+ * How the two Fleet pages read and follow Runner Metrics: the query of one
+ * history, and the hook that reads it again on a `runnerMetrics` nudge. They
+ * live beside the Fleet routes, not in `app/queries.ts` and `app/live.ts`,
+ * because those load with the shell and this pulls the Fleet modules of
+ * `client-core` in with it.
  */
 import { useEffect } from "react";
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
@@ -26,7 +26,7 @@ import { LIVE_KEPT_READ_OPTIONS } from "../../../../app/queries";
 import { useWindowVisible } from "../../../../app/window-visibility";
 
 /**
- * Reads one history of Runner Metrics (spec 03 §4.3): the first read covers
+ * Reads one history of Runner Metrics: the first read covers
  * the whole range, and each later one starts at the newest point the cache
  * holds (`readRunnerMetricsHistory`), so a read after a nudge brings one or two
  * points, not the range again.
@@ -105,9 +105,9 @@ const readAgainForPush = (
  * `readAgainForPush`). Pass the id of the machine whose page is open, or
  * `null` on the Fleet page. No other screen holds this topic.
  *
- * It drops the subscription while the window is hidden (spec 17 §Rules, rule
- * 3). The controller's first push on a subscription names no runner, so
- * showing the window reads everything the page holds that is not fresh.
+ * It drops the subscription while the window is hidden. The controller's
+ * first push on a subscription names no runner, so showing the window reads
+ * everything the page holds that is not fresh.
  */
 export const useRunnerMetricsLive = (
   live: Live,

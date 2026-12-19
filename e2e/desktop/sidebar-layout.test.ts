@@ -1,6 +1,6 @@
 /**
  * Tests the sidebar's layout in the packaged app, signed in to a real
- * controller (spec 17, §The sidebar's layout): dragging its edge, a
+ * controller: dragging its edge, a
  * double-click on the edge, hiding and showing it from the menu and its
  * buttons, and the layout kept across a relaunch.
  *

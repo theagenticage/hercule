@@ -1,7 +1,7 @@
 /**
  * Review Comments: comments on lines of a diff, kept by the controller for one
  * session until a message carries them to that session's agent (GLOSSARY
- * Review Comment, spec 02 Review Comment, ADR 0060).
+ * Review Comment).
  *
  * A comment points at lines of a checkout's diff (`workspaceDiff`) or of an
  * External Entity's diff, such as a pull request's (`entityDiff`), and keeps

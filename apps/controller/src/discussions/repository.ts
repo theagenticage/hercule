@@ -345,7 +345,7 @@ const make = Effect.gen(function* () {
     /**
      * Returns the overlap Discussions of the repository that are not full and
      * in which at least one of the sessions takes part, the oldest first. A
-     * Discussion is full (spec 19 section 2.1) when it holds
+     * Discussion is full when it holds
      * `MAX_DISCUSSION_POSTS` Posts that are not system Posts,
      * `MAX_SYSTEM_POSTS` system Posts or `MAX_SHARED_FILES` shared files.
      *

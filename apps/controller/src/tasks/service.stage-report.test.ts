@@ -1,6 +1,6 @@
 /**
  * Tests `task.reportStage` through the Task service on real rows: each outcome
- * of the table in spec 09 ("Stage reports") and the order they are checked in,
+ * of the Stage Report table and the order they are checked in,
  * who may report, what a moved report writes, and how other stage writes treat
  * the cause a report leaves.
  *

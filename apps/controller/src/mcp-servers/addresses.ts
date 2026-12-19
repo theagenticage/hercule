@@ -2,7 +2,7 @@
  * The address of an MCP Server added by URL: what a user may give, the key
  * that makes two spellings of one address count as one server, the name a
  * server gets when the user gives none, and which plugin's server an address
- * belongs to (spec 21 sections 2.2 and 2.3).
+ * belongs to.
  *
  * Every function here is pure. A refusal is a `Validation` error whose issue
  * names the field the user gave and says what to give instead.

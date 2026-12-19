@@ -1,7 +1,6 @@
 /**
  * The counts mode of the speed tests (`*.speed.test.ts`), which the desktop
- * counts check runs (apps/desktop/scripts/perf-counts.ts, spec 17
- * §Performance › The counts check).
+ * counts check runs (apps/desktop/scripts/perf-counts.ts).
  *
  * The check judges counts, not times, and runs on a machine that may be busy.
  * So when `PERF_COUNTS_FILE` names a file, a speed test that supports the

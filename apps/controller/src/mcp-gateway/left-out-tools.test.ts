@@ -1,4 +1,4 @@
-/** Tests how the Thread is told about tools a server lists that are not offered (spec 21 section 3.4). */
+/** Tests how the Thread is told about tools a server lists that are not offered. */
 import { describe, expect, it } from "vitest";
 import { buildLeftOutToolsWarning, claimLeftOutWarnings } from "./left-out-tools";
 

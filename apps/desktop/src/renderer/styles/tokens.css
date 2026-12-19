@@ -672,7 +672,7 @@
   /* The button material: a neutral tablet that turns faintly see-through as the level rises. */
   --btn-fill: color-mix(in oklab, var(--raised) calc(100% - 30% * var(--glass-level)), transparent);
 
-  /* Syntax colours, for code blocks and diffs (spec 17, Syntax colours). Each colour is one of
+  /* Syntax colours, for code blocks and diffs. Each colour is one of
      the crew wheel's hues at the theme's own ink lightness (--char-ink-l), so it reads like the
      theme's text; comments and punctuation step back to --faint and --muted. Each holds 4.5:1 on
      --sunken and --surface in every theme, which tokens.test.ts checks. Colour only: the

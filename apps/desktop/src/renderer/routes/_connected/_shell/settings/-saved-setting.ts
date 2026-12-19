@@ -6,7 +6,7 @@ import type { SavedField } from "../../../../app/saved-field";
 
 /**
  * Returns one setting of the controller's settings, whose control saves on
- * every change (spec 17 §Settings, The frame, Saving). `stored` is the saved
+ * every change. `stored` is the saved
  * value, and `buildPatch` builds the `settings.update` payload that saves a
  * new one.
  *

@@ -65,7 +65,7 @@ const selectRefusedField = (harnessId?: string | null): HarnessRefusal["field"] 
  * harness is `harnessId` when given, else `account.defaultHarnessId`. Returns
  * the harness, how it runs the account, and the provider and account kind
  * the account has, or a refusal. Returns a refusal
- * for the first of these that holds, in this order (spec 06 section 15.4):
+ * for the first of these that holds, in this order:
  *
  * - this build has no such provider, or no such account kind of it, so
  *   nothing is known about what the account may run in;

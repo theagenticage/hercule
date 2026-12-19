@@ -1,8 +1,7 @@
 /**
  * Writes the trees that client-core's `parseMarkdown` builds for every input
  * of `scripts/markdown-parity-corpus.json`, as the fixture that the Android
- * app's markdown port is tested against (spec 18, "Logic ported from
- * client-core").
+ * app's markdown port is tested against.
  *
  * Run it with `pnpm gen:markdown-parity` after a change to client-core's
  * markdown parser or to the corpus. The fixture is checked in because Gradle

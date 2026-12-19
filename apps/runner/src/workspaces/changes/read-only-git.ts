@@ -1,6 +1,6 @@
 /**
  * The read-only git that reads a checkout without running any of the
- * repository's code (spec 03 section 6.10).
+ * repository's code.
  *
  * A repository's config can make git run commands: `core.fsmonitor`, clean
  * and process filters, an external diff, a textconv, a signing program, and a
@@ -25,8 +25,8 @@
  * reaches git, so a `GIT_DIR`, `GIT_CONFIG_PARAMETERS` or `GIT_EXTERNAL_DIFF`
  * in the runner's own environment changes nothing.
  *
- * Messages for the user never name a path on the runner (spec 03 section
- * 1.3): the details go to the runner's log.
+ * Messages for the user never name a path on the runner: the details go
+ * to the runner's log.
  */
 import {
   closeSync,
@@ -334,7 +334,7 @@ const findRegisteredCommonDir = (
 
 /**
  * Checks that the git `location` resolved to belongs to `checkout`'s
- * registered storage (spec 03 section 6.8), before any of its metadata or
+ * registered storage, before any of its metadata or
  * objects are read. Returns the problem in plain words, for the runner's log,
  * or undefined.
  *

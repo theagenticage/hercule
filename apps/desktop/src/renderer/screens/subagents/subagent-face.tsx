@@ -1,7 +1,7 @@
 /**
  * A subagent's face. A subagent has a face of its own, seeded by its session
  * id and its subagent id together, so its hue and shape never change and
- * never match another subagent's by accident (spec 17 §Thread, Subagents).
+ * never match another subagent's by accident.
  */
 import type { JSX } from "react";
 import { decideSubagentPose } from "@hercule/client-core";
@@ -23,8 +23,7 @@ export const buildSubagentLook = (subagent: Subagent): Look =>
 /**
  * Renders `subagent`'s face, `size` CSS pixels square, in the pose its status
  * and `waiting` decide. The face never moves: only the face of the open
- * page's running turn animates, and the transcript draws that one (spec 17
- * §Rules, rule 2).
+ * page's running turn animates, and the transcript draws that one.
  */
 export function SubagentFace({
   subagent,

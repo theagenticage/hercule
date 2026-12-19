@@ -21,13 +21,12 @@ export const Route = createFileRoute("/_shell/settings/thread-card")({
 });
 
 /**
- * The Thread card settings screen: what a thread's card draws (spec 14
- * §Change views on the thread surface), by owner, as the desktop app lists
- * it. Each active plugin lists one switch per kind of thing it declares that
- * a card can draw, then Hercule its two: Linked, and the subagents one by one. Every switch
- * saves its `ui.threadCard.*` key as soon as it is pressed, on the
- * controller, so the choice follows the user to every browser. The choices
- * filter only what the card draws, never a read.
+ * The Thread card settings screen: what a thread's card draws, by owner, as the desktop app
+ * lists it. Each active plugin lists one switch per kind of thing it declares that a card
+ * can draw, then Hercule its two: Linked, and the subagents one by one. Every switch saves
+ * its `ui.threadCard.*` key as soon as it is pressed, on the controller, so the choice
+ * follows the user to every browser. The choices filter only what the card draws, never a
+ * read.
  */
 function ThreadCardSettings(): JSX.Element {
   const { client } = Route.useRouteContext();

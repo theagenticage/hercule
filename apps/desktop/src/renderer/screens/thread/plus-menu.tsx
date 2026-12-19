@@ -18,7 +18,7 @@ import type { ThreadServersTarget } from "./thread-server-edits";
 
 /**
  * Renders the composer's `+`: a button that opens a menu above itself with two
- * rows (spec 17 §Design system, the `+` menu). The button and the two rows are
+ * rows. The button and the two rows are
  * part of the first screen, so Attach works on the first click and the red dot
  * is drawn from the first frame. Only the submenu and the picker load, when
  * the MCP row opens.

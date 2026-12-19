@@ -8,8 +8,7 @@
  * passes the first on in `item.completed.detail.content` and the whole
  * message in `raw`. One image can be megabytes, and the runner socket
  * carries every session's events, so each image is uploaded to the
- * controller and only a reference to it stays in the message (spec 06,
- * images in tool results).
+ * controller and only a reference to it stays in the message.
  *
  * What is taken out:
  *

@@ -1,7 +1,7 @@
 /**
  * The Skill Library operations: `skill.query`, `skill.read`, `skill.import`,
  * `skill.propose`, `skill.delete`, `skill.check`, `skill.diff`, `skill.apply`,
- * `skill.reject` and `skill.applyUpdates` (spec 11 §2 `skill`).
+ * `skill.reject` and `skill.applyUpdates`.
  *
  * An import or a proposal checks the whole archive in memory before it writes
  * any file. Its rows are then written by one transaction run under the Skill
@@ -14,7 +14,7 @@
  * every operation that changes the library and needs `skill.apply`: `apply`,
  * `applyUpdates`, `reject` and `delete`. The check runs inside the write
  * transaction, so a taint committed meanwhile cannot slip in between the
- * check and the write (spec 13 §10).
+ * check and the write.
  *
  * Every write appends one audit entry in the same transaction as the rows it
  * describes. The entry holds names, hashes and the Skill Source, never a file.
@@ -431,7 +431,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Stores the rows of one import and returns its result, deciding the result
-   * on rows read in the same transaction. The steps of spec 11 run in order,
+   * on rows read in the same transaction. The steps run in order,
    * and the first that applies decides.
    */
   const storeImport = (

@@ -37,7 +37,7 @@ export interface AnswerLedgerRow<Id extends string> {
  *
  * Each row extends 8px past its column on both sides, so the hover background
  * has room around the label while the label stays on the left edge of the
- * text above the ledger. Spec 14 §Answers as a ledger owns the layout.
+ * text above the ledger.
  */
 export function AnswerLedger<Id extends string>({
   rows,
@@ -87,7 +87,7 @@ export function AnswerLedger<Id extends string>({
                 ),
               )}
             </span>
-            {/* `--muted`, not the spec's `--faint`: 12px `--faint` on
+            {/* `--muted`, not the design's `--faint`: 12px `--faint` on
                 `--surface` has a contrast of about 2.9:1 in dark mode and
                 2.4:1 in light mode, too low for readable text. The smaller
                 size still ranks it below the describe line. The description is

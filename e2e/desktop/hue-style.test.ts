@@ -1,6 +1,6 @@
 /**
  * Tests that a colleague's hue can be set the way React sets it, under the
- * release Content-Security-Policy (spec 17, §Content-Security-Policy). React
+ * release Content-Security-Policy. React
  * writes a custom property in the `style` prop with `style.setProperty`, which
  * goes through the CSSOM. tokens.css derives `--who` from `--hue` only for an
  * element whose `style` attribute contains `--hue`, and every face and mark

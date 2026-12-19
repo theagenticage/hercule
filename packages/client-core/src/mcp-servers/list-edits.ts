@@ -77,7 +77,7 @@ export type McpListChoice =
       readonly serverId: string | null;
       readonly shownServerId: string;
     }
-  /** A press on a box of a server's page (spec 17, Settings > MCP servers). */
+  /** A press on a box of a server's page. */
   | { readonly kind: "box"; readonly serverId: string; readonly action: ProjectBoxAction }
   /** Goes back to the list a started Thread started from. */
   | { readonly kind: "reset" };

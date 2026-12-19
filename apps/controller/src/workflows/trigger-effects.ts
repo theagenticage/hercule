@@ -10,7 +10,7 @@
  * router only writes rows and never waits on a run.
  *
  * Every start trigger runs under a spawn bound: at most `maxRuns` runs in any
- * `windowSeconds` (spec 10 section 5). The runs a trigger used in its window
+ * `windowSeconds`. The runs a trigger used in its window
  * are its rows spawned within the window, plus its pending rows, which will
  * each start one. A match that would go over the bound trips the breaker:
  *

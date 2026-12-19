@@ -1,6 +1,6 @@
 # Sentry API facts for the Sentry plugin
 
-These facts back the Sentry plugin's spec. They come from Sentry's documentation, the Sentry CLI's source, and read-only calls against one real sentry.io organization on 2026-10-11. No content of that organization appears here: every name, slug and value below is invented or generic.
+These facts back the Sentry plugin. They come from Sentry's documentation, the Sentry CLI's source, and read-only calls against one real sentry.io organization on 2026-10-11. No content of that organization appears here: every name, slug and value below is invented or generic.
 
 ## Method
 

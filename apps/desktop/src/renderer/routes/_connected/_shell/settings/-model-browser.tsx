@@ -102,7 +102,7 @@ export function ModelBrowser({
   // The picker has the same mutation (`-models-picker.tsx`). A hook that both
   // import would be a chunk of its own, which the Providers page loads and the
   // first screen lists in its preload map, and the first screen is held to its
-  // size (spec 17 section Measured).
+  // size.
   const refresh = useMutation({
     mutationFn: () => client.providerAccount.refresh({ params: { id: providerAccountId } }),
     onSuccess: (updated) => {

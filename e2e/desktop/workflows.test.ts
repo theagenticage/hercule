@@ -1,6 +1,6 @@
 /**
  * Tests the workflow list in the packaged app, signed in to a real
- * controller (spec 17 §Workflows): Go › Workflows opens the list, with its
+ * controller: Go › Workflows opens the list, with its
  * filters and search in the floating header. A new controller holds the two
  * workflows that ship with Hercule, so one test reads them, and another
  * deletes them first to see the list say it is empty.

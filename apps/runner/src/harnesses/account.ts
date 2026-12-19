@@ -3,7 +3,7 @@
  * Harness Home is on this machine, how a model is named to the harness, and
  * where the credential goes in the harness's environment. These are the same
  * for every harness, because the controller sends the account's own forms of
- * them (spec 06 section 10.4).
+ * them.
  */
 import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";

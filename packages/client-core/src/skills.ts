@@ -78,7 +78,7 @@ export interface SkillApprovalEffectLine {
  *
  * Returns no lines for null effects or effects with neither field. On Claude
  * Code either field can let tools run without Hercule's approval card, so the
- * user should see it (spec 13 §8). The Skills screens and the CLI all word
+ * user should see it. The Skills screens and the CLI all word
  * these lines through this function.
  */
 export const listSkillApprovalEffectLines = (
@@ -493,7 +493,7 @@ const hasApprovalEffects = (effects: SkillApprovalEffects | null): boolean =>
 
 /**
  * Checks whether the update waiting on `skill` may change what runs without
- * asking (spec 17 §Settings, Skills, Badges). Returns false when no update
+ * asking. Returns false when no update
  * waits. Returns true when:
  *
  * - the update has `allowed-tools` or `hooks` at all, even unchanged: a hook,

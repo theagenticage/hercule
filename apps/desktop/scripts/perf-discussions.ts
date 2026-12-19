@@ -1,7 +1,7 @@
 /**
  * The desktop perf script's Discussions scenario: one plain launch of the app
  * on a Discussion with 190 Posts, among 60 Discussions in the list, which
- * measures the rows of spec 17 §What Discussions and Wiki cost that a script
+ * measures the rows of the Discussions and Wiki budget that a script
  * can measure:
  *
  * - processes and memory with the Discussion open (see
@@ -691,7 +691,7 @@ function buildPostRows(posts: PostCost): BudgetRow[] {
 /** Formats a change in megabytes with its sign, such as "+3.2 MB" or "-25.1 MB". */
 const formatChange = (mb: number) => `${mb >= 0 ? "+" : ""}${mb.toFixed(1)} MB`;
 
-/** Prints what the Discussions scenario measured, against spec 17 §What Discussions and Wiki cost. */
+/** Prints what the Discussions scenario measured, against the Discussions and Wiki budget. */
 export function reportDiscussionWork(measured: DiscussionWork): void {
   const sumMemory = (memory: readonly ProcessMemory[]) =>
     memory.reduce((sum, sample) => sum + sample.memoryMb, 0);

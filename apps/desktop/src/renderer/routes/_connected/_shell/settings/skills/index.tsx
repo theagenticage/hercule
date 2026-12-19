@@ -12,8 +12,7 @@ import { UpdateAllDialog } from "./-update-all-dialog";
 
 /**
  * Settings > Skills, the list: the built-in skill, then one row per skill of
- * the Skill Library, each leading to the skill's page (spec 17 §Settings,
- * Skills). The header has:
+ * the Skill Library, each leading to the skill's page. The header has:
  *
  * - Check now, while any skill has a GitHub source, which starts an update
  *   check of every such skill. The check answers at once; its results come

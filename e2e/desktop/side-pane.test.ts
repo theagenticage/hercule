@@ -1,7 +1,7 @@
 /**
  * Tests the thread's side pane in the packaged app, signed in to a real
  * controller whose two sibling threads, one workspace's, run on a scripted
- * runner (spec 17, §Change views):
+ * runner:
  *
  * - the dock pill opens the pane on "Open a surface", and its Subagents row
  *   opens the Subagents tab;

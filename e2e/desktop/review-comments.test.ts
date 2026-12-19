@@ -1,7 +1,7 @@
 /**
  * Tests Review Comments in the packaged app, signed in to a real controller
- * whose thread works in a worktree of a repository on a scripted runner
- * (spec 17, §Change views, Review Comments). The runner answers the changes
+ * whose thread works in a worktree of a repository on a scripted runner.
+ * The runner answers the changes
  * reads with `SCRIPTED_CHANGED_FILES`, whose `src/greeting.ts` adds a
  * comment on its line 2.
  *

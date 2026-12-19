@@ -10,7 +10,7 @@ import { SettingRow } from "../../../../../screens/settings/setting-row";
 
 /**
  * Renders the Delete section of the profile `profile`, which is shown as
- * `profileName` (spec 17 §Settings, Permission profiles):
+ * `profileName`:
  *
  * - A shipped profile has no button, only a line that explains why.
  * - A profile that `agents` carry has a disabled button, and a hint that

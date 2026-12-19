@@ -1,9 +1,9 @@
 /**
  * Review mode's Review Threads: the change's outside review threads as one
- * list between the Checks and the description (spec 17 §Change views, The
- * Entity surface). The list is the overview; each thread's card in the
- * diff's margin is its place in the code. Both read the same Review
- * Comments, so a thread added from one shows as added in the other.
+ * list between the Checks and the description. The list is the overview;
+ * each thread's card in the diff's margin is its place in the code. Both
+ * read the same Review Comments, so a thread added from one shows as added
+ * in the other.
  */
 import { useState, type JSX } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

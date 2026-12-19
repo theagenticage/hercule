@@ -1,6 +1,5 @@
 /**
- * The workflow list's floating header and its search field (spec 17
- * §Workflows, "The filters and search").
+ * The workflow list's floating header and its search field.
  *
  * - Over the table, the header holds the page's name and the filters in one
  *   pill, and the search field in another at the far end.

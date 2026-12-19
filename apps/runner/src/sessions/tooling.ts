@@ -3,11 +3,10 @@
  * does this at start:
  *
  * - it links the `hercule` binary into the directory that goes at the front of
- *   every session's `PATH` (spec 15 section 2);
+ *   every session's `PATH`;
  * - it writes the `gh` shim into the same directory, so a session's `gh` runs
  *   with a fresh GitHub token (see `gh-shim.ts`);
- * - it writes the Claude plugin directory that holds the skill (spec 06
- *   section 9.3).
+ * - it writes the Claude plugin directory that holds the skill.
  *
  * All of it is rewritten at every start, not only the first. An upgraded binary
  * has to replace the symlink, the shim and the skill text an older build left

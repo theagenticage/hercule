@@ -8,7 +8,7 @@
  * latest activity, rows jumped every time a thread did something, which made
  * the sidebar hard to read and to click.
  *
- * The web app keeps the grouping of `buildThreadGroups` (spec 14 §App shell).
+ * The web app keeps the grouping of `buildThreadGroups`.
  */
 import {
   THREAD_BRANCH_PREFIX,

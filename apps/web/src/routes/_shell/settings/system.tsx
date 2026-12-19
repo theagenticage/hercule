@@ -41,7 +41,6 @@ export const Route = createFileRoute("/_shell/settings/system")({
  * The access-mode fallback policy is a property of the system, not a setting:
  * a thread only ever falls back to a less permissive mode, so there is nothing
  * to choose. The screen describes the policy and offers no way to change it.
- * Spec 06 §8.4 and spec 13 §7 own the policy.
  */
 function System(): JSX.Element {
   const { client } = Route.useRouteContext();

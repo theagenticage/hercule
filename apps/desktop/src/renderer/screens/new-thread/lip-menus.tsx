@@ -14,7 +14,7 @@ import { MenuLine } from "../thread/menu-line";
 
 // The three menus of a Draft Thread's lip. Branch names and worktree names
 // are set in the UI face like every other name: the desktop keeps monospace
-// for code, commands and diffs (spec 17 §Design system, Bureau change 2).
+// for code, commands and diffs.
 
 /**
  * Renders the content of the workspace menu: where the thread works. Each

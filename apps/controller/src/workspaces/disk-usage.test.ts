@@ -1,6 +1,6 @@
 /**
  * Tests how the controller stores the disk usage a runner reports for its
- * workspaces (spec 03, section 6.9): only the entries whose values changed are
+ * workspaces: only the entries whose values changed are
  * written and announced, entries for workspaces the runner does not own are
  * dropped, and a workspace the report leaves out keeps what it has.
  */

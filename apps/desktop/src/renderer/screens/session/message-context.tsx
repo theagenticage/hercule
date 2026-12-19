@@ -1,8 +1,7 @@
 /**
  * What a user message shows under its bubble when it carried context: the
  * things it was about as live cards in two columns, then "Context sent with
- * it", folded, which opens in place to the block as it was sent (spec 17,
- * "Starting a thread").
+ * it", folded, which opens in place to the block as it was sent.
  */
 import { memo, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";

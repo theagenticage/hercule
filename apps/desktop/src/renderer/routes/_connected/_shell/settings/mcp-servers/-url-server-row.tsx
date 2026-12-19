@@ -7,11 +7,11 @@ import { projectsQuery } from "../../../../../app/queries";
 import { UrlServerRowView } from "../../../../../screens/settings/mcp-servers/server-list";
 
 /**
- * Renders one row of "Added by URL" and owns its switch (spec 17 §Settings,
- * MCP servers): the switch writes `enabled` of the server's record, one write
- * at a time, whichever control started it. A refusal shows under the row in
- * the controller's words. The guard and the refusal belong to the server, not
- * to the row, so the page of the same server shares them.
+ * Renders one row of "Added by URL" and owns its switch: the switch writes
+ * `enabled` of the server's record, one write at a time, whichever control
+ * started it. A refusal shows under the row in the controller's words. The
+ * guard and the refusal belong to the server, not to the row, so the page of
+ * the same server shares them.
  */
 export function UrlServerRow({ row }: { readonly row: UrlServerSettingsRow }): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;

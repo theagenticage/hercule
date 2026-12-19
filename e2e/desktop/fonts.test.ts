@@ -1,5 +1,5 @@
 /**
- * Tests which fonts the app reads at launch (spec 17, §Performance, rule 6).
+ * Tests which fonts the app reads at launch.
  * The page preloads the Latin subset of Inter, the UI font, so
  * that its request starts while the HTML parses. Every other face loads only
  * when text first needs it.

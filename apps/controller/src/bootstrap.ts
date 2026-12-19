@@ -592,7 +592,7 @@ export const bootWith = <A, E>(
             openDatabase(
               paths,
               // An existing Master Key is opened first, because a migration
-              // encrypts secrets again under it (spec 04, boot order). A key
+              // encrypts secrets again under it. A key
               // that cannot be opened stops the boot before the database
               // changes. A machine with no key yet gets one after the
               // migrations, in `masterKeyLayer`.

@@ -1,9 +1,9 @@
 /**
- * The answers of one open signal as the Inbox's pane draws them (spec 17 §The
- * pane): buttons, the suggested answer filled and carrying ↩ only on the
- * current ask, Done an unfilled button right after the others, the describe
- * line of the answer under the pointer or the focus, and the reply box of an
- * answer with a text field.
+ * The answers of one open signal as the Inbox's pane draws them: buttons, the
+ * suggested answer filled and carrying ↩ only on the current ask, Done an
+ * unfilled button right after the others, the describe line of the answer
+ * under the pointer or the focus, and the reply box of an answer with a text
+ * field.
  */
 import { useLayoutEffect, useRef, useState, type JSX } from "react";
 import type { DescribeLine, SignalAction } from "@hercule/contract";

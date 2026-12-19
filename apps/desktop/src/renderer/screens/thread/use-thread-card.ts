@@ -1,6 +1,6 @@
 /**
  * Reads what the Thread Card of one thread draws, and builds it with
- * `buildThreadCard` (spec 17 §Change views).
+ * `buildThreadCard`.
  */
 import { useCallback } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";

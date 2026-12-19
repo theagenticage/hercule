@@ -1,9 +1,9 @@
 /**
  * Finds the user's own material on this machine - instructions, and for
  * Claude Code its subagent definitions, commands and rules, from the default
- * install location of each harness - and makes it visible to one Thread
- * (spec 06 section 9.1). Skills are not among them: every Thread gets its
- * skills from the Skill Library instead (spec 06 section 9.4).
+ * install location of each harness - and makes it visible to one Thread.
+ * Skills are not among them: every Thread gets its
+ * skills from the Skill Library instead.
  *
  * This is the only code in the runner that knows those default locations.
  * Only the session context imports it, and dep-lint enforces that, so no

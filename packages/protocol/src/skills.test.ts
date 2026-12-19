@@ -24,7 +24,7 @@ import {
 
 const text = (value: string) => new TextEncoder().encode(value);
 
-/** The two files of the worked example in spec 02, Skill Revision, "The hash". */
+/** The two files of the worked example of a Skill Revision's hash. */
 const demoFiles: ReadonlyArray<SkillFile> = [
   { path: "scripts/hi.sh", mode: "755", content: text("echo hi\n") },
   {
@@ -46,7 +46,7 @@ const readFailure = (bytes: Uint8Array) => Effect.runSync(Effect.flip(readSkillA
 const segment = (length: number) => "a".repeat(length);
 
 describe("computeSkillRevisionHash", () => {
-  it("hashes spec 02's worked example to the hash the spec gives", async () => {
+  it("hashes the worked example to its known hash", async () => {
     const [script, skillMd] = demoFiles;
     expect(await sha256Hex(skillMd!.content)).toBe(
       "d4aa7a22156451e0f0abfbff93eccca660e313b219ad7f73c536addd2110e88a",
@@ -146,7 +146,7 @@ describe("buildSkillArchive and readSkillArchive", () => {
     expect(build([...demoFiles].reverse())).toEqual(archive);
   });
 
-  it("fails with the spec's message for a path too long for a ustar header", () => {
+  it("fails with its message for a path too long for a ustar header", () => {
     const path = `${segment(10)}/${segment(101)}`;
     const error = Effect.runSync(
       Effect.flip(buildSkillArchive([{ path, mode: "644", content: new Uint8Array(0) }])),

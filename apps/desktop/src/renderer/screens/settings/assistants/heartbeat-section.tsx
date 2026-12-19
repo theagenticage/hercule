@@ -20,7 +20,7 @@ import type { DesktopPlatform } from "../../../../ipc/platform/desktop-platform"
 import "./schedule.css";
 
 /**
- * Renders an assistant's Heartbeat section (spec 17 §Settings, Assistants):
+ * Renders an assistant's Heartbeat section:
  * the on and off switch, "Every <n> h from <hh:mm> to <hh:mm> in Web chat",
  * the day's timeline with a tick at each beat and a "now" line at
  * `nowMinutes`, and the prompt the heartbeat sends.

@@ -1,6 +1,6 @@
 /**
  * The watch list: the repositories whose issues, pull requests and checks a
- * GitHub Connection follows (spec 08 section 5.1). It is the union of two
+ * GitHub Connection follows. It is the union of two
  * sources:
  *
  * - the repo Resources linked to the Connection, read through the

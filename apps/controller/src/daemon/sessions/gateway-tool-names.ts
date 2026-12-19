@@ -1,5 +1,5 @@
 /**
- * Puts a gateway tool's own name in the Thread (spec 21 section 3.4).
+ * Puts a gateway tool's own name in the Thread.
  *
  * The gateway offers a tool whose name has odd characters, or is too long,
  * under a changed name: `search.pages` becomes `search_pages_52ac82`. A harness
@@ -103,7 +103,7 @@ export const makeGatewayToolNaming = Effect.gen(function* () {
      * which a real server's own tool name does not do in practice. The same
      * holds for an Antigravity name that a server of the repository's own
      * joins to look like a gateway tool's, and for the title Antigravity's
-     * card falls back to (spec 21 section 3.4).
+     * card falls back to.
      */
     restoreGatewayToolName: (event: HarnessEvent): Effect.Effect<HarnessEvent, SqlError> =>
       Effect.gen(function* () {

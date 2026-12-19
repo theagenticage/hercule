@@ -1,6 +1,6 @@
 /**
  * Tests that a request with several invalid fields is refused once, with every
- * problem in `details.issues` (spec 11, "One error per response"). Each case
+ * problem in `details.issues`. Each case
  * sends a real request over a socket, so the transport does all the decoding.
  */
 import { describe, expect, it } from "vitest";

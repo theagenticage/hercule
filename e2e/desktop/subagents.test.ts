@@ -1,7 +1,7 @@
 /**
  * Tests the subagents of a thread in the packaged app, signed in to a real
  * controller whose thread runs on a scripted runner that makes the session's
- * own agent start subagents (spec 17, §Thread, Subagents):
+ * own agent start subagents:
  *
  * - while the main agent is idle and a subagent's question is docked, the
  *   subagent's Stop is two clicks away, through the pager's "Open subagent"

@@ -1,6 +1,6 @@
 /**
  * The items of the Wiki list: a page's row at each of the list's two widths,
- * with the table's column heads (spec 19 section 8.2). The project and
+ * with the table's column heads. The project and
  * repository headings are the grouped list's (`ProjectGroupedList`).
  *
  * Each row is a link to the page that draws itself the space above it the

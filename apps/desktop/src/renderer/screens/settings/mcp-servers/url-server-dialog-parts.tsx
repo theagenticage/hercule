@@ -1,12 +1,11 @@
 /**
- * The parts of the two dialogs that write a server added by URL (spec 17
- * §Settings, MCP servers, Adding and replacing): the Add by URL dialog, and
- * the token dialog that the page's "Replace token…" and the "Sign in…" of a
- * thread line and of the band open. Presentational: every part draws a step
- * (`describeUrlServerStep`), which holds the words and the actions, and calls
- * the attempt for the user's presses. The two orchestrators
- * (`-add-server-dialog.tsx` of the route, and `token-dialog.tsx`) hold the
- * attempt and the fields.
+ * The parts of the two dialogs that write a server added by URL: the Add by
+ * URL dialog, and the token dialog that the page's "Replace token…" and the
+ * "Sign in…" of a thread line and of the band open. Presentational: every
+ * part draws a step (`describeUrlServerStep`), which holds the words and the
+ * actions, and calls the attempt for the user's presses. The two
+ * orchestrators (`-add-server-dialog.tsx` of the route, and
+ * `token-dialog.tsx`) hold the attempt and the fields.
  */
 import {
   useEffect,

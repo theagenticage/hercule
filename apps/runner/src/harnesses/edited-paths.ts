@@ -1,7 +1,7 @@
 /**
  * Builds the `detail` fields that report which files a `file_change` item
  * edited. Every adapter writes them the same way, so the runner reads them in
- * one place (spec 19 section 4.1).
+ * one place.
  */
 import { MAX_FACT_LENGTH } from "@hercule/protocol";
 

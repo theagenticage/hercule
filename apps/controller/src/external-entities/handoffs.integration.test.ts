@@ -1,7 +1,6 @@
 /**
  * Tests handing an External Entity to a workflow, over HTTP against a real
- * controller, on real rows (spec 11, `externalEntity.handOff` and
- * `externalEntity.undoHandOff`; spec 20):
+ * controller, on real rows:
  *
  * - the Task and run a handoff makes or continues, and its refusals, each of
  *   which writes nothing;

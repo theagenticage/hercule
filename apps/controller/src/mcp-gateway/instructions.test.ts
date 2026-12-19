@@ -1,4 +1,4 @@
-/** Tests the one-line instructions the gateway sends (spec 21 section 3.2). */
+/** Tests the one-line instructions the gateway sends. */
 import { describe, expect, it } from "vitest";
 import { buildInstructions } from "./instructions";
 

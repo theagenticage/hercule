@@ -84,7 +84,7 @@ function useSavedProviderAccountDefaultHarness(client: HerculeClient, account: P
 
 /**
  * Renders the sheet of the Provider Account `account` over the Providers
- * page (spec 17 §Settings, Providers):
+ * page:
  *
  * - Name: the label, edited in place;
  * - Usage: each window or the credit with its reset time, as on the card,

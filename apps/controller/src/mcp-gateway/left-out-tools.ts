@@ -1,5 +1,5 @@
 /**
- * Tools a server lists that the gateway does not offer (spec 21 section 3.4):
+ * Tools a server lists that the gateway does not offer:
  * the words the Thread gets, and how often it is told. Everything here is
  * pure except the map `claimLeftOutWarnings` records into.
  */

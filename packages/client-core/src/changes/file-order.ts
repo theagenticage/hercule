@@ -1,6 +1,6 @@
 /**
  * The order a checkout's Changed Files are drawn in, and which of them start
- * folded (spec 17 §Change views, Files).
+ * folded.
  */
 import type { ChangedFile } from "@hercule/contract";
 

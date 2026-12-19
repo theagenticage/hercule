@@ -230,7 +230,7 @@ export const buildReadableCondition = (entityAlias: string): string =>
   `EXISTS (SELECT 1 FROM external_entity_observations readable_observation WHERE readable_observation.ref = ${entityAlias}.ref AND readable_observation.access = 'ok')`;
 
 /**
- * Checks that a record is a restricted place (spec 20 section 1.3): not a
+ * Checks that a record is a restricted place: not a
  * full work record, and no Connection can read it now. Such a record shows no
  * title, identifier or URL anywhere, only its kind and noun. A full work
  * record that lost access is not restricted: it keeps its last known facts and

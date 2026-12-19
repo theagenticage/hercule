@@ -8,7 +8,7 @@
  * run it.
  *
  * A session runs against the account's own Harness Home under the
- * runner's storage (spec 06 section 4.2), which in a throwaway Hercule Home is
+ * runner's storage, which in a throwaway Hercule Home is
  * empty. The developer's own `~/.claude` login cannot be copied into it - on
  * macOS it is a Keychain item keyed by that directory - so this test needs
  * `ANTHROPIC_API_KEY` in the environment. Without a logged-in account, the

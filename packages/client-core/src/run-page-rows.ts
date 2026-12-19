@@ -1,6 +1,6 @@
 /**
- * What a run's page shows above and beside its graph (spec 17 §Workflows,
- * "A run's page"): the lead, the earlier-version note, and the step timeline.
+ * What a run's page shows above and beside its graph: the lead, the
+ * earlier-version note, and the step timeline.
  *
  * This module is the subpath `@hercule/client-core/run-page-rows`, not part
  * of the index, so that it stays off the desktop app's first screen.

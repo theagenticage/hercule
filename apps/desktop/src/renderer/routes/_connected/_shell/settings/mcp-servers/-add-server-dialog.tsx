@@ -18,11 +18,11 @@ import {
 } from "../../../../../screens/settings/mcp-servers/url-server-dialog-parts";
 
 /**
- * Renders the Add by URL dialog of Settings > MCP servers (spec 17 §Adding and
- * replacing): the Address and the Name, "Check server" (which creates the
- * server), then the token step, the check's outcome, and the done step. The
- * controller's refusals of an address that is added already, or that a plugin
- * offers, show in the form with their button.
+ * Renders the Add by URL dialog of Settings > MCP servers: the Address and the
+ * Name, "Check server" (which creates the server), then the token step, the
+ * check's outcome, and the done step. The controller's refusals of an address
+ * that is added already, or that a plugin offers, show in the form with their
+ * button.
  *
  * The server is created by the check, so it stays in the list when the dialog
  * is closed after it, and the dialog says so. The address and the name are

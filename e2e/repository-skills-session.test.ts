@@ -1,7 +1,7 @@
 /**
  * Tests that Claude Code, Codex and pi Threads get the skills of their
  * workspace's repositories beside the Skill Library, and never the user's own
- * skills, through the release binary (spec 06 section 9.4).
+ * skills, through the release binary.
  *
  * The repositories are bare ones in a temporary directory, and each resource
  * refers to its repository by an `https://` URL that git's `insteadOf`

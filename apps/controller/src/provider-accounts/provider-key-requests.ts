@@ -1,6 +1,6 @@
 /**
- * The requests the controller makes to a provider with an account's key
- * (spec 06 sections 15.2, 16 and 18). An account kind declares each request: one
+ * The requests the controller makes to a provider with an account's key.
+ * An account kind declares each request: one
  * GET with headers that may hold the placeholder `{apiKey}`.
  *
  * - `check` asks the provider whether it accepts a key, before the key is
@@ -8,8 +8,8 @@
  * - `readUsage` reads the account's usage from the provider's endpoint. The
  *   kind's plugin supplies the function that turns the response body into
  *   readings.
- * - `readCatalog` reads the account's Model Catalog from the provider's API
- *   (spec 06 section 16). The provider's plugin supplies the function that
+ * - `readCatalog` reads the account's Model Catalog from the provider's API.
+ * The provider's plugin supplies the function that
  *   turns the response body into models.
  *
  * All three touch no database: the caller stores what they find. The request is

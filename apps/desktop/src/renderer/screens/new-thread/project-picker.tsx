@@ -23,7 +23,7 @@ const findNextRow = (list: HTMLElement, step: 1 | -1): HTMLButtonElement | undef
 /**
  * Renders the project picker: the question a new thread starts with, which
  * project it is in. The project comes first because it bounds the repos and
- * workspaces the draft can offer (spec 14 §The composer).
+ * workspaces the draft can offer.
  *
  * The picker is a modal dialog over a scrim, with one row per project: its
  * tile and name, its shortcut at the right, and what it holds under the

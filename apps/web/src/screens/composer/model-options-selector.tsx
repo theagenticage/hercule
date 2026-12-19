@@ -13,7 +13,7 @@ const HEADER = "Model options";
  * because the harness defines the choices.
  *
  * The trigger shows the current value (`high ⚡`) rather than a name, at a
- * fixed minimum width (spec 14 §Measurements). A short value and its caret sit
+ * fixed minimum width. A short value and its caret sit
  * together at the right end, beside the model pill, instead of the caret
  * floating at the far end of the minimum width.
  */

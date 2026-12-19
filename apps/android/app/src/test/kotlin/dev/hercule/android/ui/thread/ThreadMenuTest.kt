@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Tests the Thread screen's ⋮ menu (spec 18 §Thread, "The ⋮ menu"): it lists the actions of the
+ * Tests the Thread screen's ⋮ menu: it lists the actions of the
  * row that holds the session on screen, a tap takes one on that row, its Snooze shows the choices
  * under a Back row, its Archive… asks about the row as it was at the tap, and Artifacts opens
  * the thread's artifacts, also for a session no row holds. Draws the book's Fix thread with its menu open.

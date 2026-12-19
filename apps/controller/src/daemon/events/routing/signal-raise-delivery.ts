@@ -1,6 +1,6 @@
 /**
  * The delivery of signal raises: turns each raise the intake routing table
- * wrote into a signal (spec 10 §9.2).
+ * wrote into a signal.
  *
  * It reads the pending raises instead of remembering what the router just
  * wrote, so a raise whose signal was not written, because the controller was

@@ -11,7 +11,7 @@ export type TomlScalar = string | number | boolean;
  *
  * The parser is Bun's, which both the binary and the tests run on, so this
  * function only flattens. Bootstrap config is four scalar keys Hercule writes
- * itself (spec 15 section 6), so any value that is not a scalar or a table is
+ * itself, so any value that is not a scalar or a table is
  * rejected, and the error names its key. The caller rejects the keys it does
  * not know.
  */

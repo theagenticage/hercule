@@ -32,8 +32,6 @@
  *   `skipped`;
  * - writes one audit entry naming the signals it changed, and none when it
  *   changed nothing.
- *
- * Spec 10 §9 owns the rules.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -922,7 +920,7 @@ const make = Effect.gen(function* () {
      *
      * In the same transaction, the core offers an Ignore Rule for each group
      * of a plugin kind whose last five signals the user has now marked done
-     * without answering (spec 10 §9.9, "The core suggests rules").
+     * without answering.
      *
      * Fails with:
      *

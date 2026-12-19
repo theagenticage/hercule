@@ -1,5 +1,5 @@
 /**
- * The parts of a run's page (spec 17 §Workflows, "A run's page"), top to
+ * The parts of a run's page, top to
  * bottom:
  *
  * - the header: the crumb from Workflows through the run's workflow to the

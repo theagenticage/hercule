@@ -537,8 +537,8 @@ describe("the Wiki over HTTP", () => {
         repository: "github.com/acme/web",
         body: PAGE.body,
       });
-      // A filter on a Resource that no longer exists matches nothing (spec 19
-      // section 3.2); the page is still listed without one.
+      // A filter on a Resource that no longer exists matches nothing; the
+      // page is still listed without one.
       expect(await listSlugs(arranged, `?resourceId=${resourceId}`)).toEqual([]);
       expect(await listSlugs(arranged)).toEqual([PAGE.slug]);
     });

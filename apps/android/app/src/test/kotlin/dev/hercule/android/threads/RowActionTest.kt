@@ -14,8 +14,7 @@ import org.junit.Test
 
 /**
  * Tests [listRowActions], [pickRowSwipes] and [listThreadMenuActions] against the long-press
- * sheet's, the swipes' and the Thread screen's ⋮ menu's columns of the placement table in spec 18
- * §Threads, "Row actions": one case per row of the table, and the rule of the entries marked *
+ * sheet's, the swipes' and the Thread screen's ⋮ menu's columns of the placement table: one case per row of the table, and the rule of the entries marked *
  * (Mark as unread is for the session the surface opens, while the user can mark it unread).
  */
 class RowActionTest {

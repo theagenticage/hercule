@@ -1,5 +1,5 @@
 /**
- * `hercule promote` on the new machine (spec 03 section 8.2): previews the old
+ * `hercule promote` on the new machine: previews the old
  * controller, pulls its data into this machine's empty Hercule Home, asks the
  * old controller to switch, and installs the Service Unit.
  *

@@ -1,6 +1,6 @@
 /**
- * Tests the Task of a workflow run's step sessions, and of a fork of one
- * (spec 09, "Which Task a session gets"). The run is started by handing a
+ * Tests the Task of a workflow run's step sessions, and of a fork of one.
+ * The run is started by handing a
  * signal off, so it has a Task, in a workflow with two agent steps in one ephemeral
  * workspace.
  *

@@ -123,8 +123,7 @@ const NAME_TAKEN = "another runner already has that name";
 
 /**
  * The fleet's default runner gets work that names no runner, and a reserved
- * runner must never get such work, so the default cannot be reserved (spec 03
- * §5.5).
+ * runner must never get such work, so the default cannot be reserved.
  */
 const RESERVED_IS_THE_DEFAULT =
   "this is the fleet's default runner; choose another default before reserving it";

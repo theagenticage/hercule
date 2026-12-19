@@ -2,8 +2,8 @@
  * Compares the app's faces, marks and icons with the Bureau book's, pixel for
  * pixel, in both themes: `pnpm compare:bureau`. The book is its second
  * edition, in docs/design/crew-bureau-2. The first edition stays beside it in
- * docs/design/crew-bureau, byte for byte as the design prototype made it
- * (spec 17), but the app follows the second.
+ * docs/design/crew-bureau, byte for byte as the design prototype made it,
+ * but the app follows the second.
  *
  * It compares only the sheet of pieces. The book is frozen as the record of
  * the second edition (ADR 0047), so the app's tokens and fonts may move away

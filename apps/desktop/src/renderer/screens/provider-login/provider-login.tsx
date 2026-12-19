@@ -1,7 +1,7 @@
 /**
  * A Provider Account's row, with the sign-in that runs on the row's runner.
  * The first run's providers step lists one per account, and the draft's Sign
- * in button opens one in a dialog (spec 17, The first run, step 2).
+ * in button opens one in a dialog.
  */
 import { useEffect, useEffectEvent, useRef, useState, type JSX, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

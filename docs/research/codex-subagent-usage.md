@@ -1,6 +1,6 @@
 # Codex subagent usage across forks and resumes
 
-[Report Codex subagents, #437](https://github.com/theagenticage/hercule/issues/437) owns this probe. It resolves spec 06 §13.5's expected inherited total and checks whether cancellation after a process restart can count historical tokens again.
+[Report Codex subagents, #437](https://github.com/theagenticage/hercule/issues/437) owns this probe. It resolves the harness design's expected inherited total and checks whether cancellation after a process restart can count historical tokens again.
 
 ## Method
 

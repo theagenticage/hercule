@@ -1,5 +1,5 @@
 /**
- * What a client says about a Provider Account (spec 06 §15.3): its name, and
+ * What a client says about a Provider Account: its name, and
  * how it signs in. Every screen reads these from here, so no two screens name
  * the same account differently.
  */

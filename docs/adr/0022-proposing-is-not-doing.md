@@ -5,8 +5,8 @@ A decision Notification's bound actions are proposals: an agent session, a run's
 **Note, 2026-10-10 (ticket [#395](https://github.com/theagenticage/hercule/issues/395); decided in [#391](https://github.com/theagenticage/hercule/issues/391), [#392](https://github.com/theagenticage/hercule/issues/392) and [#398](https://github.com/theagenticage/hercule/issues/398)):** the decision stands, and Intake strengthens it ([ADR 0040](./0040-intake-holds-signals-notifications-are-hercules-own-messages.md)):
 
 - **Nothing exists until the user says yes.** A proposal is a `proposal` Signal, and no Task exists until the user presses Accept, which runs `task.create`.
-- **Bound actions sit on Signals too**, under the same rule: laying one out does nothing, and only the user's pick runs it, as the user ([spec 10 §9.4](../spec/10-triage-intake-and-notifications.md#94-actions-done-and-hand-to-an-agent)).
-- **`usableIn` replaces the curated list.** Each operation and plugin action lists the places it may be bound (`notification.answer`, `signal.answer`), and every one listed there must have a describe line ([spec 11](../spec/11-public-api-and-agent-surface.md#notification)).
+- **Bound actions sit on Signals too**, under the same rule: laying one out does nothing, and only the user's pick runs it, as the user.
+- **`usableIn` replaces the curated list.** Each operation and plugin action lists the places it may be bound (`notification.answer`, `signal.answer`), and every one listed there must have a describe line.
 - **A third author.** The plugin that owns an action writes that action's describe line. The producer that binds it still cannot change or hide it.
 - **Ignore Rules are user only.** `ignoreRule.create` and `ignoreRule.delete` refuse a session or a run, because a rule hides things from the user. An agent may only suggest one, as an `offer` the user picks.
 

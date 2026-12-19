@@ -1,6 +1,6 @@
 /**
- * The subagents of one Claude Code session, as the normalizer knows them
- * (spec 06 section 13.6). This module holds only the bookkeeping: it builds no
+ * The subagents of one Claude Code session, as the normalizer knows them.
+ * This module holds only the bookkeeping: it builds no
  * events from the harness's messages and calls nothing.
  *
  * Claude Code names a subagent two ways, and the registry links them:
@@ -184,7 +184,7 @@ export const recordAgentCall = (
  *
  * A new subagent under a parent that was stopped is stopped too: its stop is
  * `wanted`. Claude Code does not stop a background child with its parent, and
- * a parent can start a child after the user stopped it (spec 06 section 13.4).
+ * a parent can start a child after the user stopped it.
  *
  * When the normalizer dropped frames of the agent call, the subagent is
  * marked as having lost its opening frames, and the requests waiting for its

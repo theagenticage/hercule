@@ -27,8 +27,6 @@ ADR 0019 is right that the core should not run a state machine. It does not say 
 - **A workspace has a Task only if it is ephemeral.** The link is an explicit row (`task_workspaces`) written when a session joins a Task in an ephemeral workspace. It is never "the latest session in this workspace".
 - **A main workspace has no Task.** A main workspace is long-lived and shared by whatever runs in it. Two Threads that ran in the same one are not the same piece of work, so sharing it says nothing. A Thread in a main workspace still joins a Task it names, or its caller's, or gets a new one.
 
-The exact rules, and what happens to Threads that already exist, are in [spec 09](../spec/09-tasks.md).
-
 ## Considered options
 
 - **Replace `status` with `stage`.** Rejected: stored workflows, frozen plans, open answers and old events would stop working, and `tasks` would need a rebuild. A coarse reading costs one derived value and keeps all of them.
@@ -59,4 +57,3 @@ The exact rules, and what happens to Threads that already exist, are in [spec 09
 - **Clients keep only the words.** A client chooses how a fact reads, such as the question on the card's second line or "*Review PR* failed: *cause*", and nothing about whether the fact is true.
 - **The three facts are independent.** A card can show all of them, and there is no precedence between them and no combined field.
 
-The exact rules are in [spec 09](../spec/09-tasks.md#the-board), and how the desktop app draws them is in [spec 17](../spec/17-desktop-app.md#work).

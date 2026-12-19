@@ -1,6 +1,6 @@
 /**
  * The details pane's read: `task.readDetail` returns everything the pane of
- * one Task draws, in one reply (spec 09, spec 11).
+ * one Task draws, in one reply.
  *
  * The Task row is this domain's. The Task's sessions and runs belong to
  * domains that depend on this one, so this domain reaches them through ports

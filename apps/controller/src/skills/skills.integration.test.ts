@@ -8,7 +8,7 @@
  *   apply gets the new revision;
  * - the periodic check finds an update without anyone asking.
  *
- * and a session's proposals (spec 11 section 2 `skill`): who may propose,
+ * and a session's proposals: who may propose,
  * who applies, what taint refuses and where the caps stop a session.
  */
 import { describe, expect, it } from "vitest";

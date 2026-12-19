@@ -14,7 +14,7 @@
  * not look like KDE, and leaves KDE to Chromium, so KDE keeps KWallet. On the
  * desktops where Chromium picks a keyring that is the store it would have
  * picked anyway. A full port of Chromium's detection costs more bytes in
- * main's startup file than its budget allows (see spec 17, Performance), so
+ * main's startup file than its budget allows, so
  * the check for KDE is looser than Chromium's: any sign of KDE makes the app
  * leave the choice to Chromium, which can at worst keep `basic_text` on KDE 3
  * and on a list that names LXQt before KDE, as Chromium does today.

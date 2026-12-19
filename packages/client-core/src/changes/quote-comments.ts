@@ -1,8 +1,7 @@
 /**
- * The writes that add an outside review thread to the next message (spec 17
- * §Change views, Review Comments): a Review Comment that quotes the thread
- * is created, kept `open`, and then included, two writes with one failure
- * between them to name.
+ * The writes that add an outside review thread to the next message: a
+ * Review Comment that quotes the thread is created, kept `open`, and then
+ * included, two writes with one failure between them to name.
  */
 import type { ReviewComment, ReviewCommentCreateInput } from "@hercule/contract";
 import type { HerculeClient } from "../client";

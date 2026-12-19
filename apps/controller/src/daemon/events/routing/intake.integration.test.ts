@@ -1,6 +1,6 @@
 /**
  * Tests how a plugin's signals are raised from its events and ended, through
- * the whole event pipeline of a running controller (spec 10 §9.2). An event
+ * the whole event pipeline of a running controller. An event
  * is written to the log as the `desk` plugin below ingests it through its
  * Connection, the intake routing table runs the signal kind's rule and ends,
  * and the signal raise delivery calls the plugin's `build` and writes the

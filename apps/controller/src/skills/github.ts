@@ -1,7 +1,6 @@
 /**
- * Reads GitHub Skill Sources for the update check (spec 11 §2 `skill.check`,
- * spec 16 B): the commit a branch points at, and the trees of skill folders at
- * that commit.
+ * Reads GitHub Skill Sources for the update check: the commit a branch points
+ * at, and the trees of skill folders at that commit.
  *
  * Only public repositories are read, without a token:
  *

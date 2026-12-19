@@ -94,12 +94,12 @@ export function useSyntaxRuns(
  * click, the button reads "Copied" or "Copy failed", and a hidden live region
  * announces the same words to a screen reader.
  *
- * The code is coloured when the highlighter knows its language (spec 14,
- * Change views). It draws plain until the highlighter has loaded, then
- * coloured, with only the colour of its text changed, so nothing moves. A
- * block too long to colour, in a language the highlighter does not know, or
- * that the highlighter fails on stays plain, and so does a block the caller
- * says is still being written (`colors`).
+ * The code is coloured when the highlighter knows its language. It draws
+ * plain until the highlighter has loaded, then coloured, with only the
+ * colour of its text changed, so nothing moves. A block too long to colour,
+ * in a language the highlighter does not know, or that the highlighter
+ * fails on stays plain, and so does a block the caller says is still being
+ * written (`colors`).
  *
  * Draw it with a stable React key: a key that changes with the text would
  * remount the block and reset its wrap choice while an answer streams in.

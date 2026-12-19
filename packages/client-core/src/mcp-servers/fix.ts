@@ -10,7 +10,7 @@ import { describeSignInAction, type McpServerView, type SignInAction } from "./v
 /**
  * One server a `runtime.warning` names, and why: the entry of the event's
  * `mcpServers` field. The reason is a reason a start leaves a server out, or
- * `not-in-list` or `timed-out` for a refused call (spec 21 section 3.6).
+ * `not-in-list` or `timed-out` for a refused call.
  */
 export type McpServerWarningEntry = NonNullable<
   Extract<TranscriptRow["event"], { _tag: "runtime.warning" }>["mcpServers"]

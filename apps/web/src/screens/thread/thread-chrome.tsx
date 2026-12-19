@@ -223,8 +223,7 @@ const CRUMB_TEXT = "max-w-[120px] truncate";
  *
  * The thread's page and the draft thread screen draw this row instead of the
  * shell's top bar, because the shell's title would repeat the same
- * information one row higher. Spec 14
- * §The thread surface owns the row.
+ * information one row higher.
  */
 export function ThreadChrome({
   crumb,
@@ -328,7 +327,7 @@ const DOCK_TOGGLE = cn(
 
 /**
  * Renders the dock pill, in the shape of the header's other actions: two
- * toggles in one pill (spec 14 §Change views on the thread surface).
+ * toggles in one pill.
  *
  * - **Thread Card** shows or hides the card where it sits inline, and opens
  *   and closes it where it floats, as the browser's popover it invokes. The

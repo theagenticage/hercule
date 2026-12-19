@@ -1,6 +1,6 @@
 /**
  * What every screen that shows an artifact shares, loaded with the first
- * screen rather than with the artifacts' own chunk (spec 14 §Artifacts):
+ * screen rather than with the artifacts' own chunk:
  *
  * - the thread an artifact is shown in, which the thread's layout route
  *   provides: a frame sends to it, when it may, and opens the artifact in its

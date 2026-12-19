@@ -1,5 +1,5 @@
 /**
- * Reads and writes the files each session edited (spec 19 section 2.4).
+ * Reads and writes the files each session edited.
  * Nothing here decides policy: which Discussion is the target, and what gets
  * written when sessions overlap, are the service's.
  */

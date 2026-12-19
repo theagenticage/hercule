@@ -11,14 +11,13 @@ import { ServerRowView } from "../../../../../screens/settings/mcp-servers/serve
 import { LazyReplaceDialog } from "./-lazy-dialogs";
 
 /**
- * Renders one row of "From your Connections" and owns its switch (spec 17
- * §Settings, MCP servers): a row with no record creates its server when
- * switched on, a row with a record turns it on or off, as the cache holds it
- * when the switch is pressed. While the write runs
- * the switch ignores presses. A refusal shows under the row, in the
- * controller's words. The refusal and the guard belong to the row's target,
- * not to the row, so closing the section and opening it again keeps a write
- * that still runs.
+ * Renders one row of "From your Connections" and owns its switch: a row with
+ * no record creates its server when switched on, a row with a record turns
+ * it on or off, as the cache holds it when the switch is pressed. While the
+ * write runs the switch ignores presses. A refusal shows under the row, in
+ * the controller's words. The refusal and the guard belong to the row's
+ * target, not to the row, so closing the section and opening it again keeps
+ * a write that still runs.
  *
  * Switching on a row with no record while servers added by URL sit on its
  * address opens the Replace dialog and writes nothing.

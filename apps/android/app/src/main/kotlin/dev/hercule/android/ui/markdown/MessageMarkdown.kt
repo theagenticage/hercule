@@ -59,8 +59,7 @@ internal fun parseMessage(text: String, author: MessageAuthor): MarkdownDocument
 /**
  * Draws the [text] of a message by [author] as markdown, which the user can select and copy.
  *
- * While the agent is still [writing] it, the text is drawn in two parts, as the desktop draws it
- * (spec 17, the thread's transcript):
+ * While the agent is still [writing] it, the text is drawn in two parts, as the desktop draws it:
  *
  * - its finished paragraphs, as markdown;
  * - the paragraph being written, as plain text, ending in a caret of [caret]'s colour when given.

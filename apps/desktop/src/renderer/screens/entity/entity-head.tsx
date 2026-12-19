@@ -1,8 +1,7 @@
 /**
- * The head of the Entity surface (spec 17 §Change views, The Entity
- * surface): what Hercule stores of the linked thing, drawn before anything
- * is read from its source, so a thing that cannot be read still says what
- * it is.
+ * The head of the Entity surface: what Hercule stores of the linked thing,
+ * drawn before anything is read from its source, so a thing that cannot be
+ * read still says what it is.
  */
 import type { JSX, ReactNode } from "react";
 import { isWebUrl } from "@hercule/client-core/thread-card";

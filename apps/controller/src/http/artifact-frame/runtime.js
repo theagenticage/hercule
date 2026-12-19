@@ -1,5 +1,5 @@
 // The artifact runtime: the one script of the frame at /artifact-frame/, inlined into
-// its document (spec 13, "The artifact frame"). The host posts `theme` and `render`;
+// its document. The host posts `theme` and `render`;
 // the frame answers with `ready`, `height`, `error`, `send` and `open`
 // (@hercule/client-core/artifacts). There is no library: the page an agent wrote is
 // HTML, CSS, SVG and JS, styled with the theme's variables and the base sheet.

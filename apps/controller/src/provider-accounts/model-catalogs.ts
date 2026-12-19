@@ -1,6 +1,6 @@
 /**
  * Model Catalogs: the list of models each Provider Account may use, as the
- * provider's catalog source reports it for that account (spec 06 section 16).
+ * provider's catalog source reports it for that account.
  *
  * A catalog is read in one of two ways, by the provider's `catalogSource`:
  *
@@ -51,7 +51,7 @@ import type { ProbePair, ReadStamp } from "./probes";
 import { providerAccountRepository } from "./repository";
 import { takesCatalogDeclarations } from "./run-descriptor";
 
-/** How old a catalog's last successful read may be before it is read again (spec 06 section 16.3). */
+/** How old a catalog's last successful read may be before it is read again. */
 const CATALOG_MAX_AGE_MILLIS = 4 * 60 * 60 * 1000;
 
 const NO_SUCH_PROVIDER_ACCOUNT = "no such provider account";

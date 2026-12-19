@@ -303,7 +303,7 @@ a.set-table-row:hover + .set-table-row::before {
   white-space: nowrap;
 }
 
-/* A narrow window (spec 17 §Settings, The frame). While the body is narrower
+/* A narrow window. While the body is narrower
    than 520px, a row's control stacks under its label, so nothing clips and
    nothing scrolls sideways. */
 @container (width < 520px) {

@@ -115,14 +115,13 @@ const COLUMNS =
 
 /**
  * The memory one session is assumed to need. A runner's default session cap
- * is its memory divided by this, and never less than one. Spec 03 §5.3 owns
- * the rule.
+ * is its memory divided by this, and never less than one.
  */
 const BYTES_PER_SESSION = 2 * 1024 ** 3;
 
 /**
  * The free disk space below which a runner takes no new placements, unless
- * the owner sets another value for that runner. Spec 03 §6.2 owns the default.
+ * the owner sets another value for that runner.
  */
 const DEFAULT_DISK_WATERMARK_BYTES = 10 * 1024 ** 3;
 

@@ -12,8 +12,7 @@
 
 /* The book lays the record out in two columns, 940px wide: the settings,
    and on the right the Memory column. The book's `.rec`. The book's column
-   also lists reminders, which the app does not draw (spec 17 §Settings,
-   Assistants). */
+   also lists reminders, which the app does not draw. */
 .set-col:has(> .assistant-settings) {
   width: min(940px, 100%);
 }

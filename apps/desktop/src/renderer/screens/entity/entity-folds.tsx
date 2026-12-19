@@ -1,9 +1,9 @@
 /**
- * The two folds of Review mode's head (spec 17 §Change views, The Entity
- * surface): the compact Checks, which name every check not passing without
- * unfolding, and the description, folded to its first line. Both are drawn
- * from the blocks the source gives (`externalEntity.readBlocks`), so the
- * Inbox's own drawing of those blocks stays as it is.
+ * The two folds of Review mode's head: the compact Checks, which name
+ * every check not passing without unfolding, and the description, folded
+ * to its first line. Both are drawn from the blocks the source gives
+ * (`externalEntity.readBlocks`), so the Inbox's own drawing of those
+ * blocks stays as it is.
  */
 import { useState, type JSX, type ReactNode } from "react";
 import { summarizeDetails } from "@hercule/client-core/changes";

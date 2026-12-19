@@ -1,7 +1,6 @@
 /**
  * The Diff Scopes a checkout's Changes surface offers, and the key that
- * names one (spec 17 §Change views, spec 11 "Changes of a workspace, read on
- * demand").
+ * names one.
  */
 import type { DiffScope, WorkspaceChanges, WorkspaceChangesQuery } from "@hercule/contract";
 

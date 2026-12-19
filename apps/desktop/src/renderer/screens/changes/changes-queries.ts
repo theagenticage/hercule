@@ -1,7 +1,6 @@
 /**
  * How the Changes surface reads a checkout's changes from its runner: the
- * file list under one Diff Scope, and one file's diff (spec 17 §Change
- * views, spec 11 "Changes of a workspace, read on demand"). They live beside
+ * file list under one Diff Scope, and one file's diff. They live beside
  * the surface, not in `app/queries.ts`, because nothing else reads them and
  * the first screen's chunk should not carry them.
  *

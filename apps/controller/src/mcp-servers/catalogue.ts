@@ -1,7 +1,7 @@
 /**
  * The catalogue view of MCP Servers: each server read together with the
  * Connection and the plugin it depends on, and the verdicts the rest of the
- * controller draws from those facts (spec 21 sections 3.3, 3.6 and 3.8).
+ * controller draws from those facts.
  *
  * Three readers ask different questions about the same facts, so each has its
  * own verdict, and each is a function of the view alone:

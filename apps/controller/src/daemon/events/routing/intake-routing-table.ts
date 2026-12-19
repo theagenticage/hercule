@@ -1,7 +1,7 @@
 /**
  * The routing table for Intake: one route per active event source that
  * declares signal kinds. It raises a plugin's signals from the source's
- * events and ends them, as spec 10 §9.2 describes.
+ * events and ends them.
  *
  * The route takes only an event the source's plugin ingested through one of
  * its Connections. An event emitted by hand with the same kind neither

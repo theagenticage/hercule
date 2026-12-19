@@ -1,6 +1,6 @@
 /**
  * The desktop perf script's Inbox scenario: what the Inbox costs, row by row
- * of spec 17 §What the Inbox costs. Pass `--inbox-only` to `perf.ts`.
+ * of its budget. Pass `--inbox-only` to `perf.ts`.
  *
  * GitHub cannot be reached offline, so the Inbox's world is written into the
  * stopped controller's database, in the shape the GitHub plugin reports it,

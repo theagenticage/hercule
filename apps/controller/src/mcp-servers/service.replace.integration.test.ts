@@ -167,7 +167,7 @@ describe("Replace", () => {
         // The controller closes the old session when the Replace commits. It
         // sends no DELETE for it, because the revision that session was opened
         // with is gone and a request of it may carry its token only until
-        // then (spec 21 section 5.2). Nothing reaches the old session, and no
+        // then. Nothing reaches the old session, and no
         // call has asked for a new one yet.
         expect(fake.requests.filter((request) => request.sessionId === oldSessionId)).toHaveLength(
           requestsOfOldSession,

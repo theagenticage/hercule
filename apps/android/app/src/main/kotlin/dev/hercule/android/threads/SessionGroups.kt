@@ -7,7 +7,7 @@ import kotlin.time.Instant
 
 /**
  * The sessions of one workspace that the Threads tab shows as one row, as the desktop sidebar
- * does (spec 17 §The sidebar).
+ * does.
  *
  * Ported from `SessionGroup` in packages/client-core/src/threads/session-groups.ts.
  */

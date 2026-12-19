@@ -1,9 +1,8 @@
 /**
- * Tests the Thread Card as the thread's split mounts it (spec 17 §Change
- * views): inline beside the transcript while the main pane has room, its
- * rows and what they open, its toggle in the dock pill, the float over the
- * chat while the side pane is open, and no redraw on the session's
- * once-a-second push.
+ * Tests the Thread Card as the thread's split mounts it: inline beside the
+ * transcript while the main pane has room, its rows and what they open,
+ * its toggle in the dock pill, the float over the chat while the side pane
+ * is open, and no redraw on the session's once-a-second push.
  */
 import type { ComponentProps, JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

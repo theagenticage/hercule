@@ -7,8 +7,8 @@
  * each, lists them in Waiting on you and in its Go menu. All of them read
  * this one list, so they always agree.
  *
- * Each entry carries two views of the open Requests, because spec 17 asks
- * for different ones:
+ * Each entry carries two views of the open Requests, because the apps need
+ * different ones:
  *
  * - Waiting on you shows the oldest Request, as the dock on the composer and
  *   the Office do;
@@ -17,8 +17,8 @@
  *
  * The sessions of runs that wait on the user are a list of their own
  * (`listWaitingRunSessions`). Waiting on you shows them under "From runs",
- * but the badge, the notifications and the Go menu leave them out (spec 17
- * §Native behaviour), so they are not entries of this list.
+ * but the badge, the notifications and the Go menu leave them out, so they
+ * are not entries of this list.
  */
 import type { Session, SessionRequest } from "@hercule/contract";
 import type { AssistantRow } from "./assistants/rows";

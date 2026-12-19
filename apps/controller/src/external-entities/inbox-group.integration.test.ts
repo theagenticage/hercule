@@ -1,6 +1,5 @@
 /**
- * Tests reading the group of one thing over HTTP against a real controller
- * (spec 11, `externalEntity.readInboxGroup`; spec 20 section 8.6):
+ * Tests reading the group of one thing over HTTP against a real controller:
  *
  * - two linked things on the Inbox are one group, with the link that joins them;
  * - a thing on the Inbox that is linked to nothing is a group of one;
@@ -91,7 +90,7 @@ describe("readInboxGroup", () => {
   it("titles the group of a thing that lost access with its last known title, and says so on its member", async () => {
     await withNorthwind(async (controller) => {
       const { base, token } = controller;
-      // A full record that lost access (spec 20 section 1.3) is not a restricted place.
+      // A full record that lost access is not a restricted place.
       const account = await createAccount(controller, "bot");
       const thing = await arrangeThing(controller, {
         kind: TICKET_KIND,

@@ -1,6 +1,6 @@
 /**
  * Tests Settings > Connections in the packaged app, signed in to a real
- * controller (spec 17 §Settings, Connections, and §Testing):
+ * controller:
  *
  * - the strip counts the events of the last 24 hours, the Connections and
  *   the failing ones, and each row draws its events of the last 24 hours as

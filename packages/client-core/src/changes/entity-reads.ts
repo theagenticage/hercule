@@ -1,6 +1,6 @@
 /**
  * What the Entity surface says when it cannot read a linked thing from its
- * source (spec 17 §Change views, spec 20): before any read, from the stored
+ * source: before any read, from the stored
  * record's access, and after a read that failed, from the error. It never
  * reads again on its own: the user presses Refresh, or a push about the
  * thing reads it again.

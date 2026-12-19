@@ -1,7 +1,7 @@
 /**
  * The layout every diff is drawn in, stacked or split, saved as the user's
- * `ui.diff.layout` setting, so it follows them to every device (spec 17
- * §Change views, Toolbar). The Changes surface and Review mode share it.
+ * `ui.diff.layout` setting, so it follows them to every device. The
+ * Changes surface and Review mode share it.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";

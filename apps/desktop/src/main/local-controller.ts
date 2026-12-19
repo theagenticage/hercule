@@ -1,8 +1,7 @@
 /**
  * Hercule on this Mac: at a launch with no controller URL saved, main looks
  * for the address of Hercule's controller here, and on the user's request
- * starts it as a Service Unit, through the installed binary. Spec 17
- * (§First run) owns the rules.
+ * starts it as a Service Unit, through the installed binary.
  */
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";

@@ -1,6 +1,6 @@
 /**
  * The text of an Edit Overlap system Post: what one call changed in one
- * Discussion (spec 19 section 5.5). This module builds the text from what the
+ * Discussion. This module builds the text from what the
  * Edit Overlap service collected, and bounds it. It reads nothing and writes
  * nothing.
  */

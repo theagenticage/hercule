@@ -10,7 +10,7 @@ Accepted. Decided by [State store and first run (#56)](https://github.com/theage
 
 The first real controller code landed with #56 and the source layout was never decided, so it drifted into by-type folders: `repositories/` next to `keys/`, and the domains themselves nowhere.
 
-ADR 0031 fixes the shape of every feature: a domain carries a repository, a service whose methods are the operations, and a one-line transport handler. By-type folders smear that one feature across three trees, so reading or changing a feature means holding three paths in your head and deleting one means visiting three places. The number of domains is known from the spec and it is large - tasks, runs, sessions, events, connections, plugins, workflows, notifications - so this only gets worse.
+ADR 0031 fixes the shape of every feature: a domain carries a repository, a service whose methods are the operations, and a one-line transport handler. By-type folders smear that one feature across three trees, so reading or changing a feature means holding three paths in your head and deleting one means visiting three places. The number of domains is known from the design and it is large - tasks, runs, sessions, events, connections, plugins, workflows, notifications - so this only gets worse.
 
 Test placement was equally undecided, and it interacts: a mirrored `tests/` tree is a fourth copy of the same structure.
 
@@ -30,11 +30,11 @@ Source under an app or package is organized **by domain**, one folder per domain
 
 ## Consequences
 
-- Cohesion: a folder maps to a spec section, and deleting a feature is one `rm -r`.
+- Cohesion: a folder maps to a domain, and deleting a feature is one `rm -r`.
 - Tests survive refactoring, and an unpaired `x.test.ts` is a visible signal that `x.ts` went away.
 - Domain boundaries must be known before writing code. When a new area has no obvious domain word, that is a GLOSSARY.md gap to close first, not a folder to invent.
 - Cross-domain imports need discipline: reaching past an `index.ts` compiles fine, so review has to catch it.
-- Unit and integration tests are told apart by name, not by directory. In practice the distinction is thin here: spec 04 forbids mock repositories, so most controller tests are small integration tests against a ~~`:memory:` database~~ temporary database file *(amended 2026-10-18, [#109](https://github.com/theagenticage/hercule/issues/109); see [ADR 0004](./0004-controller-state-lives-in-one-sqlite-database.md))* already.
+- Unit and integration tests are told apart by name, not by directory. In practice the distinction is thin here: mock repositories are forbidden, so most controller tests are small integration tests against a ~~`:memory:` database~~ temporary database file *(amended 2026-10-18, [#109](https://github.com/theagenticage/hercule/issues/109); see [ADR 0004](./0004-controller-state-lives-in-one-sqlite-database.md))* already.
 
 ## Amendment: the web app's layout (2026-09-04)
 
@@ -42,7 +42,7 @@ Recorded by [The web app shell (#58)](https://github.com/theagenticage/hercule/i
 
 - **`apps/web/src/app/` is the third non-domain folder**, the web app's equivalent of `db/`: the wiring that every screen sits on. It holds the router, the router context, the shared query options, the entry guard, the form adapter, and the test harness. **Nothing that renders a screen.**
 - **`apps/web/src/screens/` holds presentation shared across screens that knows about Hercule**: the centered frame outside the shell, the fallback screens, the timezone control, the Connect rows. `apps/web/src/routes/` holds the screens themselves, and a `-` prefixed file there is local to its route folder.
-- **Presentation that knows nothing about Hercule lives in `packages/ui`**, not in a screen and not in the shell. A screen importing presentation from the shell puts the shell's whole module graph on the screen's chunk, which the bundle budget in [spec 14](../spec/14-web-app.md) pays for.
+- **Presentation that knows nothing about Hercule lives in `packages/ui`**, not in a screen and not in the shell. A screen importing presentation from the shell puts the shell's whole module graph on the screen's chunk, which the bundle budget pays for.
 - **Tests come in three tiers, told apart by name.** A unit test is `foo.test.ts` beside `foo.ts`. An integration test drives several modules together through one entry point - an HTTP transport, the whole rendered app - and is `<entry>.integration.test.ts` beside the module it enters. An end-to-end test runs against the compiled binary and lives in `e2e/` at the repository root. Only the unit tier carries the pairing signal above.
 
 ## Amendment: the controller daemon is the layer above the domains (2026-09-17)

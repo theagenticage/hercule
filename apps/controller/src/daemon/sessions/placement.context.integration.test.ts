@@ -1,7 +1,7 @@
 /**
- * Tests `session.spawn` with `context` (spec 11, "session.spawn takes
- * `context?`"): the controller appends a block that describes the things after
- * the user's words, and that text is the session's first input.
+ * Tests `session.spawn` with `context`: the controller appends a block that
+ * describes the things after the user's words, and that text is the session's
+ * first input.
  *
  * The tests use the real API, the real runner socket and real rows. The
  * things are rows of the invented northwind plugin, each read by one account.

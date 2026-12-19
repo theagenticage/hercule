@@ -1,7 +1,6 @@
 /**
  * Tests an assistant's Conversation in the packaged app, signed in to a real
- * controller whose assistant runs on a scripted runner (spec 17, §Design
- * system, **The assistant**):
+ * controller whose assistant runs on a scripted runner:
  *
  * - an assistant opens from the sidebar, a message sent from the composer
  *   shows in the Conversation, the reply streams in, a Request is answered

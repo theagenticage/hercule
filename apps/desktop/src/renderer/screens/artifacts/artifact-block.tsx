@@ -1,6 +1,6 @@
 /**
  * An artifact inside a message, where its reference `![title](artifact:<id>@<revision>)`
- * stands (spec 17 §Artifacts). The markdown loads this module on demand, so
+ * stands. The markdown loads this module on demand, so
  * a thread with no artifact never loads it.
  */
 import { useContext, type JSX } from "react";

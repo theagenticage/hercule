@@ -98,8 +98,8 @@ const describeMachineFacts = (facts: RunnerFacts): readonly string[] => {
 /**
  * The banner an offline or unreachable machine shows. `headline` is its first
  * sentence. `detail` holds the rest, with the command to start the machine
- * again as a `code` part. Read in order, the headline and the detail are the
- * spec's sentence.
+ * again as a `code` part. Read in order, the headline and the detail are one
+ * sentence.
  */
 export interface OfflineBanner {
   readonly headline: string;

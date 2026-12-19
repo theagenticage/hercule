@@ -1,6 +1,6 @@
 /**
  * Firing cron triggers: the rule the Scheduler applies to every start
- * trigger whose `on` is a schedule (spec 07 section 2, spec 08 section 3).
+ * trigger whose `on` is a schedule.
  *
  * Each cron trigger row holds the next time it is scheduled to fire, and the
  * timezone that time was computed in. The Scheduler lists the triggers it has

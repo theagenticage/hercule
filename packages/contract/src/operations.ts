@@ -1168,8 +1168,7 @@ const TABLE = {
   },
 
   // A session caller also needs `session.read`, and some changes are the
-  // user's or the author's only; the service checks both (spec 13 section
-  // 6.1, `review`).
+  // user's or the author's only; the service checks both.
   "reviewComment.create": {
     requires: "review.write",
     method: "POST",

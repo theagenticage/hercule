@@ -18,7 +18,7 @@ import "./attachments.css";
 const TILE_SIZE = 64;
 
 // The lightbox is a chunk of its own, loaded the first time an image is
-// previewed (spec 17 §Performance, rule 6).
+// previewed.
 const ImageLightbox = lazy(() =>
   import("./image-lightbox").then((module) => ({ default: module.ImageLightbox })),
 );

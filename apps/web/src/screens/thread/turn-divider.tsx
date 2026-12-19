@@ -11,7 +11,7 @@
  * only items are reasoning opens straight to that text, with no list. Every
  * line of the list wraps at any character, so a long path never overflows a
  * narrow column. A turn with no tool items has nothing to list, so its divider
- * is plain text with no chevron. Spec 14 §The thread surface owns the divider.
+ * is plain text with no chevron.
  *
  * While the turn is live, the time updates every second and shimmers in the
  * live colour. With `prefers-reduced-motion`, the shimmer stops and the colour

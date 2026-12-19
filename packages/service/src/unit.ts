@@ -1,6 +1,6 @@
 /**
  * The service unit: what the OS supervisor runs to keep Hercule up, and the
- * text of the two unit files that describe it (spec 15 section 4).
+ * text of the two unit files that describe it.
  *
  * The renderers and the parser are pure. `buildServicePath` checks which
  * folders on the caller's PATH exist.

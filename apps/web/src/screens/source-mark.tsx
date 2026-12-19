@@ -1,10 +1,10 @@
 /**
- * The mark of what an outside source says (spec 14 §Change views on the
- * thread surface): an arrow out of a box, on the 12px grid in the ink it
- * sits in. A pull request's review thread carries it beside its author, a
- * file's header beside its count of open threads, and a link that opens a
- * thing at its source as its only content, so it never reads as the
- * attention dot of the comments that wait on the user (`CommentBubble`).
+ * The mark of what an outside source says: an arrow out of a box, on the
+ * 12px grid in the ink it sits in. A pull request's review thread carries
+ * it beside its author, a file's header beside its count of open threads,
+ * and a link that opens a thing at its source as its only content, so it
+ * never reads as the attention dot of the comments that wait on the user
+ * (`CommentBubble`).
  */
 import type { JSX } from "react";
 import { cn } from "@hercule/ui";

@@ -24,7 +24,7 @@ import "./add-machine-dialog.css";
  *   controller shows a token's secret once, so the list of open tokens cannot
  *   show it again: only this dialog's own command holds one.
  * - The "Personal machine" checkbox adds `--reserved` to the command, so the
- *   machine only runs work sent to it by name (spec 03, section 5.5).
+ *   machine only runs work sent to it by name.
  * - A token is used once and lasts an hour. The dialog says when the command
  *   stops working from the token's own expiry, not from a number of its own.
  * - Creating (whether it succeeds or not) or revoking a token reads the open

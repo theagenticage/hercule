@@ -54,7 +54,7 @@ import { Authenticated } from "../security";
 /**
  * The kinds and forms come from the runner protocol; the API returns them
  * unchanged. So do the shapes of a checkout's changes, which the runner's
- * frames carry (spec 11, "Changes of a workspace, read on demand").
+ * frames carry.
  */
 export {
   CheckoutForm,

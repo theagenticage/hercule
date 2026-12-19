@@ -74,8 +74,8 @@ export function Proposal({
 }
 
 /**
- * Renders the band over the revision a session proposed for skill `name`
- * (spec 17 §Settings, Skills, Proposed revisions): the proposer's face,
+ * Renders the band over the revision a session proposed for skill `name`:
+ * the proposer's face,
  * "Proposed by Ada, session 7c82ebeb, 14:02" with the chip "Includes
  * third-party content" when the session had read third-party messages, and
  * under it what applying does. Reject calls `skill.reject` and Apply calls

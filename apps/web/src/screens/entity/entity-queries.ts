@@ -1,6 +1,5 @@
 /**
- * How the web app reads a linked External Entity from its source (spec 14
- * §Change views on the thread surface, spec 17 §Change views): the blocks
+ * How the web app reads a linked External Entity from its source: the blocks
  * it shows, and a change review's files and review threads. They live beside
  * the surfaces that read them, not in `app/screen-queries.ts`, because those
  * surfaces load with `import()` and the first paint should not carry them.

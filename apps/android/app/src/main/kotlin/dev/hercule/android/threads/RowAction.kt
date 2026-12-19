@@ -9,7 +9,7 @@ import kotlin.time.Instant
  */
 sealed interface RowChange
 
-/** An action on a row of sessions, named as the row's sheet lists it (spec 18 §Threads, "Row actions"). */
+/** An action on a row of sessions, named as the row's sheet lists it. */
 sealed class RowAction(val label: String) {
     /** Marks the row's Threads not yet Done ([GroupRow.doneIds]) Done. */
     data object MarkDone : RowAction("Mark done"), RowChange
@@ -43,8 +43,8 @@ data class SnoozeUntil(val until: Instant?) : RowChange
 data class RowSwipes(val left: RowAction?, val right: RowAction?)
 
 /**
- * Returns what a swipe on [row] does at [now], as the Swipe left and Swipe right columns of spec
- * 18's placement table say (§Threads, "Row actions").
+ * Returns what a swipe on [row] does at [now], as the Swipe left and Swipe right columns of the
+ * placement table say.
  *
  * - Left: Reopen on the Done shelf, else Mark done while the row holds a Thread not yet Done.
  * - Right: Unsnooze while the row is snoozed ([isRowSnoozed]), else Snooze while it can be
@@ -65,7 +65,7 @@ fun pickRowSwipes(row: GroupRow, now: Instant): RowSwipes = RowSwipes(
 
 /**
  * Returns the actions the long-press sheet of [row] offers at [now], in the order the sheet lists
- * them, as spec 18's placement table says for a Threads row and an Office row alike. [openId] is
+ * them, the same for a Threads row and an Office row alike. [openId] is
  * the session the surface opens: on a Threads row the one a tap opens, on an Office row
  * [GroupRow.statusSessionId].
  *
@@ -89,8 +89,7 @@ fun listRowActions(row: GroupRow, openId: String, now: Instant): List<RowAction>
 
 /**
  * Returns the actions of the Thread screen's ⋮ menu for [session], the session on screen, held by
- * [row], at [now], in the order the menu lists them, as the last column of spec 18's placement
- * table says. The desktop's thread More menu (`ThreadMorePill` in
+ * [row], at [now], in the order the menu lists them. The desktop's thread More menu (`ThreadMorePill` in
  * apps/desktop/src/renderer/screens/thread/archive-pills.tsx).
  *
  * - Mark done while the row holds a Thread not yet Done, else Reopen.

@@ -12,9 +12,7 @@
  * A signal's body is a list of Blocks: data its producer fills, drawn by each
  * app in its own way. Every limit on a block is enforced here, so a producer
  * that writes too much fails loudly and nothing is cut silently.
- *
- * Spec 10 §9 owns the record and its rules; spec 11 §2 (`signal`) owns the
- * operations.
+
  */
 import {
   MAX_BLOCK_MESSAGES,

@@ -1,9 +1,8 @@
 /**
  * The Subagents surface of the side pane: every subagent of the thread,
  * running and finished, as a tree in which a subagent sits on a rail under
- * the one that started it, with a footer that sums them up (spec 14
- * §Subagents on the thread surface). Each row is the Thread Card's agent row
- * (#1455), with the subagent's activity or result under it, and opens the
+ * the one that started it, with a footer that sums them up. Each row is the
+ * Thread Card's agent row (#1455), with the subagent's activity or result under it, and opens the
  * same hover card, so a subagent reads the same in both places.
  */
 import { useId, useRef, useState, type JSX } from "react";

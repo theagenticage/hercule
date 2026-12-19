@@ -83,7 +83,7 @@ const SERVICE_HELP: ReadonlyArray<string> = [
 ];
 
 /**
- * What every verb prints with `--json` once it is done (spec 15 section 4):
+ * What every verb prints with `--json` once it is done:
  * the status of the Service Unit, and two fields about one Hercule Home. That
  * Home is `home`, the Home the installed unit runs, so the address and the
  * logs belong to the Hercule the unit keeps running, even when this command

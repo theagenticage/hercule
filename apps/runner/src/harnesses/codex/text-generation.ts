@@ -1,6 +1,6 @@
 /**
  * The Codex side of a text generation: one model call on a Codex thread with
- * no tools, no workspace and nothing saved (spec 06 section 14). This file
+ * no tools, no workspace and nothing saved. This file
  * builds the thread and turn requests, watches the app-server's notifications
  * until the turn ends, and turns what happened into a `TextGenerationOutcome`.
  * The adapter owns the process; this file owns what is sent to it and what is

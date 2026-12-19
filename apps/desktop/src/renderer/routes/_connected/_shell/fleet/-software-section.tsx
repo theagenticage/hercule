@@ -13,7 +13,7 @@ import { FleetSoftwarePanel } from "../../../../screens/fleet/fleet-software";
 import { useFleetToday } from "../../../../screens/fleet/use-fleet-today";
 
 /**
- * Renders the Software section of the Fleet page (spec 17 §Fleet, Software):
+ * Renders the Software section of the Fleet page:
  * the harnesses and toolchains on every machine, against their latest
  * releases. It reads what it draws: the harnesses, the controller's version
  * (the latest a runner can have), the settings' time zone, and the runners.

@@ -1,9 +1,9 @@
 /**
- * Tests how the Fleet pages read and follow Runner Metrics (spec 17 §Graphs
- * and the forecast): the histories each page reads as it opens, what a
- * `runnerMetrics` push reads again, how pushes that arrive during a read are
- * folded together, the Fleet page's hour history that is read again at most
- * once an hour, and a hidden window that reads nothing.
+ * Tests how the Fleet pages read and follow Runner Metrics: the histories
+ * each page reads as it opens, what a `runnerMetrics` push reads again, how
+ * pushes that arrive during a read are folded together, the Fleet page's
+ * hour history that is read again at most once an hour, and a hidden window
+ * that reads nothing.
  */
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

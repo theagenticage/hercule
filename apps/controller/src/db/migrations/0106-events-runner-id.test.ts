@@ -28,7 +28,7 @@ const UNKNOWN = "0199e0e7-7b21-7000-8000-0000000000ff";
 /** The id as the 16 bytes a table stores, written as SQL that converts the canonical string. */
 const bytesOf = (id: string) => id.replaceAll("-", "");
 
-/** The 19 kinds the migration fills, as the spec lists them. */
+/** The 19 kinds the migration fills. */
 const FILLED_KINDS = [
   "runner.joined",
   "runner.stateChanged",

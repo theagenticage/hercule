@@ -1,7 +1,7 @@
 /**
  * The port through which the sessions domain tells another domain which files
  * its sessions edited, so that two unfinished sessions that edited the same
- * file can be put into one Discussion (spec 19 section 4).
+ * file can be put into one Discussion.
  *
  * It is declared here, in the sessions domain's own words, and implemented by
  * the edit overlaps domain, which imports the discussions domain, which

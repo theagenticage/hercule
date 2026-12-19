@@ -4,7 +4,7 @@
  *
  * The kits build geometry, materials and textures once and keep them in
  * module-level caches, so a rebuilt office reuses them. Leaving the Office
- * must free everything it built (spec 17), so each cache registers how to
+ * must free everything it built, so each cache registers how to
  * empty itself, and the director calls `clearCaches` once the Office is gone.
  *
  * Emptying a cache drops what it holds. That matters for more than the

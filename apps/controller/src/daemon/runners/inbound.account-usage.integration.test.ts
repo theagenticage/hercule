@@ -1,7 +1,7 @@
 /**
  * Tests what the controller does with the usage a runner reports for a
  * running session, over the runner socket against a real controller and one
- * fake runner (spec 06 section 18):
+ * fake runner:
  *
  * - a report is stored for the Provider Account the session runs on, and
  *   shows on the account as read from a session;

@@ -1,6 +1,6 @@
 /**
- * The Viewed marks of Changed Files, as a client keeps them on one machine
- * (spec 17 §Change views, Viewed). A mark is kept under the file's place and
+ * The Viewed marks of Changed Files, as a client keeps them on one machine.
+ * A mark is kept under the file's place and
  * its `revision` from `workspace.readChanges`, so a file the agent edits
  * again gets a new revision and shows as not viewed.
  *

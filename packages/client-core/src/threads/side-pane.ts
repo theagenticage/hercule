@@ -6,7 +6,7 @@
  * and differ only in where they store the result.
  *
  * The desktop app keeps one layout per work key (`resolveWorkKey`), so the
- * sibling threads of one piece of work share one pane (spec 17 §Change views).
+ * sibling threads of one piece of work share one pane.
  */
 import type { Checkout, Id, Session } from "@hercule/contract";
 

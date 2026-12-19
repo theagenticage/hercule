@@ -10,7 +10,7 @@ export const NEW_ASSISTANT_NAME = "Hercule";
 
 /**
  * Returns the sentence that says when a saved change to the assistant named
- * `name` reaches its session (spec 12 §7). A running session keeps what it
+ * `name` reaches its session. A running session keeps what it
  * was started with, so without the sentence a saved access mode would look
  * like it already applies.
  */

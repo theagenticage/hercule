@@ -2,7 +2,7 @@
  * One file's diff, drawn by `@pierre/diffs`. This is the web app's only file
  * that imports the library (an eslint fence enforces it), so its options are
  * built in one place, `buildDiffOptions`, and every diff in the app is drawn
- * alike (spec 14 §Change views on the thread surface).
+ * alike.
  *
  * The library draws into a shadow root, which the app's stylesheet does not
  * reach. Its colours come through CSS custom properties, which do: the

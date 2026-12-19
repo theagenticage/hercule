@@ -4,7 +4,7 @@ The `edge-build` job in `.github/workflows/ci.yml` signs `Hercule.app` with one 
 
 ## Why a certificate and not an ad hoc signature
 
-The desktop app keeps its sign-in token encrypted with a key that `safeStorage` holds in the Keychain. The Keychain gives that key only to an app that meets the app's **designated requirement**, which `codesign` writes into the signature (spec 17, §Auth and the token).
+The desktop app keeps its sign-in token encrypted with a key that `safeStorage` holds in the Keychain. The Keychain gives that key only to an app that meets the app's **designated requirement**, which `codesign` writes into the signature.
 
 - An ad hoc signature has the requirement `cdhash H"..."`: the hash of that one build. The next build has a different hash, so the Keychain treats it as a different app. After an update the user signs in again.
 - A certificate signature has the requirement `identifier "..." and certificate leaf = H"..."`: the app's signing identifier, which is its bundle identifier, and the hash of the certificate. Both stay the same from build to build, so the Keychain keeps trusting the app after an update.
@@ -29,7 +29,7 @@ The validity is long on purpose. A new certificate has a new hash, so it changes
 
 ## Store it in the `desktop-signing` environment
 
-Anyone with the certificate's private key can sign an app that the Keychain trusts with the desktop app's token key (spec 13, section 12). So the key is kept in a GitHub environment that only `main` can use, not in the repository's secrets, which a workflow on any branch can read.
+Anyone with the certificate's private key can sign an app that the Keychain trusts with the desktop app's token key. So the key is kept in a GitHub environment that only `main` can use, not in the repository's secrets, which a workflow on any branch can read.
 
 1. Create the environment, and allow only `main` to deploy to it. Do this before the first push to `main` that runs `edge-build`: a job that names an environment which does not exist creates it, with no rule on which branches may use it.
 

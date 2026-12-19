@@ -2,8 +2,8 @@ import { lazy } from "react";
 
 /**
  * The two dialogs of the server list, loaded the first time each opens, so
- * the list holds none of the code that writes a server added by URL (spec 17
- * §What MCP servers cost). Render each inside a `Suspense`.
+ * the list holds none of the code that writes a server added by URL. Render
+ * each inside a `Suspense`.
  *
  * - `LazyAddServerDialog`: Add by URL, opened by the "Add by URL" button.
  * - `LazyReplaceDialog`: Replace, opened by the switch of a plugin's server

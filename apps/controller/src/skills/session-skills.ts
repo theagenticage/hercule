@@ -1,9 +1,8 @@
 /**
- * Which Skill Library skills a session gets (spec 06 section 9.4, "Who gets
- * what"). This is the one function that decides it. The controller calls it
- * at every start, fork and resume, so a Thread started after the library
- * changed gets the library as it is then, while a running session keeps the
- * set it started with.
+ * Which Skill Library skills a session gets. This is the one function that
+ * decides it. The controller calls it at every start, fork and resume, so a
+ * Thread started after the library changed gets the library as it is then,
+ * while a running session keeps the set it started with.
  */
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

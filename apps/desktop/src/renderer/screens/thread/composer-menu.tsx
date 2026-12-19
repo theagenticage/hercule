@@ -14,7 +14,7 @@ import "./menus.css";
  * - `label` names the menu for assistive technology.
  * - `align` is the edge the menu shares with its trigger: `start` for a menu
  *   that grows to the right, `end` for one that grows to the left.
- * - `width` sizes the menu, as spec 14 sizes each one: `narrow` is 320px,
+ * - `width` sizes the menu: `narrow` is 320px,
  *   `wide` 360px for the model menu, and `widest` 420px for the workspace
  *   and machine menus, whose rows carry a second line. `bare` draws no
  *   panel of its own: the content brings its own glass panels, as the `+`

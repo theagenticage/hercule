@@ -1,6 +1,6 @@
 /**
  * Tests a machine's page of the Fleet in the packaged app, signed in to a
- * real controller whose machines are scripted runners (spec 17 §Fleet):
+ * real controller whose machines are scripted runners:
  *
  * - a machine's page draws the CPU and Memory graphs from the metrics
  *   its runner reports, and draws a report that arrives while it is open;

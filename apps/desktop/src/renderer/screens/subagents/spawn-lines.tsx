@@ -1,7 +1,6 @@
 /**
  * The spawn lines under a work stretch of the transcript: one line per
- * subagent the stretch started, each a link to that subagent's page (spec 17
- * §Thread, Subagents).
+ * subagent the stretch started, each a link to that subagent's page.
  */
 import { memo, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";

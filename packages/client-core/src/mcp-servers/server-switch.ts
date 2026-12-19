@@ -1,5 +1,5 @@
 /**
- * The switch of an MCP server (spec 17, Settings > MCP servers): on a row of
+ * The switch of an MCP server: on a row of
  * the list and on a server's page, in both apps. One module owns every press,
  * so the rules hold in one place:
  *

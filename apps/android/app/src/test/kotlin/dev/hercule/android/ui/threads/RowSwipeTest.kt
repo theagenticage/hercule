@@ -37,11 +37,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Tests the swipes on a Threads row with real touch input (spec 18 §Threads, "Row actions", "The
- * gestures"): let go past half the row's width it acts, sooner it springs back whatever the
- * swipe's speed, the row is drawn in its place after, a direction with no action does not move
- * it, a row that loses its swipes while held goes back, and a swipe right to Snooze opens the
- * sheet at the choices. Draws a row mid-swipe.
+ * Tests the swipes on a Threads row with real touch input: let go past half the row's width it
+ * acts, sooner it springs back whatever the swipe's speed, the row is drawn in its place after,
+ * a direction with no action does not move it, a row that loses its swipes while held goes back,
+ * and a swipe right to Snooze opens the sheet at the choices. Draws a row mid-swipe.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

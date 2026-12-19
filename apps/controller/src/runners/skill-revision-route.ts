@@ -2,7 +2,7 @@
  * The HTTP route a runner fetches a Skill Revision's archive from:
  * `GET RUNNER_SKILL_REVISIONS_PATH/:revisionHash`. A start frame names each
  * library skill of a session only by its revision hash, so the runner fetches
- * the archive here before it starts the harness (spec 03 section 2.2).
+ * the archive here before it starts the harness.
  *
  * Like the runner socket, the route is not in the derived operation table:
  * the caller presents a runner's credential, which no operation accepts and

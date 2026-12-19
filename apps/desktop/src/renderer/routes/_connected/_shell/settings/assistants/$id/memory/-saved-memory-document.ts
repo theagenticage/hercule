@@ -101,8 +101,7 @@ export interface SavedMemoryDocument {
 
 /**
  * Returns the document `document` of the assistant `assistantId`, with the
- * functions that save a changed gist or text (spec 17 §Settings, The frame,
- * Saving).
+ * functions that save a changed gist or text.
  *
  * - While a save of a field runs, the field shows the text being saved and
  *   is `saving`; the page makes it read-only then, so no edit begins on

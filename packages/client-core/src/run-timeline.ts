@@ -1,6 +1,5 @@
 /**
- * The Runs tab's timeline: one day of a workflow's runs across its hours
- * (spec 17 §Workflows, "The open workflow", "The timeline").
+ * The Runs tab's timeline: one day of a workflow's runs across its hours.
  *
  * A place across the day is a fraction of its length in real time: 0 at its
  * first instant, 1 at the next day's. A day on which the clock moves for

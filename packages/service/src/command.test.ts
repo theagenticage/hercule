@@ -492,8 +492,8 @@ describe("the --json report", () => {
   };
 
   // The desktop app reads these fields without importing this package, so a
-  // rename must fail here first, and be made in spec 15 section 4 too.
-  it("prints exactly the fields spec 15 section 4 lists for every verb", async () => {
+  // rename must fail here first, and be made in the desktop app too.
+  it("prints exactly the fields the desktop app reads for every verb", async () => {
     for (const verb of SERVICE_VERBS) {
       out = [];
       err = [];

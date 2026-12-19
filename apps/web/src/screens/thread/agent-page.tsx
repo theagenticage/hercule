@@ -11,7 +11,7 @@
  * links back to the assistant's conversation, and a card pointing to that
  * conversation takes the composer's place, because the user talks to an
  * assistant in its conversation. A step session's crumb links to the run
- * that started it. Spec 14 §The thread surface owns the layout.
+ * that started it.
  */
 import { Fragment, useLayoutEffect, type JSX } from "react";
 import { notFound } from "@tanstack/react-router";

@@ -1,5 +1,5 @@
 /**
- * The bounds on reading a checkout's changes (spec 03 section 6.10, Caps).
+ * The bounds on reading a checkout's changes.
  * They keep one read short, small enough to answer in one frame, and unable
  * to stall the runner.
  */

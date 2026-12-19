@@ -1,6 +1,6 @@
 /**
- * Tests that a page that stops responding leaves a trace in main's log file
- * (spec 17, §Main's log): the screen it was on, the JavaScript it was
+ * Tests that a page that stops responding leaves a trace in main's log file:
+ * the screen it was on, the JavaScript it was
  * running, and how long it was stuck.
  *
  * Chromium's hang monitor does not run while a debugger is attached to the

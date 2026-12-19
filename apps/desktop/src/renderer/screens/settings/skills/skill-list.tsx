@@ -15,7 +15,7 @@ import "../permission-profiles/permission-profiles.css";
 import "./skills.css";
 
 /**
- * Renders the Skill Library's list (spec 17 §Settings, Skills): the lead,
+ * Renders the Skill Library's list: the lead,
  * then a table whose first row is the built-in `hercule` skill, then one row
  * per skill of `skills`, in the order given. Each skill's row shows its
  * source, its badges and its size, and links to its page. The built-in row

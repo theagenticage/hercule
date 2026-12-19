@@ -50,7 +50,7 @@
  *   startup file, `apps/desktop/out/main/index.js`.
  * - `--guide`, with either form, warns about a build over its budget and
  *   passes it. The desktop app's budgets are guides during its first
- *   milestone (spec 17 §Budgets), so its build uses this; the web app's
+ *   milestone, so its build uses this; the web app's
  *   budget still fails the build.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -63,7 +63,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 /** The largest the first screen's JavaScript may be, gzipped. */
 const FIRST_SCREEN_BUDGET_BYTES = 250 * 1024;
 
-/** The largest main's startup file may be, minified (spec 17 §Performance, Budgets). */
+/** The largest main's startup file may be, minified. */
 const MAIN_STARTUP_BUDGET_BYTES = 170 * 1024;
 
 /** Returns the size of `content` gzipped, the way the first-screen budget counts it. */
@@ -166,10 +166,10 @@ const checkMainStartup = (file: string, guide: boolean): void => {
     reportOverBudget(
       `check-bundle-budget: ${shown}${withImports} is ${formatKilobytes(bytes)} minified, over main's startup ` +
         `budget of ${formatKilobytes(MAIN_STARTUP_BUDGET_BYTES)} by ` +
-        `${formatKilobytes(bytes - MAIN_STARTUP_BUDGET_BYTES)}. Spec 17 §Performance owns the ` +
-        `number, in the "Main's startup" row of its budgets. Import what the first window does ` +
+        `${formatKilobytes(bytes - MAIN_STARTUP_BUDGET_BYTES)}. \`MAIN_STARTUP_BUDGET_BYTES\` in ` +
+        "scripts/check-bundle-budget.ts owns the number. Import what the first window does " +
         "not need with a dynamic `import()` where it is first used, or raise the budget " +
-        "deliberately in spec 17 and say why.",
+        "deliberately and say why in the pull request.",
       guide,
     );
   }
@@ -345,7 +345,7 @@ const checkFirstScreen = (
     reportOverBudget(
       `check-bundle-budget: over budget by ${formatKilobytes(total - FIRST_SCREEN_BUDGET_BYTES)}. Move what the first ` +
         `screen does not need behind a route it does not render, or raise the budget deliberately and say why ` +
-        `in spec 14 (the web app) or spec 17 (the desktop app).`,
+        `in the pull request.`,
       guide,
     );
   }

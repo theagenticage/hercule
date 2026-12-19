@@ -1,7 +1,6 @@
 /**
  * The items of the workflow list: a group's heading, and a workflow's row at
- * each of the list's two widths, with the table's column heads (spec 17
- * §Workflows, "The list").
+ * each of the list's two widths, with the table's column heads.
  *
  * Each item draws itself at its fixed height, with the space above it as its
  * top margin, as the sidebar's items do. Every item's root carries
@@ -15,9 +14,9 @@
  * draw again.
  *
  * A mark whose state changed while the list is open pops in, and a run that
- * joins a strip steps the older marks left (spec 17, "Workflows' motion",
- * item 3). A row drawn when the list opens, or scrolled into view, stays
- * still, and so does a row that is off screen when its marks change.
+ * joins a strip steps the older marks left. A row drawn when the list
+ * opens, or scrolled into view, stays still, and so does a row that is off
+ * screen when its marks change.
  */
 import {
   Fragment,

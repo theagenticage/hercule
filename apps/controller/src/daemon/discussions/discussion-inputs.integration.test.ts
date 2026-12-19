@@ -1,6 +1,6 @@
 /**
  * Tests sending the Discussion Input over the runner socket, against a real
- * controller and one fake runner (spec 19 section 5.3):
+ * controller and one fake runner:
  *
  * - at a turn's end, every other waiting input goes first, and the session is
  *   told when that input's turn ends. Nothing is sent while another input is

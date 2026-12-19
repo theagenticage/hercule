@@ -1,7 +1,7 @@
 /**
  * The files of Artifacts: each revision's HTML, and its data when it has
  * some, is one immutable file `<Data Root>/artifacts/<sha256>`, named by the
- * hash of its content (spec 04, "Artifact files"). The row keeps the hash, so
+ * hash of its content. The row keeps the hash, so
  * the database stores no path, and unchanged content is stored once across
  * revisions and artifacts.
  *

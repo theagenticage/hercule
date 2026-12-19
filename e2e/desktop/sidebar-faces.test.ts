@@ -1,7 +1,6 @@
 /**
  * Tests the sidebar's two faces in the packaged app, signed in to a real
- * controller whose threads a fleet of scripted runners puts in known states
- * (spec 17, §Design system, **The sidebar**):
+ * controller whose threads a fleet of scripted runners puts in known states:
  *
  * - the face switch, Threads | Work, sits in the window's drag strip and
  *   still takes a click; it, View › Threads and View › Work (⌥⌘1, ⌥⌘2),

@@ -1,6 +1,6 @@
 /**
- * The parts of a waiting revision on a skill's page in Settings > Skills
- * (spec 17 §Settings, Skills, Updates and Proposed revisions): the band that
+ * The parts of a waiting revision on a skill's page in Settings > Skills:
+ * the band that
  * offers an update or a proposal, and the card of the files it changes.
  *
  * Every changed file gets its row, but a patch's lines are drawn in steps.

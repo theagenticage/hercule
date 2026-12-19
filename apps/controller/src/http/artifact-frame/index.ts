@@ -1,5 +1,5 @@
 /**
- * Serves the artifact frame (spec 13, "The artifact frame"): the one document
+ * Serves the artifact frame: the one document
  * every client embeds in `<iframe sandbox="allow-scripts">` to show an
  * Artifact, at `/artifact-frame/`, and the app's fonts it uses, at
  * `/artifact-frame/fonts/<file>`. Neither holds user data: a host reads a

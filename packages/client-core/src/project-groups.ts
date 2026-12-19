@@ -1,6 +1,6 @@
 /**
  * Groups the Discussion and Wiki Page lists by project, the way the sidebar
- * groups threads (spec 19 section 8.2). Both screens read their records a
+ * groups threads. Both screens read their records a
  * page at a time and call `groupByProject` on the pages read so far.
  *
  * It is a subpath export of its own and not part of the package's index,

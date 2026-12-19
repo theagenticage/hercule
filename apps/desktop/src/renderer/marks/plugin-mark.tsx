@@ -11,8 +11,7 @@ const SOLID_MARK_SCALE = 0.9;
  * Renders the mark of the plugin `pluginId`, `size` CSS pixels square:
  *
  * - the mark the plugin declares, which the API returns with the plugin in
- *   `plugins`: each of its paths drawn in the text colour on a 16 by 16 grid
- *   (spec 17 §Design system);
+ *   `plugins`: each of its paths drawn in the text colour on a 16 by 16 grid;
  * - otherwise, when the plugin declares no mark, the core dropped it, or
  *   `plugins` does not hold the plugin, the initial of its name in a rounded
  *   square.

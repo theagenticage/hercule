@@ -4,7 +4,7 @@ Date: 2026-11-08
 
 ## Status
 
-Accepted by [Work overview: the design and its tickets (#1026)](https://github.com/theagenticage/hercule/issues/1026), built by [#1036](https://github.com/theagenticage/hercule/issues/1036). Amends [ADR 0019](./0019-the-task-model-is-thin-workflows-own-task-semantics.md), which rules out task dependencies, and [spec 09](../spec/09-tasks.md#not-in-v1) §Not in v1. Keeps [ADR 0052](./0052-tasks-have-a-stage-and-threads-join-them.md) true: the core never moves a stage on its own. Builds on [ADR 0054](./0054-external-entities-are-durable-records-kept-true-by-polls.md), which keeps an outside initiative apart from this one. The rules are in [spec 02](../spec/02-domain-model.md), [spec 09](../spec/09-tasks.md), [spec 11](../spec/11-public-api-and-agent-surface.md), [spec 14](../spec/14-web-app.md) and [spec 17](../spec/17-desktop-app.md).
+Accepted by [Work overview: the design and its tickets (#1026)](https://github.com/theagenticage/hercule/issues/1026), built by [#1036](https://github.com/theagenticage/hercule/issues/1036). Amends [ADR 0019](./0019-the-task-model-is-thin-workflows-own-task-semantics.md), which rules out task dependencies, and the earlier rule that put them out of v1. Keeps [ADR 0052](./0052-tasks-have-a-stage-and-threads-join-them.md) true: the core never moves a stage on its own. Builds on [ADR 0054](./0054-external-entities-are-durable-records-kept-true-by-polls.md), which keeps an outside initiative apart from this one.
 
 ## Context
 

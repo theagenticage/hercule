@@ -1,9 +1,8 @@
 /**
- * The counts check of a desktop change (spec 17 §Performance › The counts
- * check): `pnpm --filter @hercule/desktop perf:counts`. It measures what a
- * change costs in counts, which do not depend on how busy the machine is, and
- * reports them beside a baseline: on a pull request in CI, main's latest
- * counts. It informs and fails on no count.
+ * The counts check of a desktop change: `pnpm --filter @hercule/desktop
+ * perf:counts`. It measures what a change costs in counts, which do not
+ * depend on how busy the machine is, and reports them beside a baseline: on a
+ * pull request in CI, main's latest counts. It informs and fails on no count.
  *
  * Three parts run at the same time:
  *

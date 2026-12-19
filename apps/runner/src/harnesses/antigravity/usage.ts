@@ -1,6 +1,6 @@
 /**
  * Reads an Antigravity account's quota with `agy usage --json` and turns it
- * into Account Usage readings (spec 06 section 18). Only Google's Gemini quota
+ * into Account Usage readings. Only Google's Gemini quota
  * is read, and every reading is scoped `gemini`, because a Google account also
  * runs Claude and GPT models whose limits are not Gemini's.
  *

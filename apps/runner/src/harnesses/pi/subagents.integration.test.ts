@@ -1,7 +1,7 @@
 /**
  * Tests subagents against the real pi binary. pi has no subagents of its own:
  * Hercule's extension gives a session a `subagent` tool, and the runner starts
- * a child pi process for each call (spec 06 section 13.6). Only the real binary
+ * a child pi process for each call. Only the real binary
  * proves that the tool is registered, that its call reaches the runner, that
  * several children run and ask for approvals at the same time, and that
  * stopping a child really stops its process and lets its parent carry on.

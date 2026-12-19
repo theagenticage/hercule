@@ -10,7 +10,7 @@ import type { JSX, ReactNode } from "react";
  * The card is stacked above what docks to it: the lip below the thread's
  * composer, and a permission request above it. Both tuck under the card's
  * edge, so the card's radius, border and shadow stay the same whether
- * anything is docked or not. Spec 14 §Measurements sets the sizes.
+ * anything is docked or not.
  */
 export function ComposerCard({ children }: { readonly children: ReactNode }): JSX.Element {
   return (

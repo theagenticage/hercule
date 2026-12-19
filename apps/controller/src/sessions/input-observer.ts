@@ -1,8 +1,7 @@
 /**
  * The port through which the sessions domain tells another domain that
  * inputs carrying Review Comments were cancelled, so their comments can be
- * given back (spec 02, Review Comment, "Cancelling an input gives its
- * comments back").
+ * given back.
  *
  * It is declared here, in the sessions domain's own words, and implemented by
  * the review comments domain, which imports this one. So this domain never

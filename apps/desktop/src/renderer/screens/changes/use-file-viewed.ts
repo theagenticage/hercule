@@ -1,6 +1,6 @@
 /**
- * Whether each Changed File of one list is marked Viewed, and the marking
- * (spec 17 §Change views, Viewed). The marks of files with a revision are
+ * Whether each Changed File of one list is marked Viewed, and the marking.
+ * The marks of files with a revision are
  * kept on this machine (use-viewed-files.ts); a file with none is viewed
  * only until the list is read again.
  */

@@ -2,7 +2,7 @@ import { lazy, Suspense, type Dispatch, type JSX, type SetStateAction } from "re
 import type { ThreadPassage } from "../../app/thread-search";
 
 // Each dialog is loaded the first time it opens, so its code is not part of
-// the first screen's scripts (spec 17 §Performance).
+// the first screen's scripts.
 const Palette = lazy(() =>
   import("../../screens/palette/palette").then((module) => ({ default: module.Palette })),
 );

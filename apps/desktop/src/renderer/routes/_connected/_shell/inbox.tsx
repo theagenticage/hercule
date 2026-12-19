@@ -7,7 +7,7 @@ import { readInboxScope, validateInboxScopeParams } from "./-inbox-scope";
 
 /**
  * The Inbox: the things that concern the user, as one list per saved query
- * with the pane beside it (spec 17 §Inbox). The route is a chunk of its own.
+ * with the pane beside it. The route is a chunk of its own.
  * The scope the list is on (a saved query or a Browse value) is in the URL's
  * search params, so a reload and the Back button keep it.
  *

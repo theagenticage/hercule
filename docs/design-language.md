@@ -2,7 +2,7 @@
 
 Pinned by [ticket #33](https://github.com/theagenticage/hercule/issues/33) (2026-08-26).
 **All later UI prototypes and the v1 web app must be built in this language.**
-*(Amended 2026-09-29, [#275](https://github.com/theagenticage/hercule/issues/275).)* The desktop app is the exception: it is drawn in the Crew Bureau design system ([spec 17](./spec/17-desktop-app.md) §Design system).
+*(Amended 2026-09-29, [#275](https://github.com/theagenticage/hercule/issues/275).)* The desktop app is the exception: it is drawn in the Crew Bureau design system.
 The living reference is the playground prototype
 ([`prototype/design-language.html` on branch `prototype/design-language`](https://github.com/theagenticage/hercule/blob/prototype/design-language/prototype/design-language.html)),
 whose defaults are the pinned settings: `face=Onest th=Midnight cs=6 ll=94.5 dl=20 w=500`.
@@ -83,7 +83,7 @@ the image is the whole content, so the page must fall away whatever the image's 
 
 ## Typography
 
-*(Pinned 2026-09-04, [#58](https://github.com/theagenticage/hercule/issues/58).)* **Both faces are self-hosted**: the `woff2` files ship in `packages/ui` and are served from the controller's own origin, never fetched from Google Fonts at runtime. Hercule runs on a LAN and on machines with no internet, the served bundle's CSP allows `font-src 'self'` only ([spec/14](./spec/14-web-app.md) §Auth in the client), and a font request to a third party would tell that party who is using Hercule and when. Google Fonts is where the faces come from, not where the browser gets them. The files live in `packages/ui/src/fonts` with their OFL licences beside them: Onest as one variable file per subset covering 400-600, IBM Plex Mono as static 400 and 500.
+*(Pinned 2026-09-04, [#58](https://github.com/theagenticage/hercule/issues/58).)* **Both faces are self-hosted**: the `woff2` files ship in `packages/ui` and are served from the controller's own origin, never fetched from Google Fonts at runtime. Hercule runs on a LAN and on machines with no internet, the served bundle's CSP allows `font-src 'self'` only, and a font request to a third party would tell that party who is using Hercule and when. Google Fonts is where the faces come from, not where the browser gets them. The files live in `packages/ui/src/fonts` with their OFL licences beside them: Onest as one variable file per subset covering 400-600, IBM Plex Mono as static 400 and 500.
 
 - **UI face: Onest** (Google Fonts), weights 400/500/600. Chosen for calm rhythm and
   slightly narrow letterforms that ease dense monitoring rows.
@@ -122,7 +122,7 @@ The five monitoring axes (from #20's reaction) and their pinned encodings:
 - A "last check-in" divider marks what the user has already seen.
 - *(Added 2026-10-05, [#355](https://github.com/theagenticage/hercule/issues/355).)* ~~The thread's
   **side pane** is a split that stays open, beside the thread's column, with the thread's own
-  `--surface` behind it ([spec 14](./spec/14-web-app.md) §The thread surface). Intake's rule
+  `--surface` behind it. Intake's rule
   "detail lives in a drawer, never a page or a permanent split" is about Intake's detail and
   does not apply to it: the user opens the pane on purpose and works beside it, as in an editor.~~
   *(Amended 2026-10-10, [#395](https://github.com/theagenticage/hercule/issues/395), [#386](https://github.com/theagenticage/hercule/issues/386).)* The thread's side pane is the first user of
@@ -162,14 +162,12 @@ and "split view" are not used as names.
   curve, so the two edges meet at every frame. This holds only where that column keeps its height
   as its width changes (Intake's list); elsewhere the pane opens at once. With reduce motion on,
   nothing moves. The desktop's performance rules allow this `width` transition because it is
-  measured to be cheap ([spec 17](./spec/17-desktop-app.md) §Performance, Rules). *(Amended
+  measured to be cheap. *(Amended
   2026-10-11, [#524](https://github.com/theagenticage/hercule/issues/524): it was named their one
   exception.)*
 
 Each screen's own numbers and keys (its minimums, which column is sized, what Esc does after the
-pane closes) are written with the screen: the thread in [spec 14](./spec/14-web-app.md) §The
-thread surface, ~~Intake in [spec 17](./spec/17-desktop-app.md#intake)~~ the Inbox in
-[spec 17](./spec/17-desktop-app.md#inbox).
+pane closes) are written with the screen.
 
 *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243).)* The desktop Intake screen is deleted, so the examples above that
 name Intake (its open item, its sized list, its bar above the split, its list's motion) are kept
@@ -243,11 +241,10 @@ entity glyphs beside state marks (round 1's A and B: too much to read); a words-
 
 **Plugin marks** *(Added 2026-10-10, [#395](https://github.com/theagenticage/hercule/issues/395); decided by [#389](https://github.com/theagenticage/hercule/issues/389) and [#394](https://github.com/theagenticage/hercule/issues/394).)* Brand
 marks are not a fixed list. Each plugin contributes one mark, its own, declared in its manifest
-([spec 05](./spec/05-plugins.md#2-manifest) §2). It is drawn in `currentColor` like the family,
+. It is drawn in `currentColor` like the family,
 never in brand colours. A system reached through another
 plugin is text, never a mark: "Sentry, via Gmail". A plugin without a valid mark gets its name's
-initial in a rounded square. Hercule's own signals carry [Hercule's face](./spec/17-desktop-app.md#the-hercule-face) as their mark. How the
-apps draw a mark safely is owned by [spec 17](./spec/17-desktop-app.md#design-system) *(amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243): the link pointed at the deleted Intake section)*.
+initial in a rounded square. Hercule's own signals carry Hercule's face as their mark.
 
 ## Intake semantics
 
@@ -260,7 +257,7 @@ replaced it: what the user works through all day is what other people and system
 not only triage's findings. The old text is in git history.
 
 *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243).)* **The Intake screen is deleted,** on Rogier's word of
-2026-11-21. The Inbox ([spec 17](./spec/17-desktop-app.md#inbox), [spec 20](./spec/20-external-entities.md))
+2026-11-21. The Inbox
 is where the user works through what is asked of them: a Signal shows inside the row of the thing
 it is about. To do, Later, Done, Everything, Tracking, snooze, Not urgent and To do clear are gone.
 A signal with no External Entity has no place on the desktop for now; `hercule signal list` lists
@@ -268,9 +265,7 @@ it, and follow-up [#1246](https://github.com/theagenticage/hercule/issues/1246) 
 the deleted screen. Two of them still hold for any surface that shows Signals: provenance on every
 signal, and the open item's answers as a ledger.
 
-The model is [spec 10 §9](./spec/10-triage-intake-and-notifications.md#9-signals); the desktop
-screen is [spec 17 §Intake](./spec/17-desktop-app.md#intake). These are the rules every app's
-Intake follows:
+These are the rules every app's Intake follows:
 
 - **A list you work through, not a brief you read.** Intake holds Signals: what people, systems
   and Hercule's agents ask of the user. The goal is To do clear. A signal sits on To do only while
@@ -312,7 +307,7 @@ sit beside proposals with their own answers; the events-view stamp vocabulary is
 (proposal / attached), offer, FYI, unsure, known, held, pending triage, no action - "filed",
 "routed", "ignored" and "filtered" are retired; the receipt line reads "212 events →
 6 proposals · 1 attached · 2 offers · 3 FYI · 2 unsure · 198 no action" and a "last triage"
-line (time + summary) closes the page. Owner: spec 10 §2-3.~~ *(Amended 2026-10-10, [#395](https://github.com/theagenticage/hercule/issues/395): superseded by Intake semantics above.)*
+line (time + summary) closes the page.~~ *(Amended 2026-10-10, [#395](https://github.com/theagenticage/hercule/issues/395): superseded by Intake semantics above.)*
 
 Amended 2026-09-01 by ticket #50 (Prototype: rendering bound actions in the Focus card): a
 decision's answers render as a **ledger** - one full-width row per answer, the row is the
@@ -321,7 +316,7 @@ at metadata size with entity names and the values it sends or sets in ink · the
 under it. Nothing behind hover or a confirm step; no glyph prefix on describe lines. The
 card's height follows its answers ("uniform-height" above is withdrawn); the arrow row stays
 below the card. Chat sinks use the same hierarchy: "label · describe", description as
-subtext. Owner: spec 14 §The check-in view, spec 12 §11.6.
+subtext.
 
 Amended 2026-10-10 by ticket [#395](https://github.com/theagenticage/hercule/issues/395) (row controls, [#387](https://github.com/theagenticage/hercule/issues/387), with Not urgent from [#394](https://github.com/theagenticage/hercule/issues/394)): the
 ledger rule gets one narrow exception. A list row may show controls on hover or keyboard focus
@@ -331,7 +326,7 @@ with its describe line; on a row, Done's describe line is its tooltip ("Takes it
 GitHub is not told"). An answer that sends something or runs an operation never appears on a row,
 and neither does Dismiss: turning down what an agent suggested is a judgement made from the open
 item, where its reasoning shows. A broad "list rows excepted" line was rejected, because it would
-let a later screen put Approve one hover-click away with no describe line. Owner: spec 17 §Intake.
+let a later screen put Approve one hover-click away with no describe line.
 *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243): the Intake screen is deleted, and Snooze, Unsnooze and Not urgent
 with it. The exception stands for Done and a row's checkbox on any list of Signals.)*
 
@@ -343,7 +338,7 @@ at the sidebar foot above Marks that expands on click, a Codex / t3-shaped threa
 configuration**: every selector opens a menu anchored above it, and whatever cannot be picked is
 **dimmed with the reason, never hidden**. The t3-code selector clone (brand orange, yellow stars, a blue
 focus rule) was built as the record and rejected under the color doctrine; harness marks, if ever
-shown, are monochrome. Owner: spec 14 §App shell.
+shown, are monochrome.
 
 Amended 2026-09-14 by ticket #186 (Web: a quiet light/dark/system theme selector at the sidebar foot):
 the sidebar foot gains a third quiet row, **below the Marks toggle** - `Theme` with the current
@@ -352,13 +347,13 @@ opening a popover with the three choices (Light, Dark, System last, one radio do
 under System saying it follows the machine's appearance). No new mark: the row is text, like the
 non-entity nav items. The choice is per browser (localStorage, no stored key = the system
 preference), never a setting; a stored light/dark reaches the document before the first paint via
-an external script, because the CSP allows no inline one. Owner: spec 14 §App shell.
+an external script, because the CSP allows no inline one.
 
 Amended 2026-09-23 by ticket #78 (Workflow definitions, validation, and the editor): a pair
 of buttons puts the answer that declines first. The answer that accepts comes last. The rule
 is the same for a question asked in place (**Cancel**, **Confirm**; **Stay**, **Leave**) and
 for a form (**Cancel**, **Save**; **Cancel**, **Connect**). The accepting answer then stands
-where the eye ends, as a form's submit does. Owner: spec 14 §Workflow editing.
+where the eye ends, as a form's submit does.
 
 ## Provenance
 

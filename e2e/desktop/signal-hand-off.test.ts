@@ -1,6 +1,6 @@
 /**
  * Tests that `hercule signal hand-off` refuses a session's token and writes
- * nothing (spec 11, `signal.handOff`). Only the user may hand a signal off.
+ * nothing. Only the user may hand a signal off.
  * The test starts no window: it lives with the packaged app's suite only
  * because a session needs a scripted runner, which `e2e/hand-off.test.ts`,
  * where the rest of the handoff is tested, cannot import.

@@ -1,6 +1,5 @@
 /**
- * Stops and resumes writes to the controller's database, for a promotion
- * (spec 03 section 8.2).
+ * Stops and resumes writes to the controller's database, for a promotion.
  *
  * Once a promotion has copied the database, a write on this machine would be
  * missing on the machine the data moves to. Rather than trust every writer to

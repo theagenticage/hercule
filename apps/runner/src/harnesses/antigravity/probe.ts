@@ -1,6 +1,6 @@
 /**
  * Probes an Antigravity account: the version of `agy`, whether the account is
- * signed in, who it is, its plan and its models (spec 06 section 3.2), and on
+ * signed in, who it is, its plan and its models, and on
  * request its Gemini quota (`usage.ts`). The probe opens or resumes a
  * conversation but sends no prompt, so no model runs.
  *

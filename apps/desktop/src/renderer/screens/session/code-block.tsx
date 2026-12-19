@@ -18,8 +18,8 @@ import "./code-block.css";
  *   moment the copy button shows a check mark and reads "Copied", or reads
  *   "Copy failed" in the failure colour when the browser refused. A visually hidden status line
  *   says the same to a screen reader.
- * - The code is coloured when the highlighter knows its language (spec 17,
- *   **Syntax colours**). It draws plain until the highlighter has loaded, then
+ * - The code is coloured when the highlighter knows its language. It draws plain until the
+ * highlighter has loaded, then
  *   coloured, with only the colour of its text changed, so nothing moves.
  *
  * The caller must key the block by its place among its siblings, never by its

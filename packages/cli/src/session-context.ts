@@ -1,6 +1,6 @@
 /**
  * `hercule session context <id> [--json]`: what surrounds a session, printed
- * in one go. It is a command, not an operation (spec 11 section 6.3), so it
+ * in one go. It is a command, not an operation, so it
  * has no row in the CLI table; its help and its test live here.
  *
  * It reads in two phases, each phase's reads at once:

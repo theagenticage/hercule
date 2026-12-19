@@ -1,6 +1,6 @@
 /**
  * The Supervisor on Linux: a systemd user unit, `hercule.service`, in the
- * user's systemd folder (spec 15 section 4).
+ * user's systemd folder.
  *
  * A user's service manager runs only while the user is logged in, unless
  * lingering is on for the user. So `prepare`, which `install` runs first,

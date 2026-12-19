@@ -6,7 +6,7 @@
  * The tests drive the app only through `renderApp` and the stubbed `fetch`.
  * They never import the screen's own modules.
  *
- * Where the spec leaves a rendering detail open, these tests assume:
+ * Where the design leaves a rendering detail open, these tests assume:
  * - The `+` and voice buttons show why they are disabled in a `title`
  *   attribute (`screen.getByTitle(...)`). The codebase has no convention yet
  *   for a lone icon button; `ListRow`'s "dimmed, second line" rule is for
@@ -1157,7 +1157,7 @@ describe("Composer: the access mode menu", () => {
  * selectors. They drive the app through `renderApp` and the stubbed
  * `fetch`, like the tests above.
  *
- * The spec sets the text of these controls but not how a test finds them.
+ * The design sets the text of these controls but not how a test finds them.
  * These tests assume:
  * - The picker is the Radix overlay, found as `role="dialog"`, and the
  *   sidebar's "Create new thread" opens it.

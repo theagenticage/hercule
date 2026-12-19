@@ -11,7 +11,7 @@ import { LOGIN_PATH } from "./entry-guard";
  * Signs the user out of `controller` and shows the sign-in screen through
  * `router`. Returns at once and never fails.
  *
- * Sign Out never waits on the controller (spec 17, Auth and the token). A
+ * Sign Out never waits on the controller. A
  * controller that hangs must not keep a user signed in who asked to be signed
  * out, and a quit in that moment must not leave the token on disk. So Sign
  * Out, in this order:

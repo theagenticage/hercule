@@ -1,7 +1,7 @@
 /**
  * The Request dock of one agent's page: the dock of the shown Request, and
  * above it the pager line that pages between the open Requests and names
- * the agent that asked (spec 17 §Thread, Subagents).
+ * the agent that asked.
  */
 import type { JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";

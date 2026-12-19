@@ -1,6 +1,6 @@
 /**
  * Tests Settings > Assistants in the packaged app, signed in to a real
- * controller (spec 17 §Settings, Assistants). One test walks the section as
+ * controller. One test walks the section as
  * a user does, and checks each save through the API:
  *
  * - New assistant creates an assistant and picks its tab;

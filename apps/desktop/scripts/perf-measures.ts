@@ -26,7 +26,7 @@ import {
 } from "./packaged-app.ts";
 import { pollUntil } from "./poll.ts";
 
-/** The limits of spec 17's budget table that one launch of the app can check. */
+/** The limits of the desktop's budget table that one launch of the app can check. */
 export const BUDGET = {
   launchMs: 500,
   processes: 4,
@@ -37,20 +37,19 @@ export const BUDGET = {
   // on its own, 0 to 2 times a second in the baseline, so that is the most a
   // renderer doing nothing for the app can show.
   rendererWakeups: 2,
-  // One frame at 60 Hz (spec 17 §Budgets). The thread list reads every
+  // One frame at 60 Hz. The thread list reads every
   // thread again on each `session` nudge; past this limit it moves to
   // updating only the threads the nudge names.
   rendererMainThreadPerNudgeMs: 16,
   transcriptPaintMs: 800,
   // Settings › Providers: from the click on its row to its cards on screen.
-  // Its reads are the shell's, so nothing is waited for (spec 17 §The
-  // Providers page's budgets).
+  // Its reads are the shell's, so nothing is waited for.
   providersPaintMs: 150,
   streamingTaskMs: 50,
 } as const;
 
 /**
- * Whether the run is on a Mac, the machine spec 17's budgets were set on. This
+ * Whether the run is on a Mac, the machine the budgets were set on. This
  * is the one place that decides what the perf scripts measure on which
  * platform: everything below that differs between a Mac and Linux reads this,
  * and anything that is not a Mac is read the way Linux is.
@@ -92,7 +91,7 @@ export const WAKEUPS_NAME = MEASURED_ON_MAC ? "Wakeups" : "Voluntary context swi
 
 /**
  * Returns the lines that tell the reader of a run's tables what its readings
- * mean on this machine, or none on a Mac, where they mean what spec 17 says.
+ * mean on this machine, or none on a Mac, where they mean what the budgets say.
  */
 export function describeMeasurements(): string[] {
   if (MEASURED_ON_MAC) return [];

@@ -1,6 +1,6 @@
 /**
- * Whether a checkout's changes can be read now, and why not when they cannot
- * (spec 17 §Change views, Failure). The changes are read from the runner, so
+ * Whether a checkout's changes can be read now, and why not when they cannot.
+ * The changes are read from the runner, so
  * a workspace that is gone, not ready, or on a runner that is offline has
  * none to show, and the surface says so in words instead of waiting on a
  * read that fails.

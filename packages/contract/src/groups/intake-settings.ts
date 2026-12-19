@@ -11,8 +11,7 @@
  *
  * Writes send `IntakeOverrides`, the stored entries of one level. Reads return
  * `IntakeSettings`, the value in effect for every kind with the level it comes
- * from. The server works out the levels, so no client merges them (spec 05
- * section 8.2).
+ * from. The server works out the levels, so no client merges them.
  */
 import { Schema } from "effect";
 import { closedRecord, closedStruct } from "../closed";

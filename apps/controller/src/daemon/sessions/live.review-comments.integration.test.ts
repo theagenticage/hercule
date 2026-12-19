@@ -1,6 +1,6 @@
 /**
- * Tests Review Comments in a message (spec 11, "Review Comments in a
- * message"), over HTTP against a real controller and one fake runner:
+ * Tests Review Comments in a message, over HTTP against a real
+ * controller and one fake runner:
  *
  * - `session.input` with `context` stores the words apart from the comments,
  *   marks the comments `sent`, and the runner gets the words and the review

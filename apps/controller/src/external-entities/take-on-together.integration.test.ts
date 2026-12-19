@@ -1,7 +1,6 @@
 /**
  * Tests taking several things on as one piece of work, over HTTP against a
- * real controller, on real rows (spec 11, `externalEntity.takeOnTogether` and
- * `externalEntity.undoTakeOnTogether`; spec 20 section 9):
+ * real controller, on real rows:
  *
  * - one Task for things that have none, and its undo;
  * - joining the Task that things share, and its undo;

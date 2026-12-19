@@ -24,8 +24,7 @@ const OPENCODE_MARK_PATH =
  * Zen (pay as you go), each give an API key, and pi runs their models. Pi lists
  * the Go models under its `opencode-go` provider and the Zen models under
  * `opencode`, so the two kinds have different model catalogs.
- *
- * What was checked live, and what still needs a real key: spec 16.
+
  */
 const definition: ProviderDefinition = {
   id: "opencode",

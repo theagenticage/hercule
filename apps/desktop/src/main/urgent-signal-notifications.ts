@@ -1,8 +1,7 @@
 /**
  * How the app tells the user, outside its window, that an urgent signal has
  * arrived: an open signal of priority `urgent` about an External Entity shows
- * a native notification while the window is not focused. Spec 17
- * (§Native behaviour) owns the rules.
+ * a native notification while the window is not focused.
  *
  * The page holds the signals, so it sends main every urgent open signal each
  * time that list changes. Main keeps everything else: the

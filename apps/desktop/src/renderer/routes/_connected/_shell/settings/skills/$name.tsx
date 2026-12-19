@@ -26,7 +26,7 @@ import { UploadVersion } from "./-upload-version";
  * Settings > Skills, the page of one skill: its description and source, the
  * warning lines for its approval effects, the update waiting on it and the
  * revisions sessions proposed, each with what it changes, its `SKILL.md`, its
- * files, its History and Delete (spec 17 §Settings, Skills). The header
+ * files, its History and Delete. The header
  * reads "Settings / Skills / <name>", with the list linked. For a skill from
  * GitHub it has "Checked 2 hours ago" and Check now, then Upload new version.
  *

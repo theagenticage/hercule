@@ -1,5 +1,5 @@
 /**
- * The transfer key of a promotion (spec 13 section 2.3).
+ * The transfer key of a promotion.
  *
  * The old controller encrypts every secret in its copy of the database under
  * the transfer key, and the new machine decrypts them with the same key. Both

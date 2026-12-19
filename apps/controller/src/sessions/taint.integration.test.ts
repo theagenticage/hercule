@@ -1,5 +1,5 @@
 /**
- * Tests that taint passes on (spec 13 section 10): a session that a tainted
+ * Tests that taint passes on: a session that a tainted
  * session starts, a fork of a tainted session, and a session that a tainted
  * session puts text into all become tainted, and the same actions by a clean
  * caller taint nothing.

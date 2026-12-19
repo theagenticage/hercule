@@ -5,8 +5,7 @@
  * Chromium offers brotli only to an HTTPS or localhost address, and a
  * controller is often reached over plain http on the local network or a
  * tailnet. It decodes a brotli answer over plain http all the same when the
- * request asked for one. Spec 17 (§Reaching the controller) gives the
- * measurement.
+ * request asked for one.
  */
 import type { Session } from "electron";
 

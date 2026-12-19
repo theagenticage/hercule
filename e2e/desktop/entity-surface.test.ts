@@ -1,6 +1,6 @@
 /**
  * Tests the Entity surface and the pull request overlay of the Changes
- * surface in the packaged app (spec 17 §Change views), signed in to a real
+ * surface in the packaged app, signed in to a real
  * controller whose GitHub Connection reaches a stand-in for api.github.com
  * (`startHttpsStandIn`), and whose thread works on a scripted runner.
  *

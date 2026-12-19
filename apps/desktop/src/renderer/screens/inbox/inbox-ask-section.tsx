@@ -1,8 +1,8 @@
 /**
- * One open signal of a thing as a section of the Inbox's pane (spec 17 §The
- * pane): a head that folds it, and under the head its blocks, its answers and
- * the describe line. A section is unfolded or folded to its head; its body
- * grows and shrinks on the hand spring.
+ * One open signal of a thing as a section of the Inbox's pane: a head that
+ * folds it, and under the head its blocks, its answers and the describe line.
+ * A section is unfolded or folded to its head; its body grows and shrinks on
+ * the hand spring.
  */
 import { useId, useImperativeHandle, useLayoutEffect, useRef, type JSX, type Ref } from "react";
 import { describeHiddenAsks } from "@hercule/client-core/inbox";

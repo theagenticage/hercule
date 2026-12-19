@@ -12,7 +12,7 @@ Accepted by [Workflow step for a cheap classify/extract text generation: pick a 
 
 A workflow sometimes needs one cheap classify or extract call: "is this mail something the user must act on?", or "pull the version number out of this release note". An agent step is too heavy for that. It starts a Session with tools and a workspace. Text generation ([ADR 0041](./0041-text-generation-is-one-model-call-on-a-runner.md)) is the right size: one model call on a runner, with no tools, that returns a value matching a schema. Until now only code inside the controller could make one.
 
-The first user is the shipped Screener ([spec 10 §9.8](../spec/10-triage-intake-and-notifications.md)). It runs up to 100 times an hour, once per screened item. Its call must survive a laptop runner going to sleep, a burst of 40 items queued overnight, and a controller restart, without failing every item open.
+The first user is the shipped Screener. It runs up to 100 times an hour, once per screened item. Its call must survive a laptop runner going to sleep, a burst of 40 items queued overnight, and a controller restart, without failing every item open.
 
 ## Decision
 
@@ -49,8 +49,6 @@ The service changes with it, for every caller:
 - **A new reason, `off`,** for the setting Off, which `unavailable` covered before. It belongs to the service's error only: such a call writes no audit entry and no last failure.
 - **A new reason, `failed`,** split out of `unavailable`. `unavailable` now means "no runner can take the call now, try again later". `failed` means the runner took the call and gave no answer, or the controller could not send it. A step must wait on the first and fail on the second.
 - **The core takes JSON Schema.** `generate` takes the output schema as JSON Schema and checks the value against it. The Effect Schema form that Thread titles use is a thin wrapper around it.
-
-The step is written in [spec 07](../spec/07-workflows.md) §4, §4.4, §6 and §7.2, the service changes in [spec 06 §14](../spec/06-providers.md), the Screener in [spec 10 §9.8](../spec/10-triage-intake-and-notifications.md), and the run page in [spec 14](../spec/14-web-app.md).
 
 ## Considered options
 

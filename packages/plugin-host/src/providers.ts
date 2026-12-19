@@ -42,7 +42,7 @@ export type AccountSetupStep = Schema.Schema.Type<typeof AccountSetupStep>;
 
 /**
  * How the controller checks that an API key is accepted before it stores the
- * key (spec 06 section 15.2): one GET request, answered with a 2xx status for
+ * key: one GET request, answered with a 2xx status for
  * a good key.
  *
  * - `url` is a fixed `https://` URL. The controller does not follow redirects,
@@ -64,7 +64,7 @@ export type KeyCheck = Schema.Schema.Type<typeof KeyCheck>;
  * controller received the answer, and the parser puts it on every reading
  * unchanged: the controller owns the clock, so a parser is a pure function of
  * what it is given. `refused` is the provider's own words for why it rejected
- * the credential (spec 06 section 15.6). A body that is not the expected
+ * the credential. A body that is not the expected
  * shape is a defect of the plugin and is thrown, not returned.
  *
  * A success may also say when the credential expires. `expiresAt` absent means
@@ -92,7 +92,7 @@ export type ParseUsageBody = (
 export type ParseCatalogBody = (body: unknown) => ReadonlyArray<CatalogModel>;
 
 /**
- * How an Account Kind's Account Usage is read (spec 06 section 18). A kind
+ * How an Account Kind's Account Usage is read. A kind
  * that declares none shows no usage, and usage that running sessions report for
  * it is dropped.
  *
@@ -180,7 +180,7 @@ export type CatalogSource = Schema.Schema.Type<typeof CatalogSource>;
 
 /**
  * Which models of a provider's catalog go into a Model Profile when the
- * account is first added to it (spec 06 section 17).
+ * account is first added to it.
  *
  * - `current-models`: every model the catalog read returned that is not marked
  *   legacy, in the catalog's order. A provider's `defaultSelectionMaker` keeps

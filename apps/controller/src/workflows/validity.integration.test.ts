@@ -440,8 +440,8 @@ describe("a workflow whose Agent runs in its account's default harness", () => {
   });
 });
 
-// The controller marks a workflow before the change that caused it answers
-// (spec 07 section 1). A client that hangs up while the change commits
+// The controller marks a workflow before the change that caused it answers.
+// A client that hangs up while the change commits
 // interrupts the request, and the mark must still be set: nothing validates the
 // workflows again until the next change or the next start. Each test runs the
 // operation with an interrupt that lands as soon as its first transaction

@@ -1,7 +1,7 @@
 /**
  * The rule for a list of MCP Servers, whichever list it is (a thread's, a
  * project's, the default list): it never holds two servers of one name,
- * because their tools would get the same names (spec 21 section 4.1). Two
+ * because their tools would get the same names. Two
  * Sentry accounts are both named `sentry`, so a list holds one of them.
  */
 import type { McpServer } from "@hercule/contract";

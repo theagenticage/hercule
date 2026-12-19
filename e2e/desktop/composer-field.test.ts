@@ -1,7 +1,6 @@
 /**
  * Tests the thread's composer, its shape and its field, in the packaged app,
- * signed in to a real controller whose threads run on a scripted runner
- * (spec 17, §Design system, **The thread**):
+ * signed in to a real controller whose threads run on a scripted runner:
  *
  * - the composer shrinks while the transcript is scrolled up, `dock-mini`
  *   answers a Request without expanding it, and a click on the field

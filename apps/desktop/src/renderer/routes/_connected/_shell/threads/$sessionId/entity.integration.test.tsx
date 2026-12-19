@@ -1,6 +1,6 @@
 /**
  * Tests an Entity tab in the thread's side pane as the app mounts it, with
- * the controller's pushes (spec 17 §Change views): a push or Refresh during
+ * the controller's pushes: a push or Refresh during
  * a first read waits for it and reads again, "Show more files" and a read
  * again never cancel each other and nothing queued reads after the tab
  * closes, a closed tab reads again on opening only after a push named its

@@ -1,5 +1,5 @@
 /**
- * The events Intake shows (spec 10 section 9.10). An event is in Intake when
+ * The events Intake shows. An event is in Intake when
  * either of these holds:
  *
  * - its kind is switched on for triage ("available to triage") for the

@@ -6,8 +6,7 @@
 import type { Bounds } from "./app-settings";
 
 /**
- * The window's size at first launch: the size the Bureau pages are drawn at
- * (spec 17, §Design system).
+ * The window's size at first launch: the size the Bureau pages are drawn at.
  */
 export const DEFAULT_WINDOW_SIZE = { width: 1440, height: 900 } as const;
 

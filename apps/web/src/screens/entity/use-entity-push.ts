@@ -1,6 +1,6 @@
 /**
  * Reads a linked thing's source again when the controller says the thing
- * changed (spec 14 §Change views on the thread surface): its Entity tab and
+ * changed: its Entity tab and
  * the Changes overlay of its review threads read the source only when
  * opened, on Refresh, and on a push that names the thing, never on a timer.
  */

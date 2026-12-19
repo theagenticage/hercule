@@ -21,11 +21,10 @@ const FAMILY_ICONS: { readonly [Family in DisallowedTool]: (props: IconProps) =>
 };
 
 /**
- * Renders the Disallowed tools row of an assistant (spec 17 §Settings,
- * Assistants): one chip per tool family its sessions may never use, each
- * with an × that removes it, and Add, which offers the families not chosen
- * yet. Add is hidden once all five are chosen, because it would offer
- * nothing.
+ * Renders the Disallowed tools row of an assistant: one chip per tool
+ * family its sessions may never use, each with an × that removes it, and
+ * Add, which offers the families not chosen yet. Add is hidden once all
+ * five are chosen, because it would offer nothing.
  *
  * Every change calls `onChange` with the family and whether it is now
  * disallowed. When `unenforced`

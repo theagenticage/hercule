@@ -1,8 +1,7 @@
 /**
  * The memory an assistant's session starts with: `core` in full and the
- * index of its topics, rendered as the last part of the system prompt (spec
- * 12 section 6.3). Topic bodies are not included; the session reads them on
- * demand.
+ * index of its topics, rendered as the last part of the system prompt.
+ * Topic bodies are not included; the session reads them on demand.
  */
 import { MEMORY_CORE, MEMORY_TOPIC_COUNT_CAP, type MemoryEntry } from "@hercule/contract";
 

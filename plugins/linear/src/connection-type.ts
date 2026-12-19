@@ -293,7 +293,7 @@ const readChoices = (
 
 /**
  * Returns the choices of one config field, read from Linear with the
- * Connection's credentials (spec 08 section 5.7):
+ * Connection's credentials:
  *
  * - `teams`: every team, as `<key> · <name>`;
  * - `projects`: "No project", then the projects of the chosen teams, or every

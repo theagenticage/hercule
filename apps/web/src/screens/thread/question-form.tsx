@@ -104,8 +104,7 @@ export function QuestionForm({
     <div role="group" aria-label={question.header} className="mt-3 flex flex-col">
       <div className="flex items-baseline justify-between gap-3">
         {/* The chip is styled as a lane label, not a sentence: 10px uppercase
-            `--faint`, the size of a label inside a surface (spec 14
-            §Measurements, the popover's options grid). */}
+            `--faint`, the size of a label inside a surface. */}
         <span className="text-[10px] font-emph tracking-[0.09em] text-faint uppercase">
           {question.header}
         </span>

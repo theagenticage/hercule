@@ -1,5 +1,5 @@
 /**
- * The runner's side of a text generation (spec 06 section 14): finds the
+ * The runner's side of a text generation: finds the
  * harness adapter and its binary, gives the call a scratch directory of its
  * own, stops the call at its deadline, and turns every way it can end into one
  * `TextGenerationOutcome`. An adapter does only the work specific to its

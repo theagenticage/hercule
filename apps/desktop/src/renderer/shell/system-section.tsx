@@ -24,7 +24,7 @@ const FLEET_ATTENTION = "A machine needs attention";
  * needs attention.
  *
  * The book's last row, Settings, is not drawn: the foot's Settings button,
- * just below, is the same way in (spec 17 §The Hercule face).
+ * just below, is the same way in.
  *
  * The shell's loader reads the Connections and the runners and keeps them
  * cached for the life of the window, so nothing here waits in practice. Each

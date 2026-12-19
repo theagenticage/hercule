@@ -2,7 +2,7 @@
  * Converts the app-server's notifications into normalized harness events.
  * It takes one decoded frame and mutable state for one Codex thread, and
  * returns events. It uses no process, no socket, and no clock other than the
- * wall clock. Spec 06 section 6 owns the event taxonomy.
+ * wall clock.
  *
  * The state is mutable because it tracks progress through the session:
  *
@@ -19,8 +19,7 @@
  * Typecheck fails when a Codex upgrade adds a method nobody decided yet. A
  * method or an item type the pinned release does not list, which a newer Codex
  * can send, becomes an `unknown` item with a label and the frame in `raw`, so
- * nothing is lost and a live session survives it (spec 06 sections 6.7 and
- * 10.2).
+ * nothing is lost and a live session survives it.
  */
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -233,8 +232,7 @@ const buildNotificationRaw = (payload: unknown): ReturnType<typeof buildRaw> =>
  * - The root's `userMessage` echoes input the adapter already reported, so it
  *   is `null`. `classifyItem` reports a subagent's `userMessage` instead: it
  *   holds the task input its parent gave the subagent.
- * - `hookPrompt` is `null` because hooks are trimmed on purpose (spec 06
- *   section 6.7).
+ * - `hookPrompt` is `null` because hooks are trimmed on purpose.
  * - `enteredReviewMode` and `exitedReviewMode` are `null` because they are
  *   shown as a notice, not as an item (`buildReviewNotice`).
  */
@@ -526,7 +524,7 @@ const buildMissingMessageText = (
  * being streamed. Raw reasoning is preferred: once an item has sent raw
  * reasoning, its summary deltas are dropped. The summary repeats the same
  * reasoning, so streaming both would double the item's text, and there is no
- * separate stream kind for summaries (spec 06 section 6.4).
+ * separate stream kind for summaries.
  *
  * A channel arrives in parts, numbered by `summaryIndex` or `contentIndex`
  * (`part`), and each summary part usually opens with a bold header. The first
@@ -649,8 +647,7 @@ const subtractTokenCounts = (total: TokenCounts, earlier: TokenCounts): TokenCou
 /**
  * Returns `counted` plus how much each count grew from `previous` to `total`.
  * A count that went down adds nothing: Codex resets its total when the
- * context window overflows, and a usage snapshot never goes down (spec 06
- * section 6.6).
+ * context window overflows, and a usage snapshot never goes down.
  */
 const addTotalGrowth = (
   counted: TokenCounts,
@@ -665,8 +662,8 @@ const addTotalGrowth = (
 
 /**
  * Builds a usage snapshot from Codex's counts. Codex counts cached reads
- * inside its input, while the four parts of a snapshot never overlap (spec 06
- * section 6.6), so the cached reads are subtracted from the input.
+ * inside its input, while the four parts of a snapshot never overlap, so the
+ * cached reads are subtracted from the input.
  */
 const buildUsage = (counts: TokenCounts): Usage => ({
   inputTokens: clampCount(counts.inputTokens - counts.cachedInputTokens),
@@ -694,7 +691,7 @@ export const readTotalUsage = (usage: ThreadTokenUsage): Usage | undefined => {
  * starts.
  *
  * Counting the growth of the total, rather than the total itself, covers
- * every report Codex sends (spec 06 section 13.5):
+ * every report Codex sends:
  *
  * - With no earlier report, counting starts from `total - last`, the thread's
  *   usage before the model call reported. That is zero on a fresh thread and
@@ -887,7 +884,7 @@ type RuntimeMessageTag = "runtime.warning" | "runtime.notice";
  * (something went wrong, but the session goes on) from a notification.
  * `payload` is what goes into `raw`. With a `turnId` the event names that turn.
  * Without one it names no turn, and so opens none: a notice or a warning
- * between turns is drawn without a turn around it (spec 06 section 6.2).
+ * between turns is drawn without a turn around it.
  */
 const buildRuntimeMessage = (
   state: Normalizing,
@@ -1246,12 +1243,12 @@ const dropAll = <const Methods extends ReadonlyArray<NotificationMethod>>(
   Object.fromEntries(methods.map((method) => [method, reason])) as Record<Methods[number], string>;
 
 /**
- * The decision for every notification method of the pinned Codex release (spec
- * 06 section 6.7). Each entry is checked against the params of its method: a
- * handler takes that method's params type, and a method the release does not
- * list is an error. A Codex upgrade that adds a method fails typecheck until it
- * is listed here. A method that is not here, which a newer Codex can send,
- * becomes a labelled `unknown` item in `normalize`.
+ * The decision for every notification method of the pinned Codex release. Each
+ * entry is checked against the params of its method: a handler takes that
+ * method's params type, and a method the release does not list is an error. A
+ * Codex upgrade that adds a method fails typecheck until it is listed here. A
+ * method that is not here, which a newer Codex can send, becomes a labelled
+ * `unknown` item in `normalize`.
  */
 const NOTIFICATION_DECISIONS = {
   "turn/started": onTurnStarted,
@@ -1374,7 +1371,7 @@ const NOTIFICATION_DECISIONS = {
     "thread/environment/disconnected",
   ]),
   ...dropAll("Hercule does not use Codex projects", ["project/changed", "thread/project/updated"]),
-  ...dropAll("hooks are not shown (spec 06 section 6.7)", ["hook/started", "hook/completed"]),
+  ...dropAll("hooks are not shown", ["hook/started", "hook/completed"]),
   ...dropAll(
     "Codex marks the auto-review payload unstable; the reviewed item ends with its own status",
     [
@@ -1462,7 +1459,7 @@ const buildFrameLabel = (frame: NotificationFrame): string => {
  *   names another one.
  * - With no running turn, and none asked for whose `turn/started` has not
  *   arrived, the item opens a turn that holds only this item and ends
- *   `completed` right after it (spec 06 section 6.2).
+ *   `completed` right after it.
  * - With a turn asked for but not started, the item is not drawn: a turn
  *   opened now would end while the real one is about to start, and the
  *   controller would take the session for idle. The runner's log has the label.

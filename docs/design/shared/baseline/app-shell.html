@@ -1,6 +1,6 @@
 <!--
   PROTOTYPE - throwaway. Ticket: https://github.com/rogierpennink/hercule/issues/1 -> #51
-  Question: the app shell. Spec 14 pins Sessions as home, a t3-code-like first minute and the screen
+  Question: the app shell. The web app design pins Sessions as home, a t3-code-like first minute and the screen
   inventory, but not the frame the screens sit in:
     1. what the sidebar is - a threads/projects list (t3-code mode) vs the orchestration nav
        (Intake, Check-in, Tasks, Runs, Workflows, Fleet, Connections, Notifications, Settings),
@@ -50,7 +50,7 @@
     - reasoning strength: ?effort=own|nested (key e) - its own selector in the control row (default),
       or a segmented row inside the model menu (the Codex shape), the model label then carrying it.
       Context window and fast mode sit in the model menu's options block either way; pi shows thinking
-      off/on instead of effort - the well-known option ids of spec 06 differ per provider.
+      off/on instead of effort - the well-known option ids of the harness design differ per provider.
     - picks live in memory: new-thread picks start the thread with them; on a started thread runner,
       profile and (since the resolution) access mode are locked, model / reasoning stay live.
   Round 5 (reaction to round 4):
@@ -686,7 +686,7 @@ function allThreads() { return projectsWithStarted().flatMap((p) => p.threads.ma
 function findThread(id) { return allThreads().find((t) => t.id === id); }
 
 /* ============ round 4: what the composer's selectors choose from ============ */
-// One Capability Snapshot per (instance x runner), spec 06 §3: a runner's logins say which instances can
+// One Capability Snapshot per (instance x runner), as the harness design has it: a runner's logins say which instances can
 // place there, the instance's catalog says which models, the model says which options. All static here.
 const CLAUDE_MODELS = [
   { id: "claude-fable-5-1", effort: ["low", "medium", "high", "max"], ctx: ["200k", "1M"] },
@@ -1071,7 +1071,7 @@ function composer(t, placeholder = "Reply…", dock = "") {
   const ta = `<textarea id="compose" placeholder="${placeholder}" rows="2">${esc(DRAFTS[t ? t.id : "new"] || "")}</textarea>`;
   const modelSel = sel("", modelLabel(c), false, "model");
   const rs = reasoningSel(c); const rsSep = rs ? `${SEPV}${rs}` : "";
-  const accessSel = sel("", c.access, !!t, "access");  // access mode locks at start: the adapter has no mode switch (spec 06)
+  const accessSel = sel("", c.access, !!t, "access");  // access mode locks at start: the adapter has no mode switch
   const sendc = `<button class="sendc" data-send="${send}" aria-label="${sendLabel}">↑</button>`;
   let body;
   if (kind === "t3") {
@@ -1116,9 +1116,9 @@ function transcript(t) {
       ${amsg(`<p>Command wired: <code>hercule runner drain &lt;name&gt;</code> flips the runner to <b>draining</b>, placement skips it, and the CLI waits on the session count with a <code>--timeout</code>.</p><p>To check it end to end I want to run the integration suite for the runner package.</p>`)}
       ${chcard(6, "+210 −8")}`,
     idle: `<div class="stamp">Mon 1 Sep · 07:40</div>
-      ${umsg("Read docs/spec/15 and tell me where the promotion runbook is unclear.")}
-      ${worked("48s", [tc("read", "docs/spec/15-packaging-and-operations.md", "612 lines"), tc("grep", "promotion · docs/spec", "17 hits")])}
-      ${amsg(`<p>Three places:</p><ul><li>the bundle-file fallback never says who verifies the signature;</li><li>§7 assumes the old controller is reachable for the freeze;</li><li>the restore runbook mixes backup and promotion vocabulary.</li></ul><p>Want me to draft the fixes?</p>`)}`,
+      ${umsg("Read docs/packaging-and-operations.md and tell me where the promotion runbook is unclear.")}
+      ${worked("48s", [tc("read", "docs/packaging-and-operations.md", "612 lines"), tc("grep", "promotion · docs", "17 hits")])}
+      ${amsg(`<p>Three places:</p><ul><li>the bundle-file fallback never says who verifies the signature;</li><li>the promotion steps assume the old controller is reachable for the freeze;</li><li>the restore runbook mixes backup and promotion vocabulary.</li></ul><p>Want me to draft the fixes?</p>`)}`,
     done: `<div class="stamp">Sun 31 Aug · 14:02</div>
       ${umsg("Spike: does a Bun-compiled hercule binary pass macOS notarization?")}
       ${worked("11m 4s", [tc("bash", "bun build --compile …", "ok · 38s"), tc("bash", "codesign --options runtime …", "ok"), tc("bash", "xcrun notarytool submit …", "Accepted · 6m"), tc("edit", "research/bun-compile.md", "+48 −12"), tc("bash", "gh pr create", "#98")])}

@@ -34,7 +34,7 @@ const validateWorkSearch = (search: Record<string, unknown>): WorkSearch => ({
 
 /**
  * Work: every unfinished Task as a card, placed by stage in a lane per
- * Project (spec 17 §Work). One of the two views of the Overview, beside the
+ * Project. One of the two views of the Overview, beside the
  * Office.
  *
  * The route is a chunk of its own. Its loader starts the board's read without

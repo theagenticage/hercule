@@ -353,8 +353,8 @@ const LOOPBACK_HOSTNAMES: ReadonlyArray<string> = ["localhost", "127.0.0.1", "[:
  *   any origin whose redirect URI is not one of them.
  * - Each redirect URI must be an `http` or `https` URL on a loopback host
  *   (`localhost`, `127.0.0.1` or `[::1]`), because a client id is safe in a
- *   plugin only when the provider sends codes to this machine (spec 13
- *   section 3.1). On any other host a code could cross a network over plain
+ *   plugin only when the provider sends codes to this machine. On any other
+ * host a code could cross a network over plain
  *   http.
  * - Each redirect URI must have no query and no fragment, and its path must
  *   be one of the two the core can receive a return on: the controller's

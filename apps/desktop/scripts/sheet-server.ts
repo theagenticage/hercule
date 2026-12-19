@@ -147,7 +147,7 @@ async function runElectron(
       // corner by 1.
       "--disable-partial-raster",
       // The app's scroll bars are the system's overlay scroll bars, which
-      // macOS draws only while a page scrolls (spec 17). A captured window
+      // macOS draws only while a page scrolls. A captured window
       // draws its scroll bars all the time, and the book styles its own, so
       // no capture draws any.
       "--hide-scrollbars",

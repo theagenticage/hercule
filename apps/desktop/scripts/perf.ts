@@ -1,8 +1,8 @@
 /**
  * Measures the packaged desktop app, signed in to a controller, and prints
- * spec 17's budget table (§Performance). A reading over its budget is marked
+ * the desktop's budget table. A reading over its budget is marked
  * "over" and does not fail the run, because the budgets are guides during
- * the first milestone (spec 17 §Budgets). Run it after `pnpm build:desktop`
+ * the first milestone. Run it after `pnpm build:desktop`
  * and `pnpm build:binary`:
  *
  *     pnpm --filter @hercule/desktop perf
@@ -21,10 +21,10 @@
  *    40 threads and the sidebar's Hercule face showing (see
  *    `showOrchestrationFace`), and, after spawning 460 more, with 500 threads,
  *    and last with a thread of 500 transcript rows open (see step 3).
- *    Spec 17 §What Settings costs asks for Settings' memory and idle to be
+ *    The Settings budget asks for Settings' memory and idle to be
  *    read with a section open; each section in `SETTINGS_SECTIONS` adds one
- *    launch, Signals, Connections and Providers among them. Spec 17 §What
- *    the Hercule face costs asks the same of the face.
+ *    launch, Signals, Connections and Providers among them. The
+ *    Hercule face's budget asks the same of the face.
  *    Before each of them the fixture restarts the controller with every idle
  *    thread's creation and last activity set hours back. Then the script
  *    starts the app through Playwright, signed in, to warm it up (see
@@ -54,7 +54,7 @@
  *    that streams into it at full speed (see `measureStreaming`).
  * 5. The last plain launch opens another idle thread, into which the fixture
  *    has played 20 subagents, 4 of them still running, and measures what
- *    spec 17 §What subagents cost asks for: memory with the side pane closed
+ *    the subagents' budget asks for: memory with the side pane closed
  *    and open, idle with 4 running and with every subagent ended, how often
  *    the rows' durations change, the live topics held on each page, and
  *    the reads that subagent changes cause (see `perf-subagents.ts`).
@@ -77,8 +77,8 @@
  * After step 5 and before step 6, the fixture has the agent
  * sessions of its busy threads write 60 Discussions, one of them with 190
  * Posts, and a wiki page with 60 revisions (see `seedDiscussions`). One more
- * plain launch opens that Discussion again and measures what spec 17 §What
- * Discussions and Wiki cost asks for: memory with the Discussion open, idle
+ * plain launch opens that Discussion again and measures what the
+ * Discussions and Wiki budget asks for: memory with the Discussion open, idle
  * visible and hidden, what ten more Posts cost one at a time, memory again
  * with 200 Posts, and the live topics held on each page (see
  * `perf-discussions.ts`). Pass `--discussions-only` to run only that, on 40
@@ -111,7 +111,7 @@
  *
  *        pnpm --filter @hercule/desktop perf -- --keystrokes-only
  *
- * Spec 17 §What Skills costs asks for memory and idle with 100 skills listed
+ * The Skills budget asks for memory and idle with 100 skills listed
  * and with a skill's page open. Pass `--skills-only` for that: on 40 threads,
  * the fixture imports 100 skills with `hercule skill import` and times the
  * import of the first 24 (see `perf-skills.ts`). Then three plain launches
@@ -121,7 +121,7 @@
  *
  *        pnpm --filter @hercule/desktop perf -- --skills-only
  *
- * Spec 17 §The Providers page's budgets asks for the section's paint time
+ * The Providers page's budget asks for the section's paint time
  * and its idle with Providers open. The full run measures the Providers
  * launch with the other sections. Pass `--providers-only` to run only that,
  * on 40 threads: Settings › Profile open, to compare with, then Settings ›
@@ -132,7 +132,7 @@
  *
  *        pnpm --filter @hercule/desktop perf -- --providers-only
  *
- * Spec 17 §What Fleet costs asks for processes, memory, idle and per streamed
+ * The Fleet budget asks for processes, memory, idle and per streamed
  * token with the Fleet page and then a machine's page open, and for the reads
  * that Runner Metrics nudges, disk usage reports, the Activity page and the
  * cleanup cause. Pass `--fleet-only` for that: on six machines with 14 days of
@@ -143,7 +143,7 @@
  *
  *        pnpm --filter @hercule/desktop perf -- --fleet-only
  *
- * Spec 17 §What Work costs and §What the Inbox costs ask for processes,
+ * The Work and Inbox budgets ask for processes,
  * memory, idle and per streamed token with Work and with the Inbox open, for
  * the reads that pushes cause, and for the frames of Work's motion. Pass
  * `--work-only` for Work: 300 invented Tasks in 10 Projects with 20
@@ -1131,7 +1131,7 @@ function reportLaunch(measured: MeasuredLaunch): void {
   const rendererWakeupsHidden = findProcessUse(hidden, "Tab")?.wakeupsPerSecond ?? 0;
   const rendererLimit = `no wakeups from the app (at most ${BUDGET.rendererWakeups}/s)`;
   const expectedFiresVisible = measured.twoMinuteRow ? 1 : 0;
-  // Spec 17 sets the nudge limit for 500 threads; at 40 the cost is recorded
+  // The nudge limit is set for 500 threads; at 40 the cost is recorded
   // only.
   const checksNudgeLimit = measured.threadCount === 500;
 

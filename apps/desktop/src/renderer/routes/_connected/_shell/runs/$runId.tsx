@@ -57,7 +57,7 @@ interface RunSearch {
 }
 
 /**
- * A run's page (spec 17 §Workflows, "A run's page"). A row or a bar of a
+ * A run's page. A row or a bar of a
  * workflow's Runs tab links here.
  *
  * Its loader reads everything the page draws before it renders:

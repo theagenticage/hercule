@@ -1,7 +1,7 @@
 /**
  * Tests the thread view in the packaged app, signed in to a real controller
- * whose threads scripted runners fill with turns, streamed text and Requests
- * (spec 17, §Design system, **The thread**). The files `thread-live.test.ts`,
+ * whose threads scripted runners fill with turns, streamed text and Requests.
+ * The files `thread-live.test.ts`,
  * `thread-scroll.test.ts` and `thread-follow.test.ts` test the rest of it:
  *
  * - a thread opens from the sidebar, and its transcript shows its rows;

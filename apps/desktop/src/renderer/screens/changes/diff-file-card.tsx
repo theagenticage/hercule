@@ -1,6 +1,6 @@
 /**
  * One file of a diff, as the Changes surface and the Entity surface's Review
- * mode draw it (spec 17 §Change views, Files): its sticky header and, while
+ * mode draw it: its sticky header and, while
  * it is unfolded, its diff with the Review Comments on it. It reads nothing:
  * the caller gives it the file, its diff once read, and what the user can do
  * with it, so a checkout's file read from the runner and a pull request's

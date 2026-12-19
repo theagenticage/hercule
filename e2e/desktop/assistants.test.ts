@@ -1,6 +1,5 @@
 /**
- * Tests the assistants in the packaged app, signed in to a real controller
- * (spec 17, §Design system, **The assistant**):
+ * Tests the assistants in the packaged app, signed in to a real controller:
  *
  * - the sidebar pins the Assistants section between the thread list and the
  *   foot, and lists every assistant by name, with its pose's word: Hercule,

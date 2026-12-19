@@ -1,7 +1,7 @@
 /**
  * The workflows that ship with Hercule. `WorkflowService.installShipped`
- * stores each one once, and the controller daemon installs them at boot
- * (spec 10 section 2.7). Once installed, a shipped workflow is an ordinary
+ * stores each one once, and the controller daemon installs them at boot.
+ * Once installed, a shipped workflow is an ordinary
  * workflow: the user can edit, disable or delete it.
  *
  * Both workflows listen for `task.entityChanged`, the fact that a thing a

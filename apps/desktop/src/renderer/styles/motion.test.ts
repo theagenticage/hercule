@@ -10,8 +10,7 @@ import {
 } from "./motion-policy.ts";
 
 /**
- * Tests every stylesheet of the renderer against spec 17's motion rule
- * (§Performance, rule 2):
+ * Tests every stylesheet of the renderer against the desktop's motion rule:
  *
  * - Keyframe animations change only `transform` and `opacity`.
  * - Transitions answer a user action and last at most `--dur-3`. Which
@@ -328,7 +327,7 @@ describe("the renderer's motion", () => {
   });
 
   it("moves the first run's room only when a step finishes, and nothing else on the first run", () => {
-    // Spec 17, The first run: the camera moves one layer's transform, new
+    // The first run: the camera moves one layer's transform, new
     // pieces settle from 14px above with transform and opacity, each over
     // --dur-3, and nothing else moves. The lights coming on with the
     // controller fade the veil over the same time.
@@ -374,7 +373,7 @@ describe("the renderer's motion", () => {
   });
 
   it("animates the workflows only on a change, each motion once, on transform and opacity", () => {
-    // Spec 17, Workflows' motion: a changed mark pops in on --ease-spring, a
+    // Workflows' motion: a changed mark pops in on --ease-spring, a
     // run joining a strip steps the older marks left 11px, the open pane
     // settles in from 14px right, the graph's rings and marks come in,
     // and the timeline's first eight bars arrive 30ms apart, each mark

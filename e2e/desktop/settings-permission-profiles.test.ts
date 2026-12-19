@@ -1,6 +1,6 @@
 /**
  * Tests Settings > Permission profiles in the packaged app, signed in to a
- * real controller (spec 17 §Settings, Permission profiles). One test walks
+ * real controller. One test walks
  * the section as a user does, and checks each save through the API:
  *
  * - the list shows the profiles shipped with Hercule, shipped ones first;

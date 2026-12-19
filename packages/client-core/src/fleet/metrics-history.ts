@@ -1,6 +1,5 @@
 /**
- * The Runner Metrics a Fleet screen holds, and how it reads them (spec 03
- * §4.3, spec 17 §Graphs and the forecast).
+ * The Runner Metrics a Fleet screen holds, and how it reads them.
  *
  * A screen holds a few histories, each described by a `RunnerMetricsScope`.
  * `readRunnerMetricsHistory` brings one up to date: the first read covers the

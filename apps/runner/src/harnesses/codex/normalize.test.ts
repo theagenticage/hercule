@@ -227,7 +227,7 @@ const ITEMS: ReadonlyArray<readonly [Record<string, unknown>, string | null]> = 
   ],
   [{ type: "plan", id: "i12", text: "1. look" }, "plan"],
   [{ type: "contextCompaction", id: "i13" }, "context_compaction"],
-  // Hooks are trimmed on purpose (spec 06 section 6.7).
+  // Hooks are trimmed on purpose.
   [{ type: "hookPrompt", id: "i14", fragments: [] }, null],
   [{ type: "imageView", id: "i15", path: "/tmp/a.png" }, "file_read"],
   [{ type: "sleep", id: "i16", durationMs: 10 }, "wait"],

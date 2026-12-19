@@ -54,7 +54,7 @@ import kotlin.test.assertTrue
 
 /**
  * Checks that every control drawn smaller than 48 dp keeps its drawn size and still has a 48 dp
- * touch area, as spec 18 §Accessibility asks: a tap just outside the drawn edge, but inside the
+ * touch area: a tap just outside the drawn edge, but inside the
  * 48 dp square centred on the control, acts as a tap on the control, and TalkBack reports the
  * control 48 dp wide and tall.
  *

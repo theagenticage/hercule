@@ -4,7 +4,7 @@ Date: 2026-10-07
 
 ## Status
 
-Accepted by [Workspace lifecycle (#459)](https://github.com/theagenticage/hercule/issues/459). Supersedes the managed-only main workspace, standalone-primary clone, ephemeral-only setup and Thread TTL behavior in specs 02, 03, 11, 14 and 17. Amends [ADR 0036](./0036-a-workspace-is-kept-by-leases-its-holders-release.md) by separating retention from active use. Keeps ADRs 0004, 0016, 0017, 0031, 0033 and 0037: one controller database, Connection-derived credentials, client-core interpretation, Effect services, the domain DAG and typed desktop IPC.
+Accepted by [Workspace lifecycle (#459)](https://github.com/theagenticage/hercule/issues/459). Supersedes the managed-only main workspace, standalone-primary clone, ephemeral-only setup and Thread TTL behavior. Amends [ADR 0036](./0036-a-workspace-is-kept-by-leases-its-holders-release.md) by separating retention from active use. Keeps ADRs 0004, 0016, 0017, 0031, 0033 and 0037: one controller database, Connection-derived credentials, client-core interpretation, Effect services, the domain DAG and typed desktop IPC.
 
 **Amended 2026-11-02 ([#972](https://github.com/theagenticage/hercule/issues/972), [ADR 0050](./0050-archived-threads-and-their-workspaces.md)):** a Thread workspace stays manually retained only until every Thread in it is Archived, a final state the user sets. It then returns to automatic cleanup after 7 days without use, with the new retention `archived`. An archived workspace, and a finished workflow run's, is removed whole: the check below for tracked changes, untracked and ignored files no longer runs for them, which reverses this ADR's "Remove only authorized files" and "Force automatic cleanup of ignored files" for those two kinds. Every other removal keeps them.
 
@@ -31,7 +31,7 @@ Existing-checkout registration was previously rejected because the controller co
 - **Remove only authorized files.** Automatic cleanup uses no force and refuses tracked changes, untracked files, ignored files and multi-repo-root files with an actionable retained reason. Ignored dependencies can therefore retain a workspace. Preflight multi-repo cleanup; truthfully report partial removal and preserve remaining files. Explicit user discard may force only known managed paths after a discard choice. Committed branches, source repositories and attached folders remain. Detach forgets an attached registration and explains derived worktrees, which keep their source binding.
 - **Reserve disposal before I/O.** Check holders/retention/ownership and record `disposing` in a database transaction. Admission, resume and join recheck readiness in their lease transaction. Perform filesystem I/O outside transactions. Mark deleted only on successful removal; refusal restores available state with its reason and transport interruption retains retriable intent.
 
-The owning schemas and public routes live in spec 11; workspace semantics live in spec 03 section 6.8. Each added public operation has an Effect-service implementation, permission/actor enforcement and CLI row. Unsupported runner capabilities are refused visibly, never silently downgraded.
+Each added public operation has an Effect-service implementation, permission/actor enforcement and CLI row. Unsupported runner capabilities are refused visibly, never silently downgraded.
 
 ## Legacy preservation
 

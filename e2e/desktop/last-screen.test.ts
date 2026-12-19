@@ -1,7 +1,6 @@
 /**
  * Tests that the packaged app, signed in to a real controller, reopens the
- * last screen the user had open when it quit (spec 17, §Native behaviour,
- * **The last screen reopens at launch**):
+ * last screen the user had open when it quit:
  *
  * - the Office, then Settings, then a quit reopens the Office, because
  *   Settings is never stored as the last screen.

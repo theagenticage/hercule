@@ -1,8 +1,7 @@
 /**
- * The one mark of Review Comments that wait on the user (spec 14 §Change
- * views on the thread surface): their count beside a dot, in the attention
- * hue, at word and dot scale. A Changes tab, a file's header and the Thread
- * Card's Changes row draw it alike.
+ * The one mark of Review Comments that wait on the user: their count beside
+ * a dot, in the attention hue, at word and dot scale. A Changes tab, a
+ * file's header and the Thread Card's Changes row draw it alike.
  */
 import type { JSX } from "react";
 

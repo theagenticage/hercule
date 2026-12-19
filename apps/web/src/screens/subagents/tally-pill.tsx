@@ -13,7 +13,7 @@ import { useSidePaneLayout } from "../side-pane/use-side-pane";
  * The pill above the composer, or above a subagent's status card, that reads
  * `Subagents · n of m running` while the thread has any subagent. A click
  * shows the side pane on its Subagents surface, or hides the pane when that
- * surface already shows (spec 14 §Subagents on the thread surface). Renders
+ * surface already shows. Renders
  * nothing while the thread has no subagent.
  */
 export function TallyPill({

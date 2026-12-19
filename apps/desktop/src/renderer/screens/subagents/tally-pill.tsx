@@ -1,7 +1,6 @@
 /**
  * The tally pill above the composer: "Subagents" and how many run, as a
- * button that shows the subagents in the side pane (spec 17 §Thread,
- * Subagents).
+ * button that shows the subagents in the side pane.
  */
 import type { JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";

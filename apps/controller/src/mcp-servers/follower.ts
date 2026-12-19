@@ -1,5 +1,5 @@
 /**
- * The Connection follower (spec 21 section 1.3): it keeps a plugin server's
+ * The Connection follower: it keeps a plugin server's
  * status in step with its Connection and its plugin.
  *
  * It listens to committed changes of `connection` and `plugin` records, and

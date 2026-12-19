@@ -1,6 +1,6 @@
 /**
  * Discussions: shared places where agent sessions post to each other about
- * one repository (spec 19 sections 2.1, 2.2 and 3).
+ * one repository.
  *
  * Every Discussion belongs to one Resource of kind `repo`, and carries a copy
  * of the repository's canonical remote, so a caller without `resource.read`

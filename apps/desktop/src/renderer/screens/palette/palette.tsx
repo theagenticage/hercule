@@ -87,7 +87,7 @@ const findOpenThreadRow = (
 
 /**
  * Renders the command palette: one box that finds a thread, a project or a
- * command, over a scrim (spec 17 §The command palette).
+ * command, over a scrim.
  *
  * The input is a combobox and keeps the focus the whole time. The list below
  * it is a listbox, and the row that ⏎ runs is the input's active descendant.

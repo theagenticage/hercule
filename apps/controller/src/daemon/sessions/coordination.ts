@@ -1,6 +1,6 @@
 /**
  * The coordination text: what a session's instructions carry about working
- * beside other agent sessions on the same repositories (spec 19 section 7.1),
+ * beside other agent sessions on the same repositories,
  * and, for the thread that leads a Task, how to report the Task's stage.
  *
  * It has up to two paragraphs, joined by a blank line and built

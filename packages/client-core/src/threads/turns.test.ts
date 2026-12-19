@@ -2,8 +2,7 @@
  * Tests `buildTurns(rows, agent)`, which groups an agent's transcript rows
  * into turns.
  *
- * The fixtures use the Claude adapter's real shapes (spec 06 §6.3, and
- * `apps/runner/src/harnesses/claude-code.ts` / `claude-code-normalize.ts`):
+ * The fixtures use the Claude adapter's real shapes:
  *
  * - a `user_message` item has `detail: { text }` on both `item.started` and
  *   `item.completed`;

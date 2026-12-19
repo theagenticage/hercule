@@ -1,6 +1,6 @@
 /**
  * An outside review thread in a diff's margin, such as a pull request's
- * thread on GitHub (spec 14 §Change views on the thread surface): in an
+ * thread on GitHub: in an
  * Entity tab's Review mode and, overlaid, on the Changes surface of the
  * checkout on its branch. It is read from the source and never stored; it
  * becomes a Review Comment only when the user adds it to the next message.

@@ -1,6 +1,6 @@
 /**
  * A thread's pose: its state as a face shows it, and what the end of its
- * sidebar row shows (spec 17 §Design system). The mapping from a session to a
+ * sidebar row shows. The mapping from a session to a
  * pose lives here, so every screen that draws a thread agrees on it.
  */
 import type { Runner, Session } from "@hercule/contract";
@@ -60,8 +60,7 @@ export const isAbsentPose = (pose: Pose): pose is AbsentPose =>
  * - it has exited and cannot be resumed, so only a new thread can carry on
  *   its work; or
  * - the crash-loop guard holds it. It exited before it started a turn, so it
- *   is not resumed on its own, and the user's next message resumes it
- *   (spec 12 §5.1).
+ *   is not resumed on its own, and the user's next message resumes it.
  */
 const isStoppedUntilUserActs = (session: Session): boolean =>
   session.resumeHeld || isSettled(session);

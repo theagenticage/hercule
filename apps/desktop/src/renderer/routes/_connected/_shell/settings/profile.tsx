@@ -16,7 +16,7 @@ import { useSavedSetting } from "./-saved-setting";
 
 /**
  * Settings > Profile: the user's avatar and name, their time zone, their
- * default GitHub account, and Sign out (spec 17 §Settings, Profile). The
+ * default GitHub account, and Sign out. The
  * time zone and the GitHub account save as soon as they are picked.
  *
  * The loader reads the settings each time the section opens, because no live

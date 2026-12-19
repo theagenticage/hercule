@@ -1,7 +1,7 @@
 import { makeTestWorkspaces } from "../workspaces/testing";
 /**
  * Tests what a session gets on this machine. Each assertion guards against a
- * leak the spec names:
+ * known leak:
  *
  * - a cwd the harness would read instruction files out of;
  * - a config directory shared with another account, or with the user's own;
@@ -183,7 +183,7 @@ describe("what a workspace-less session runs in", () => {
     expect(outcome._tag).toBe("Success");
     const resolved = outcome._tag === "Success" ? outcome.success : undefined;
     // Its own, so no two sessions read each other's files, and empty, because
-    // every harness reads instruction files out of its cwd (spec 06 section 9.1).
+    // every harness reads instruction files out of its cwd.
     expect(resolved?.ctx.cwd).toBe(join(machine.scratchDir, SESSION));
     expect(readdirSync(resolved!.ctx.cwd!)).toEqual([]);
     expect(resolved?.scratch).toBe(resolved?.ctx.cwd);
@@ -345,8 +345,8 @@ describe("the environment a session runs with", () => {
 
   it("preserves base env and HOME, strips/overrides runner HERCULE_* variables, and prepends binDir to PATH", () => {
     // Moving HOME makes the Claude CLI report another account's login, or
-    // none: on macOS the Keychain item is keyed by the real home (spec 06
-    // section 9.1). Isolation is the Harness Home's job, not HOME's.
+    // none: on macOS the Keychain item is keyed by the real home.
+    // Isolation is the Harness Home's job, not HOME's.
     const machine = buildMachine({
       baseEnv: {
         PATH: "/opt",
@@ -718,7 +718,7 @@ describe("where the session's token is written", () => {
     expect(outcome._tag).toBe("Success");
     expect(outcome._tag === "Success" ? outcome.success.ctx.env["HERCULE_TOKEN"] : "").toBe(token);
     // A token on disk outlives the session that held it; the whole point of
-    // one is that it dies with the process (spec 06 section 9.3).
+    // one is that it dies with the process.
     const leaked = listFiles(under).filter((path) => readFileSync(path, "utf8").includes(token));
     expect(leaked).toEqual([]);
   });

@@ -1,10 +1,9 @@
 /**
- * What the Thread Card remembers apart from the controller (spec 17 §Change
- * views): whether it shows, a per-machine choice kept in `localStorage`, and
- * whether its Linked fold is open, kept per work key in memory and closed at
- * first. The card and the dock pill's toggle read the same values from
- * different parts of the tree, so they live in this module and every reader
- * subscribes to it.
+ * What the Thread Card remembers apart from the controller: whether it
+ * shows, a per-machine choice kept in `localStorage`, and whether its Linked
+ * fold is open, kept per work key in memory and closed at first. The card
+ * and the dock pill's toggle read the same values from different parts of
+ * the tree, so they live in this module and every reader subscribes to it.
  */
 import { useSyncExternalStore } from "react";
 

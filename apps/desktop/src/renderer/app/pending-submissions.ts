@@ -5,7 +5,7 @@
  *
  * The store is held in memory for as long as the app runs, so a thread keeps
  * its unsent text, images and picks while the user looks at another thread, and
- * loses them at quit (spec 17 §The thread). It sits in the router context,
+ * loses them at quit. It sits in the router context,
  * rather than in the composer, because the composer unmounts when the user
  * leaves the thread.
  */

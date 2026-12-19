@@ -147,7 +147,7 @@ describe("runDaemon", () => {
       expect(seen[0]?.authorization).toBe("Bearer the-credential-the-join-handed-back");
       // Installed at startup, before any session can be placed here. A session
       // whose `PATH` holds this directory but finds nothing in it cannot call
-      // Hercule at all (spec 15 section 2).
+      // Hercule at all.
       const link = join(locateRunnerDir(home), "bin", "hercule");
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(readlinkSync(link)).toBe(process.execPath);

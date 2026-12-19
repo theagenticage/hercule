@@ -1,5 +1,5 @@
 /**
- * The list of Settings > MCP servers (spec 17 §Settings, MCP servers): the
+ * The list of Settings > MCP servers: the
  * lead, the group "From your Connections" with one row for each Connection
  * whose plugin offers a server, the group "Added by URL", and the group
  * "Threads without a project". The route draws one `ServerRowView` or
@@ -24,7 +24,7 @@ import { readNameAccount, ServerName, ServerStatus, ServerSwitch } from "./serve
 import "../permission-profiles/permission-profiles.css";
 import "./mcp-servers.css";
 
-/** Renders the lead (spec 17's wording), then `children`, the list's groups in order. */
+/** Renders the lead, then `children`, the list's groups in order. */
 export function ServerList({ children }: { readonly children: ReactNode }): JSX.Element {
   return (
     <div className="mcp-list">

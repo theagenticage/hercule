@@ -37,8 +37,7 @@
  *
  * What it guards is an order of magnitude: each ceiling is far above what the
  * call takes, and far below a call whose work follows the history in the
- * database rather than the cards on the board. The targets of spec 17
- * (§Work, the Cost table) are printed beside each number, and are not
+ * database rather than the cards on the board. The targets are printed beside each number, and are not
  * asserted.
  */
 import { afterAll, describe, expect, it } from "vitest";

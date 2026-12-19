@@ -27,7 +27,7 @@ export interface UrgentSignal {
  * app to open, so it shows no notification; `hercule signal list` still
  * lists it.
  *
- * Only a plugin's kind may be `urgent` (spec 10 §9.3), so each title is a
+ * Only a plugin's kind may be `urgent`, so each title is a
  * plugin's name, and no workflow or assistant is needed to name it.
  */
 export const listUrgentSignals = (

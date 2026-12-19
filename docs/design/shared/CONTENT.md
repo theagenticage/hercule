@@ -7,7 +7,7 @@ of transcript), but never contradict these facts, and keep numbers consistent ac
 Round 2 corrected this file where round 1's copy contradicted itself: the live-session count now
 matches the runners, every live session is named, the proposal counts add up, the thread tabs
 show a thread in the same workspace, Ada's 09:00 heartbeat no longer mentions a 09:02 event, the
-one recurring reminder is gone (reminders are one-shot, spec 12 §8.3), and Codex usage is "not
+one recurring reminder is gone (reminders are one-shot), and Codex usage is "not
 reported". The round-1 originals (`m0-metro`, `c0-crew`) still show the old numbers.
 
 One tension is kept on purpose: the active thread was started at 09:02 from the lead Proposal,
@@ -207,7 +207,7 @@ Transcript (compress or extend, but keep the substance):
 6. **Agent**: "Tests pass. Ready to push the branch and open a pull request."
 7. **Request (permission dock on the composer)**: "Run `git push -u origin fix/3ds-eu-cards`?" -
    answers **Allow once** · **Always allow git push** · **Deny**. The dock sits on top of the
-   composer card like a lip (see spec 14).
+   composer card like a lip.
 8. Queued Input row: "Also check the Apple Pay path" · queued · runs next · Steer · Cancel.
 
 The session is **waiting on you** (the Request). Earlier turns can scroll off the top.
@@ -266,7 +266,7 @@ characters with a one-line gist:
 Core note begins: "Rogier runs Acme alone with agents. Projects: webshop, payments-api, ops. Be
 brief. Never deploy on Fridays. Customers write in English, Dutch and German…"
 
-**Reminders** (always one-shot; spec 12 §8.3): Fri 2 Oct 09:00 "Renew the SSL cert for ops" ·
+**Reminders** (always one-shot): Fri 2 Oct 09:00 "Renew the SSL cert for ops" ·
 Mon 5 Oct 08:30 "Send the September revenue summary" · Thu 1 Oct 16:00 "Call the accountant".
 
 ## Notifications (for lock screen, menu bar, native notifications)

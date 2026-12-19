@@ -3,9 +3,9 @@
  * user picked, and builds the tar archive of one skill for `skill.import`.
  *
  * The CLI's `hercule skill import` and the desktop app's main process both
- * call it, so the two read a folder the same way (spec 11 §6.3, spec 17
- * §The IPC contract). It reads only files and checks no content rule: the
- * controller checks every skill when it is imported.
+ * call it, so the two read a folder the same way. It reads only files and
+ * checks no content rule: the controller checks every skill when it is
+ * imported.
  *
  * It uses `node:fs`, so it is reached only as `@hercule/client-core/skill-folder`
  * and never from the package's index, which the desktop renderer links.

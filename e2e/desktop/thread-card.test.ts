@@ -1,7 +1,7 @@
 /**
  * Tests the Thread Card in the packaged app, signed in to a real controller
  * whose two sibling threads work in one worktree of a repository on a
- * scripted runner (spec 17, §Change views):
+ * scripted runner:
  *
  * - in a 1440px window the card sits inline beside the transcript, with the
  *   runner, the checkout's branch, its Changes and the sibling thread, and

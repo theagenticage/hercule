@@ -226,7 +226,7 @@
   color: var(--faint);
 }
 
-/* A narrow window (spec 17 §Settings, The frame). Five cards no longer fit
+/* A narrow window. Five cards no longer fit
    in one line, so they wrap, and the day and night selects stack. Not in the
    book, which is drawn at one width. */
 @container (width < 520px) {

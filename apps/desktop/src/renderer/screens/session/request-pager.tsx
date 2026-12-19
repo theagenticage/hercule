@@ -1,8 +1,7 @@
 /**
  * The pager line above the Request dock, which pages between a session's
- * open Requests and, on a thread, names the agent that asked (spec 17
- * §Thread, Subagents). A thread's agent page and an assistant's
- * Conversation both draw it.
+ * open Requests and, on a thread, names the agent that asked. A thread's
+ * agent page and an assistant's Conversation both draw it.
  */
 import type { JSX } from "react";
 import { Link } from "@tanstack/react-router";

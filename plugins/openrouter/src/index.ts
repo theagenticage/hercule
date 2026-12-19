@@ -29,7 +29,7 @@ const OPENROUTER_MARK_PATH =
  * key, and the model list answers 200 for any key, so only the key endpoint
  * tells a good key from a bad one. What still needs a real key: a 200 from the
  * key endpoint, which the usage and expiry parsing is written from the
- * documentation for. See spec 16 for the open items.
+ * documentation for.
  */
 const definition: ProviderDefinition = {
   id: "openrouter",

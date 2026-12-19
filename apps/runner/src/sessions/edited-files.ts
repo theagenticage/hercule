@@ -1,6 +1,6 @@
 /**
  * Turns the paths an adapter wrote on a `file_change` item into the
- * `editedFiles` the controller records (spec 19 section 4.1). Adapters write
+ * `editedFiles` the controller records. Adapters write
  * paths as the harness gave them: absolute, or relative to the session's
  * working directory. The controller must never see a path on the runner's
  * disk, so this file maps each path to the checkout that holds it.

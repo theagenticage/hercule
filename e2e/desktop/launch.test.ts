@@ -1,5 +1,5 @@
 /**
- * Tests how the window appears at launch (spec 17, §Native behaviour). Main
+ * Tests how the window appears at launch. Main
  * keeps the window hidden until the page reports its first screen. On macOS
  * the page reports only once the frame that draws that screen, fonts
  * included, has reached the window. On Linux a hidden window presents no

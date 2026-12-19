@@ -1,6 +1,6 @@
 /**
  * The desktop perf script's Work scenario: what Work costs, row by row of
- * spec 17 §What Work costs. Pass `--work-only` to `perf.ts`. It also holds
+ * its budget. Pass `--work-only` to `perf.ts`. It also holds
  * the launch measurement the Inbox scenario shares (`measureDeskLaunch`).
  *
  * The seed (see `seedWork` and `buildWorkDatabaseWrite`), on the fixture's 40

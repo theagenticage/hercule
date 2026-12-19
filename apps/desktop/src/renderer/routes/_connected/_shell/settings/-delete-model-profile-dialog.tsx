@@ -15,8 +15,8 @@ import { ConfirmDialog } from "../../../../screens/confirm-dialog";
 import { removeCachedModelProfile } from "../../../../app/model-profile-cache";
 
 /**
- * Renders the dialog that asks before the Model Profile `profile` is deleted
- * (spec 17 §Settings, Providers, Models). It says the profile's menu goes and
+ * Renders the dialog that asks before the Model Profile `profile` is deleted.
+ * It says the profile's menu goes and
  * the accounts and the other profiles stay, and names the projects that use
  * the profile, which then start on the thread default.
  *

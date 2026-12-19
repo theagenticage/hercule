@@ -1,6 +1,6 @@
 /**
  * The three graphs of a machine's page on the desktop Fleet screen, described
- * as geometry (spec 17 §Graphs and the forecast). The caller turns the
+ * as geometry. The caller turns the
  * geometry into SVG paths. Nothing here reads a clock: the right edge of a
  * graph is the time its history was read.
  *

@@ -23,4 +23,4 @@ The reader knows TypeScript but not this codebase. Write comments, docstrings an
 6. Each "it", "this" and "that" must be obvious. If the reader has to look back to find what it refers to, name the thing.
 7. Read the comment aloud. If you have to read a sentence twice, or no person would say it that way, rewrite it.
 
-A comment stands alone: a reader one year from now, human or agent, must understand it without the spec, the plan, the ticket or the review round that produced it. Never write "D-21:" or "per F-3" as the explanation. Citing a spec section is fine in addition to the explanation, never instead of it. A message that refuses a request says what was wrong, why, and what the caller should do instead.
+A comment stands alone: a reader one year from now, human or agent, must understand it without the plan, the ticket or the review round that produced it. Never write "D-21:" or "per F-3" as the explanation. Citing an ADR or an issue is fine in addition to the explanation, never instead of it. A message that refuses a request says what was wrong, why, and what the caller should do instead.

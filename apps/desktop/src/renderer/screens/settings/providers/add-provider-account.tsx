@@ -2,13 +2,12 @@
  * The add-account flow: it drives `AddProviderAccountSheet` through the steps
  * `client-core` plans for the chosen provider and kind, creates the account
  * (`providerAccount.create`) and, for a kind that signs in through its
- * harness, runs the sign-in that makes it work (spec 17, Settings >
- * Providers, the add-account sheet). Settings opens it from the header's
- * "Add an account", and the first run's providers step opens it too.
+ * harness, runs the sign-in that makes it work. Settings opens it from the
+ * header's "Add an account", and the first run's providers step opens it too.
  *
  * It is loaded on demand, from the first time a user opens it, so the code of
- * the sheet is not part of the first screen's scripts (spec 17 section
- * Performance). Import it only with `import()`.
+ * the sheet is not part of the first screen's scripts. Import it only with
+ * `import()`.
  */
 import { useRef, useState, type JSX } from "react";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";

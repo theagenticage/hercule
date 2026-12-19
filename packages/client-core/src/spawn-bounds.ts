@@ -5,7 +5,7 @@
  * default bound.
  *
  * A spawn bound caps how many runs a start trigger may start in any window of
- * `windowSeconds` (spec 10 section 5).
+ * `windowSeconds`.
  */
 import {
   describeSpawnBound,

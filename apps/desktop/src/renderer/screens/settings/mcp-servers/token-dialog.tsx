@@ -18,8 +18,8 @@ import { StepView, UrlServerDialogFrame } from "./url-server-dialog-parts";
 /**
  * Renders the sign-in dialog of the server added by URL `mcpServerId`, the one
  * form every way in opens: the page's "Replace token…" and "Sign in again…",
- * the band's "Sign in…" and the "Sign in…" of a thread's line and submenu
- * (spec 17 §Settings, MCP servers). It reads the server, signs in through the
+ * the band's "Sign in…" and the "Sign in…" of a thread's line and submenu.
+ * It reads the server, signs in through the
  * browser when the server offers it, or asks for a token and writes it with
  * `mcpServer.setToken`, and follows what the controller's check finds.
  *

@@ -1,10 +1,8 @@
 /**
  * How the Changes surface reads a checkout's changes from its runner: the
- * file list under one Diff Scope, and one file's diff (spec 14 §Change views
- * on the thread surface, spec 17 §Change views, spec 11 "Changes of a
- * workspace, read on demand"). They live beside the surface, not in
- * `app/screen-queries.ts`, because nothing else reads them and the surface
- * loads with `import()`.
+ * file list under one Diff Scope, and one file's diff. They live beside the
+ * surface, not in `app/screen-queries.ts`, because nothing else reads them
+ * and the surface loads with `import()`.
  *
  * Neither read sits under the `workspace` key, so a workspace push never
  * reads them again on its own: the surface reads the list again when it

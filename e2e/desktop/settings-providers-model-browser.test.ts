@@ -1,9 +1,8 @@
 /**
  * Tests the model browser of Settings > Providers and what it is for, in the
- * packaged app, signed in to a real controller (spec 17 "The model browser",
- * spec 06 sections 10.4 and 16): an OpenRouter account with a 466-model Model
- * Catalog gets three models added to "Main" from the browser, and a thread
- * started on one of them runs in the real pi.
+ * packaged app, signed in to a real controller: an OpenRouter account with a
+ * 466-model Model Catalog gets three models added to "Main" from the browser,
+ * and a thread started on one of them runs in the real pi.
  *
  * Nothing here spends a token or reaches OpenRouter:
  *

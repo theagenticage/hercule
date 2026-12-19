@@ -14,7 +14,7 @@ const TONE = {
  * what the thread is for, and where it will run. When something blocks the
  * thread from starting, the blocker replaces the sentence, together with the
  * action that clears it. A blocker never gets a screen of its own, so the user
- * clears it without leaving the draft. Spec 14 §The composer owns the rule.
+ * clears it without leaving the draft.
  */
 export function DraftHero({
   subject,

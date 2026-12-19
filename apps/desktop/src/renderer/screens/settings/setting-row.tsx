@@ -8,8 +8,8 @@ export interface SettingControlLabels {
 
 /**
  * Renders one setting: its label and its hint on the left, its control on
- * the right, and under them `error` when the last save failed (spec 17
- * §Settings, The frame, Saving). The markup is the book's `set-row`.
+ * the right, and under them `error` when the last save failed. The markup
+ * is the book's `set-row`.
  *
  * `control` receives the attributes that name the control after the label
  * and describe it with the hint, so a screen reader reads both. While the

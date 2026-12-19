@@ -4,7 +4,7 @@
  * An `<img>` with an image's full bytes makes Chromium decode the whole
  * image: a 4K screenshot is about 33 MB of pixels, kept for as long as the
  * element shows. Ten of them on a composer's shelf would cost the renderer
- * more than its whole memory budget (spec 17 §Performance). So a thumbnail
+ * more than its whole memory budget. So a thumbnail
  * is decoded once, cropped and scaled to its box in device pixels, and
  * encoded again as a small WebP of a few kilobytes.
  */

@@ -1,7 +1,7 @@
 /**
- * The Review Comments a message carries, as chips (spec 17 §Change views,
- * Review Comments): above the composer's field, one per comment included in
- * the next message, and under a queued input, one per comment it carries.
+ * The Review Comments a message carries, as chips: above the composer's
+ * field, one per comment included in the next message, and under a queued
+ * input, one per comment it carries.
  */
 import type { JSX } from "react";
 import {

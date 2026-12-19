@@ -1,6 +1,5 @@
 /**
- * Builds the prompt text pi gets for an input that carries Skill References
- * (spec 06 section 9.4, "Composer rules").
+ * Builds the prompt text pi gets for an input that carries Skill References.
  *
  * pi has no skill tool. It expands a skill itself in one case only: the
  * message text starts with `/skill:<name> `, and `<name>` is a skill pi

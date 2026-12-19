@@ -12,9 +12,9 @@ import { CheckIcon } from "../../../../icons/check";
 import { ConfirmDialog } from "../../../../screens/confirm-dialog";
 
 /**
- * Asks before the run with `runId` is cancelled, and cancels it (spec 17
- * §Workflows, "A run's page"). Keep running, the closing button, has the
- * focus, because a cancel cannot be undone.
+ * Asks before the run with `runId` is cancelled, and cancels it. Keep
+ * running, the closing button, has the focus, because a cancel cannot be
+ * undone.
  *
  * When `asksOnCancel` is true, which `describeRunWorkspace` decides for a
  * live run in an automatic workspace, the checkbox "Delete workspace"

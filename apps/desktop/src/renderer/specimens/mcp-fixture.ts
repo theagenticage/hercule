@@ -1,7 +1,6 @@
 /**
  * The records the MCP specimens' fake controller answers with, as the
- * controller would return them (spec 17 §Settings, MCP servers, and the
- * composer's `+` menu). One world serves every scene:
+ * controller would return them. One world serves every scene:
  *
  * - **Connections and plugins** are Settings > Connections' (see
  *   settings-connections-fixture.ts). Six of their plugins offer an MCP

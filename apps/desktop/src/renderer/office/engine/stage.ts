@@ -3,7 +3,7 @@
  * the camera, the light of the time of day, and a render loop that draws only
  * while something moves.
  *
- * The loop follows spec 17's performance rules:
+ * The loop follows the desktop's performance rules:
  *
  * - nothing draws unless a frame listener asks for one (something moves) or
  *   `requestRender` is called (the theme or the camera changed);

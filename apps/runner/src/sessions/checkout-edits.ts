@@ -1,6 +1,6 @@
 /**
  * Finds the files that changed in a workspace's checkouts between two listings,
- * by asking git (spec 19 section 4.1). A shell command does not name the files
+ * by asking git. A shell command does not name the files
  * it changed, so after a command the runner lists what differs in each
  * checkout and subtracts what already differed at the previous listing.
  *

@@ -84,7 +84,7 @@ export interface AddAccountPrimaryButton {
   /**
    * The words on the button. While `busy` they say what is running, such as
    * "Checking the key…", because the sheet draws no spinner: a spinner is
-   * allowed only while Hercule starts or a login waits (spec 17, Rules).
+   * allowed only while Hercule starts or a login waits.
    */
   readonly label: string;
   /** Whether it cannot be pressed now, for want of what the screen asks. */

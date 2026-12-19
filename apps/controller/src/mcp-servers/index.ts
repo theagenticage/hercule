@@ -1,6 +1,6 @@
 /**
  * MCP Servers: the catalogue of remote servers that offer tools to sessions,
- * reached through the MCP Gateway (spec 21 section 2). This domain owns the
+ * reached through the MCP Gateway. This domain owns the
  * server records and the `mcpServer` operations. It knows nothing about
  * Projects or Sessions.
  */

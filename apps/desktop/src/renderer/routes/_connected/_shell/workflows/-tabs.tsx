@@ -22,9 +22,9 @@ import { RunDayLanes, RunList, RunTimelineAxis, useRunsNavigation, useShownDay }
 import type { TriggerSwitches } from "./-switches";
 
 /**
- * Renders the open workflow's four tabs (spec 17 §Workflows, "The open
- * workflow"): the tab band, with each tab's tools and column heads, and the
- * open tab's panel. It holds the open tab, which starts on Runs.
+ * Renders the open workflow's four tabs: the tab band, with each tab's
+ * tools and column heads, and the open tab's panel. It holds the open tab,
+ * which starts on Runs.
  *
  * - `source` is the workflow's saved source, which `definition` parses from;
  *   the Source tab shows it.

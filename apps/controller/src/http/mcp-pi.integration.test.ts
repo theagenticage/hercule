@@ -1,6 +1,6 @@
 /**
- * Runs the real pi against the real MCP Gateway, to check what the spec could
- * only assume (spec 21 section 3.11): that pi works on the older wire era,
+ * Runs the real pi against the real MCP Gateway, to check what was
+ * only assumed before: that pi works on the older wire era,
  * finds a gateway tool with `tool_search` and calls it, hears
  * `notifications/tools/list_changed` and lists again, opens a new MCP session
  * when the gateway answers 404 for the one it holds and then sends its call
@@ -31,8 +31,8 @@
  *   process, so the gateway keeps the names it has offered. The 404 test drops
  *   pi's MCP session at the gateway, which is what a restart does to the
  *   session, but the gateway still holds every name it offered. After a
- *   restart the gateway would refuse a call before the list once (spec 21
- *   section 3.4). `http/mcp.integration.test.ts` checks that with a token the
+ *   restart the gateway would refuse a call before the list once.
+ * `http/mcp.integration.test.ts` checks that with a token the
  *   gateway has not served.
  * - **A real model.** The stand-in calls the tool the search returned. What a
  *   real model chooses to search for is not checked.
@@ -744,7 +744,7 @@ const summarizeSteps = (steps: ReadonlyArray<TwinStep>) =>
  * remembers which tool a name was given to, and hides a tool that is no longer
  * listed from the model. So a name the model used runs its own tool while that
  * tool is listed, pi refuses it with "not found" once the tool is gone, and it
- * never runs the sibling tool (spec 21 section 3.4).
+ * never runs the sibling tool.
  *
  * `shown` is what the model's search for `pages` found, which holds only tools
  * pi has not loaded yet, so it is empty when every listed tool was loaded

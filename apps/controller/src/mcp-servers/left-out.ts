@@ -1,6 +1,6 @@
 /**
  * Why an MCP Server in a session's list could not be called at the session's
- * last start (spec 21 section 3.8), and the words the Thread says it in.
+ * last start, and the words the Thread says it in.
  */
 import { MAX_FACT_ITEMS, type McpServerLeftOutReason } from "@hercule/protocol";
 import {
@@ -47,8 +47,7 @@ export const decideNoGatewayReason = (
 
 /**
  * Returns why the server cannot be called at a start, or `null` when it can.
- * When several reasons apply, it returns the first of this order, which is the
- * order of spec 21 section 3.8:
+ * When several reasons apply, it returns the first of this order:
  *
  * 1. `harness-unsupported`: the harness does not declare `native`
  * 2. `runner-too-old`: the harness is `native` and its runner lacks the

@@ -2,8 +2,7 @@
  * How the app tells the user, outside its window, that a thread or an
  * assistant is waiting on them: the dock badge counts the threads and the
  * assistants that wait, and a Request that opens while the window is not
- * focused shows a native notification. Spec 17 (§Native behaviour) owns the
- * rules.
+ * focused shows a native notification.
  *
  * The page holds the threads and the assistants, so it sends main every
  * thread and assistant waiting on the user, with its open Requests, each

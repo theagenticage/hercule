@@ -43,7 +43,7 @@ const REPLY_MODES: ReadonlyArray<{ readonly value: AssistantReply; readonly labe
  * Renders "How <name> works": the assistant's name, persona, provider and
  * model, permission profile, access mode, disallowed tools and reply mode.
  * Each row saves on its own, as soon as its value changes. The lead says
- * when a saved change reaches the assistant's session (spec 12 §7).
+ * when a saved change reaches the assistant's session.
  */
 export function HowItWorksSection({ assistant }: { readonly assistant: Assistant }): JSX.Element {
   const { controller, bridge } = useRouteContext({ from: "/_connected" });

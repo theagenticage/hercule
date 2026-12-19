@@ -1,6 +1,6 @@
 /**
- * Tests the mapping from the paths an adapter wrote to `editedFiles`
- * (spec 19 section 4.1), on a real temporary directory, because resolving
+ * Tests the mapping from the paths an adapter wrote to `editedFiles`,
+ * on a real temporary directory, because resolving
  * symbolic links and deleted files is part of what is under test.
  */
 import {

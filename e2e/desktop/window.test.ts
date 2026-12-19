@@ -1,7 +1,7 @@
 /**
  * Tests the desktop app's one window as a user meets it: where it opens, how it
  * looks in light and dark, what closing it does, what a second launch does, and
- * that it reopens where it was (spec 17, §Process model and §Native behaviour).
+ * that it reopens where it was.
  *
  * Every test starts the packaged test package with a fresh user data directory,
  * so no test sees another's settings. Run `pnpm build:desktop` first.
@@ -25,7 +25,7 @@ import {
 
 /**
  * `--bg` of the two themes the window follows, in sRGB: Whitehaven when macOS
- * is light, Orient Express when it is dark (spec 17, §Native behaviour). Main
+ * is light, Orient Express when it is dark. Main
  * paints the window with it before the page draws, so the window never flashes
  * another colour.
  */

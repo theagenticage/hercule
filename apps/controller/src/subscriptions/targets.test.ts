@@ -3,7 +3,7 @@
  *
  * A caller gives only a target; the event router evaluates the CEL source that
  * this expansion produces. The `ref` expansion is checked exactly, because the
- * web app and the spec both quote it. The other three are checked on what a
+ * web app quotes it. The other three are checked on what a
  * reader can verify without rewriting the expansion here:
  *
  * - the source contains the id the target names

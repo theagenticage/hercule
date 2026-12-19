@@ -255,7 +255,7 @@ The source is the header comment of [`apps/desktop/src/renderer/styles/tokens.cs
   - `--ok`, green: added lines and passed tests.
 - **Places get tints, not hues.** Projects are low-chroma inlays (`--proj-*`), so rooms never compete with the people in them.
 - **Brass (`--brass`) is ornament only:** the office's lamps and tubes, the book's rules. Never text, never a state.
-- The same file keeps two typeface rules: the Deco face (Limelight) is only for the wordmark, the logo lettering and a few large numerals, and the code face (Recursive) is only for code, diffs and commands. The file's comment also lists branch names as code. That is out of date: [spec 17](../../spec/17-desktop-app.md) (Design system, item 2) sets branch values, time separators and workspace labels in the UI face, and spec 17 decides. Where spec 17 itself sets something in the code face, such as a path or a command, that is correct.
+- The same file keeps two typeface rules: the Deco face (Limelight) is only for the wordmark, the logo lettering and a few large numerals, and the code face (Recursive) is only for code, diffs and commands. The file's comment also lists branch names as code. That is out of date: the desktop app design (Design system, item 2) sets branch values, time separators and workspace labels in the UI face, and the desktop app design decides. Where the desktop app design itself sets something in the code face, such as a path or a command, that is correct.
 - So a label, a count, a state or a branch value set in the code face is a defect. A branch value set in the UI face is correct. Never propose a fix that moves a branch value into the code face.
 
 **A change that breaks one of these rules needs Rogier's call, not the council's.** Do not propose it.

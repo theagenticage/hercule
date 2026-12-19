@@ -25,7 +25,7 @@ const ARCHIVING_HINT = "Archiving threads…";
 
 /**
  * Renders the Clean up… button of the machine `runnerId`, named `runnerName`,
- * and the cleanup dialog it opens (spec 17 §The cleanup dialog). Every Clean
+ * and the cleanup dialog it opens. Every Clean
  * up… button on the Fleet screens is this one: the machines' cards and rows
  * and the Storage section of a machine's page. `className` styles the
  * button.

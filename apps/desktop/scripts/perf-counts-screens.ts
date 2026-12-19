@@ -13,8 +13,7 @@
  *   screen's row or card component alone;
  * - `elements`: the elements in the document once the step has settled;
  * - for the Changes screen only, the longest task of the renderer's main
- *   thread, a timing the report shows as a note (spec 17 §What change views
- *   cost: under 50 ms with a 40-file diff open while a turn streams).
+ *   thread, a timing the report shows as a note.
  *
  * After the screen opens and has been quiet for a second, it also counts what
  * would keep the page working while idle: the running intervals, the pending

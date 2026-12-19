@@ -1,6 +1,6 @@
 /**
  * Putting sessions that edited the same file into one Discussion, and telling
- * the sessions that gained an entry (spec 19 sections 4 and 5.3).
+ * the sessions that gained an entry.
  *
  * The edit overlaps domain records the edits and the joins in the transaction
  * of the report, and returns the sessions that gained a pending entry. Telling

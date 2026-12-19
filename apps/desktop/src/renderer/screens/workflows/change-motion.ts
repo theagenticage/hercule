@@ -1,6 +1,6 @@
 /**
  * The two checks a workflow screen makes around the motion that shows a
- * change (spec 17, "Workflows' motion").
+ * change.
  *
  * A row or the lanes record a change only while Reduce motion is off. Once
  * no animation is left playing, they drop the classes that started the

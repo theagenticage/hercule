@@ -1,5 +1,5 @@
 /**
- * Reads a Token Usage record (spec 06 section 6.6) the way every screen
+ * Reads a Token Usage record the way every screen
  * shows it.
  */
 import type { Usage, UsageReport } from "@hercule/contract";

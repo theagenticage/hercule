@@ -1,7 +1,7 @@
 /**
  * The open Discussion's lead: its subject as the page's heading, with the
  * overlap mark of a Discussion an edit overlap opened, then chips for its
- * repository and its size (spec 19 section 8.2).
+ * repository and its size.
  */
 import type { JSX } from "react";
 import { describeSessionsAndPosts, stripCodeMarks } from "@hercule/client-core/discussion-text";

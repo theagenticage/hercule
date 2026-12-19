@@ -134,8 +134,7 @@ const LAST_MOMENT = new Date(8.64e15);
  *   moves on, such as "10:31" turning into "Sun";
  * - for `future`, the instant itself when it comes sooner. The text does not
  *   change then, but the time it names has passed, so the Next column, which
- *   names a trigger's next fire, is read again at that moment (spec 17
- *   §Workflows, "Times read the age clock").
+ *   names a trigger's next fire, is read again at that moment.
  *
  * The next date is found from the start of today and 36 hours on: a day is
  * 23 to 25 hours long when the clock moves for daylight saving time, so 36

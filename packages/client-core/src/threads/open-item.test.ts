@@ -1,7 +1,7 @@
 /**
  * Tests `findOpenItem(rows)`, which finds the item still in progress, if any:
  * the last `item.started` with no matching `item.completed`. The fixtures
- * have the same shapes as in `turns.test.ts` (spec 06 §6.3).
+ * have the same shapes as in `turns.test.ts`.
  */
 import { describe, expect, it } from "vitest";
 import type { TranscriptRow } from "@hercule/contract";

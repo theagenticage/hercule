@@ -14,16 +14,16 @@ const bannedEverywhere = [
   },
   {
     name: "cluster",
-    message: "cluster.fork() is broken under `bun build --compile` (spec 15 section 11).",
+    message: "cluster.fork() is broken under `bun build --compile`.",
   },
   {
     name: "node:cluster",
-    message: "cluster.fork() is broken under `bun build --compile` (spec 15 section 11).",
+    message: "cluster.fork() is broken under `bun build --compile`.",
   },
 ];
 
 /**
- * `fork()` is broken under `bun build --compile` (spec 15 section 11), and no
+ * `fork()` is broken under `bun build --compile`, and no
  * import form of it can be banned reliably: a default import reaches it as
  * `cp.fork`. So the module itself is banned. Role code starts another process
  * only through `packages/hercule/src/spawn.ts`, the one role file allowed to
@@ -31,7 +31,7 @@ const bannedEverywhere = [
  * exempt; the exemption block below lists them.
  */
 const childProcessMessage =
-  "Use spawnOwnBinary() from @hercule/hercule; fork() is broken under `bun build --compile` (spec 15 section 11).";
+  "Use spawnOwnBinary() from @hercule/hercule; fork() is broken under `bun build --compile`.";
 
 const bannedChildProcess = ["child_process", "node:child_process"].map((name) => ({
   name,
@@ -82,7 +82,7 @@ const inlineSchemaCalls = [
 
 /** What the browser packages may not import, on top of the bans everywhere. */
 const noEffectMessage =
-  "The React codebase writes no Effect code; go through @hercule/contract or @hercule/client-core (spec 14).";
+  "The React codebase writes no Effect code; go through @hercule/contract or @hercule/client-core.";
 
 const bannedInTheBrowser = [
   ...bannedEverywhere,
@@ -417,7 +417,7 @@ export default tseslint.config(
       // A plan folder is one ticket's local working state, never part of the tree.
       "docs/plans/**",
       // The Crew Bureau design book and the two folders its pages link to,
-      // copied byte for byte from the design prototype (spec 17). Their
+      // copied byte for byte from the design prototype. Their
       // scripts are the book's and are never edited here.
       "docs/design/**",
       // The Android app's Gradle state and build output, which hold generated reports.
@@ -507,7 +507,7 @@ export default tseslint.config(
     },
     extends: [reactHooks.configs.flat["recommended-latest"]],
     rules: {
-      // Spec 14: the compiler-aware react-hooks rules are CI-blocking. `todo`,
+      // The compiler-aware react-hooks rules are CI-blocking. `todo`,
       // `invariant` and `syntax` report every function the React Compiler
       // cannot compile, which `recommended-latest` leaves off; without them a
       // bailout is silent and the function ships unmemoized.
@@ -676,7 +676,7 @@ export default tseslint.config(
   },
   {
     // The preload is only the bridge between the window and main: one function
-    // per IPC channel, and nothing else (spec 17). It needs `electron` for that,
+    // per IPC channel, and nothing else. It needs `electron` for that,
     // and the IPC contract's types to type each function. Anything more is
     // logic that belongs in main or the renderer.
     files: ["apps/desktop/src/preload/**/*.ts"],
@@ -688,14 +688,13 @@ export default tseslint.config(
             {
               regex: "^(?!electron$|\\.\\./ipc(/|$))",
               message:
-                "The preload imports only `electron`, types from ../ipc and the code in ../ipc/platform, because it holds nothing but the bridge (spec 17). Move this code to main or the renderer.",
+                "The preload imports only `electron`, types from ../ipc and the code in ../ipc/platform, because it holds nothing but the bridge. Move this code to main or the renderer.",
             },
             {
               // The platform folder imports nothing, so it is the one part of ../ipc the preload may run.
               regex: "^\\.\\./ipc(?!/platform(/|$))(/|$)",
               allowTypeImports: true,
-              message:
-                "The preload uses only the IPC contract's types (spec 17). Write `import type`.",
+              message: "The preload uses only the IPC contract's types. Write `import type`.",
             },
           ],
         },
@@ -738,7 +737,7 @@ export default tseslint.config(
   },
   {
     // The renderer's stylesheets are linted with one rule of our own, which
-    // refuses a transition of a layout property (spec 17 §Performance, rule 2).
+    // refuses a transition of a layout property.
     // `@eslint/css`'s own rules are off: none of them is part of this project.
     files: ["apps/desktop/src/renderer/**/*.css"],
     language: "css/css",

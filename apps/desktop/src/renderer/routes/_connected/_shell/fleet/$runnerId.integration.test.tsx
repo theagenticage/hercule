@@ -1,5 +1,5 @@
 /**
- * Tests a machine's page (spec 17 §Fleet, A machine's page): its head and
+ * Tests a machine's page: its head and
  * room line, the banner of a machine that is away, the Capacity section with
  * its instruments, the Running here section, the Software section, and the
  * Settings rows with their saves, refusals and Retire.

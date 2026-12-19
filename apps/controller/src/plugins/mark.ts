@@ -1,6 +1,5 @@
 /**
- * Checks a plugin's mark, the small icon the apps draw beside its name
- * (spec 05 §2).
+ * Checks a plugin's mark, the small icon the apps draw beside its name.
  *
  * The apps put each string of the mark into the `d` attribute of an SVG
  * `<path>`, so the host lets through path data only: commands, numbers,

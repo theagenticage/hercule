@@ -1,7 +1,6 @@
 /**
- * The Changes surface's toolbar: one quiet line under the pane's tabs (spec
- * 17 §Change views, Toolbar). It takes values and callbacks and reads
- * nothing.
+ * The Changes surface's toolbar: one quiet line under the pane's tabs. It
+ * takes values and callbacks and reads nothing.
  */
 import type { JSX } from "react";
 import { keyDiffScope, type DiffScopeChoice } from "@hercule/client-core/changes";

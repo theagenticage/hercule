@@ -1,7 +1,7 @@
 /**
- * The parse check `artifact.put` makes of an artifact's scripts (spec 11,
- * "artifact"): an agent learns of a script that cannot run when it puts the
- * page, not when the user looks at it.
+ * The parse check `artifact.put` makes of an artifact's scripts: an agent
+ * learns of a script that cannot run when it puts the page, not when the
+ * user looks at it.
  */
 
 /** The `type`s a browser runs as JavaScript, besides none. */

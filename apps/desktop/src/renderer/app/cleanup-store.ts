@@ -1,9 +1,9 @@
 /**
- * The state behind the cleanup dialog's progress (spec 17 §The cleanup
- * dialog), kept outside React and outside the dialog. Closing the dialog
- * while workspaces are still being removed therefore loses nothing: the store
- * goes on, shows the toast when the removals end, and the dialog shows the
- * progress again when it is reopened.
+ * The state behind the cleanup dialog's progress, kept outside React and
+ * outside the dialog. Closing the dialog while workspaces are still being
+ * removed therefore loses nothing: the store goes on, shows the toast when
+ * the removals end, and the dialog shows the progress again when it is
+ * reopened.
  *
  * One cleanup per machine can be in progress. The store runs the whole flow:
  *

@@ -1,13 +1,13 @@
 /**
- * The Edit Overlap operations (spec 19 section 4): recording the files a
+ * The Edit Overlap operations: recording the files a
  * session edited, and putting the sessions that edited the same file into one
  * overlap Discussion.
  *
  * Both methods only read and write rows, in the caller's transaction, and
  * never wait on a runner. They return the sessions that gained a pending
- * entry, so the caller can tell them after the transaction commits (spec 19
- * section 6). The Discussions are written through the Discussion service's
- * internal methods, which stamp every change as `system`.
+ * entry, so the caller can tell them after the transaction commits. The
+ * Discussions are written through the Discussion service's internal
+ * methods, which stamp every change as `system`.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -53,8 +53,8 @@ const make = Effect.gen(function* () {
   };
 
   /**
-   * Handles one file of an unfinished session (spec 19 section 4.3, steps 2
-   * to 6), and adds what changed to `all`:
+   * Handles one file of an unfinished session, and adds what changed to
+   * `all`:
    *
    * 1. Finds the other unfinished sessions that edited the file. With none,
    *    there is no overlap and nothing changes.
@@ -150,8 +150,8 @@ const make = Effect.gen(function* () {
   return {
     /**
      * Records the files a session edited, then puts it into overlap
-     * Discussions with the unfinished sessions that edited the same files
-     * (spec 19 section 4.3). Returns the sessions that joined a Discussion,
+     * Discussions with the unfinished sessions that edited the same files.
+     * Returns the sessions that joined a Discussion,
      * which now have a pending entry to be told, each once.
      *
      * A file whose repository is not checked out in the session's workspace
@@ -174,7 +174,7 @@ const make = Effect.gen(function* () {
         const recorded: Array<OverlapFile> = [];
         for (const { resourceId, path } of files) {
           // The controller records only a repository that is checked out in
-          // the session's workspace (spec 19 section 4.1). A late report for
+          // the session's workspace. A late report for
           // a workspace whose checkout is gone drops its edits.
           const repository = repositories.find((candidate) => candidate.resourceId === resourceId);
           if (repository === undefined) continue;
@@ -184,15 +184,14 @@ const make = Effect.gen(function* () {
         // Every reported file runs the overlap steps again, also one the
         // session edited before: an earlier run may have left a session out
         // for lack of room, and the Discussions may have changed since. A
-        // repeat that changes nothing writes nothing (spec 19 section 4.3,
-        // step 5).
+        // repeat that changes nothing writes nothing.
         if (recorded.length === 0 || !(yield* sessions.isUnfinished(sessionId))) return [];
         return yield* overlapFiles(sessionId, recorded);
       }),
 
     /**
      * Handles the files an unfinished session edited that another unfinished
-     * session edited too (spec 19 section 4.3), for a Thread that was
+     * session edited too, for a Thread that was
      * reopened or a session resumed: it meets the sessions that edited the
      * same files while it was finished. Returns the
      * sessions that joined a Discussion, each once. A file of a repository

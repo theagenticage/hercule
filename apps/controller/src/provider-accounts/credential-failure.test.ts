@@ -1,6 +1,6 @@
 /**
  * Tests what a new credential clears and when a Provider Account warns that
- * its credential expires (spec 06 section 18.3), through the service, on a
+ * its credential expires, through the service, on a
  * real database and the real notifier. How an account becomes failed and
  * recovers is tested with the usage read that fails it (`usage-read.test.ts`).
  */

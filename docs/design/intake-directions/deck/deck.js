@@ -766,7 +766,7 @@
   }
 
   /**
-   * Builds one decision as one chat message, as spec 12 section 11.6 pins it: the title, the body,
+   * Builds one decision as one chat message, as the assistants design pins it: the title, the body,
    * one line per answer (label · describe line, fine print under it), one button per answer
    * carrying the label only, and a link back. A decided message keeps only its outcome line.
    */

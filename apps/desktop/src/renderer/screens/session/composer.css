@@ -5,7 +5,7 @@
    and `.composer.is-scrolled`. Each departure from the book says why.
 
    The book animates the shrink: the composer's width, the field's height
-   and the folds' heights. Spec 17 allows transitions of paint properties
+   and the folds' heights. The motion rule allows transitions of paint properties
    only, so here the layout snaps in one frame, and only the composer's 4px
    drop and the card's glass fade. */
 .composer-wrap {

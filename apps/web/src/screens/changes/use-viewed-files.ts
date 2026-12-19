@@ -1,6 +1,6 @@
 /**
- * The Viewed marks of Changed Files on this machine, kept in `localStorage`
- * (spec 14 §Change views on the thread surface, Viewed). The marks' rules,
+ * The Viewed marks of Changed Files on this machine, kept in `localStorage`.
+ * The marks' rules,
  * their keys, the cap and the pruning, live in `@hercule/client-core/changes`;
  * this module only stores them and renders their readers again when they
  * change.

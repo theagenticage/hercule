@@ -1,6 +1,6 @@
 /**
  * The database layer that tests run against: a database with the production
- * migrations applied (spec 04, Repository interfaces). There are no mock
+ * migrations applied. There are no mock
  * repositories, so every test run also checks the migrations.
  */
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";

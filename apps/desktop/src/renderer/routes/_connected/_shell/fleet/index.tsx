@@ -25,7 +25,7 @@ import { useRunnerSessionCounts } from "./-session-counts";
 import { SoftwareSection } from "./-software-section";
 
 /**
- * Fleet: every machine at a glance (spec 17 §Fleet). Its loader reads
+ * Fleet: every machine at a glance. Its loader reads
  * everything the page draws before it renders:
  *
  * - the runners, which the shell reads and keeps current, so they are cached

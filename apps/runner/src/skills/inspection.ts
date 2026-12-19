@@ -1,7 +1,6 @@
 /**
  * Answers the controller's questions which repository skills a workspace
- * offers, and which a workspace that does not exist yet would offer (spec 06
- * section 9.4).
+ * offers, and which a workspace that does not exist yet would offer.
  */
 import * as Effect from "effect/Effect";
 import {

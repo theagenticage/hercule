@@ -1,6 +1,5 @@
 /**
- * What the page measures again when the Text size changes (spec 17
- * §Settings, Appearance).
+ * What the page measures again when the Text size changes.
  *
  * `public/theme-init.js` sets `data-text-size` on the root element, and
  * base.css turns the step into the size of the text tokens. A row whose

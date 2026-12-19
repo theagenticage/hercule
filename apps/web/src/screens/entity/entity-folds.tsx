@@ -1,8 +1,8 @@
 /**
- * The two folds of Review mode's head (spec 14 §Change views on the thread
- * surface): the compact Checks, which name every check not passing without
- * unfolding, and the description, folded to its first line. Both are drawn
- * from the blocks the source gives (`externalEntity.readBlocks`).
+ * The two folds of Review mode's head: the compact Checks, which name
+ * every check not passing without unfolding, and the description, folded
+ * to its first line. Both are drawn from the blocks the source gives
+ * (`externalEntity.readBlocks`).
  */
 import { useState, type JSX, type ReactNode } from "react";
 import { summarizeDetails } from "@hercule/client-core/changes";

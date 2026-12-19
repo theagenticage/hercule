@@ -133,8 +133,8 @@ const findCheckoutRepository = (
  * workspace root with its symbolic links resolved.
  *
  * When changes are discarded, no Git check refuses the removal: the workspace
- * and everything in it are going, and its folder is deleted whatever Git says
- * (spec 03 section 6.9). A checkout that fails a check is only skipped, so
+ * and everything in it are going, and its folder is deleted whatever Git says.
+ * A checkout that fails a check is only skipped, so
  * its worktree is not unregistered, and a warning says so.
  */
 export const planCheckoutRemovals = (

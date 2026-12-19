@@ -1,7 +1,7 @@
 /**
- * Tests the Recent section of a machine's page (spec 17 §Fleet, A machine's
- * page): the newest five activity entries, an entry that unfolds, "All
- * activity", and the live push that shows a change of the machine at once.
+ * Tests the Recent section of a machine's page: the newest five activity
+ * entries, an entry that unfolds, "All activity", and the live push that
+ * shows a change of the machine at once.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";

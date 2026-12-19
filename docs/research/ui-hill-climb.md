@@ -59,7 +59,7 @@ Counts are for renderer CSS, excluding specimens and `tokens.css`.
   - `--muted` is used 182 times.
 - **Border radius:** 30 distinct values, including raw 5px ×7 and 8px ×5.
 - **Text dimmed with opacity, not a colour:** receded sidebar rows 0.72, done rows 0.6, away faces 0.55, and intake 0.55 to 0.8. Opacity lowers contrast in a way no token check sees.
-- **Text size is specified but never built.** Spec 17 §Appearance defines a 4-step Text size, and the IPC contract carries `textSize`. No renderer code reads it, and `theme-init.js` does not set it.
+- **Text size is specified but never built.** The desktop app design's Appearance section defines a 4-step Text size, and the IPC contract carries `textSize`. No renderer code reads it, and `theme-init.js` does not set it.
 - **There is no accessibility tooling:** no axe, no contrast test, no APCA check.
 
 ## 3. What T3 Code did (reference, not a template)
@@ -178,11 +178,11 @@ Build these first, in this order. Each item is its own small PR.
        - has a hard budget of 3 minutes, measured in the ticket. Anything that pushes it past moves to the nightly run.
 
        CI as a whole takes about 10 minutes today, and its longest jobs (desktop, android) take about 5. A job under 3 minutes adds no time.
-   - **The app as its own pixel reference (D2).** An ADR, the spec 17 amendment, and the change to `compare:bureau`:
+   - **The app as its own pixel reference (D2).** An ADR, the the desktop app design amendment, and the change to `compare:bureau`:
      - **Goldens are recorded on Linux in CI,** by the same tool as `capture:ui`, so a nightly run on beelink can record them. Rendering problems that show only on a Mac (font smoothing on Rogier's monitors) are caught by Rogier's eye check, not by the goldens.
      - **The piece sheet** (faces, marks, icons) keeps its comparison with the book, on macOS, as today.
      - **The book is frozen** as the record of the second edition. The rule that the book's `tokens.css` and font files are byte-identical with the app's is dropped.
-     - **The new rule:** "The app's goldens and `tokens.css` decide a measurement; the spec decides a behaviour." It replaces "the pages decide a measurement; this text decides a behaviour". Hill-climb PRs then amend spec 17 only when a behaviour changes, or to remove a number the change makes wrong. They never add new measurements.
+     - **The new rule:** "The app's goldens and `tokens.css` decide a measurement; the written design decides a behaviour." It replaces "the pages decide a measurement; this text decides a behaviour". Hill-climb PRs then amend the desktop app design only when a behaviour changes, or to remove a number the change makes wrong. They never add new measurements.
    - **Sol's brief and the calibration set.**
      - `docs/design/ui-council/BRIEF.md` holds the rubric, the anchors, the output format, and "Owner decisions". The output format is scores, then a prioritized fix list (MUST / SHOULD / COULD), each fix with exact values and a file and line.
      - **Anchors are written as text only.** The calibration set serves as the visual reference.
@@ -197,7 +197,7 @@ Build these first, in this order. Each item is its own small PR.
      - **Score** (GPT-6.1 Sol, high): reads the brief and the latest captures, and returns the scores and the prioritized fix list.
      - **Climb** (Opus, high effort): takes the largest gap between a `ui:metrics` number and its target. Only when every metric meets its target, or for something no metric measures, it takes the council's top open MUST, then SHOULD. It makes the one change, captures again, and runs the metrics.
      - **Judge** (GPT-6.1 Sol, high, a fresh session): the pairwise before/after vote, in both orders.
-     - **Review** (a fresh Opus at extra-high effort): checks that the change is one thing, that no metric got worse, and that the pairwise vote is a real win. It also checks that the desktop cost is stated, and that spec 17 is amended where a behaviour changed.
+     - **Review** (a fresh Opus at extra-high effort): checks that the change is one thing, that no metric got worse, and that the pairwise vote is a real win. It also checks that the desktop cost is stated, and that the desktop app design is amended where a behaviour changed.
      - **Ship** (Sonnet): commits, and writes a PR body with the 1x before/after images, the metric diff and the vote table.
    - **When it runs:** once a night at 02:00 Europe/Amsterdam, and on demand with `hercule run start`.
    - **One PR at a time.** A run starts only when no hill-climb PR is open. Almost every change touches `tokens.css`, and the loop moves only as fast as Rogier merges.
@@ -233,13 +233,13 @@ Ordered by how much each round is expected to help "easy on the eyes". Each bull
    - **The ticket closes** once Rogier's pick is written into the font-swap ticket.
 2. **Swap the UI font** to the pick. This ticket is blocked by the sheet and labelled `needs-info` until Rogier picks. It covers:
    - `tokens.css`, the `@font-face` rules, the preload in `index.html`, and the licence entry in `styles/fonts/LICENSES.md`;
-   - the spec 17 amendments (§Design system "Self-hosted fonts", Performance rule 6);
+   - the desktop app design amendments (Design system "Self-hosted fonts", Performance rule 6);
    - the bundle bytes, stated per AGENTS.md.
 3. **Swap the code font** to the pick.
 4. **Clean up the type scale:**
    - Remove the half-pixel and raw sizes, mapping each to the nearest token.
    - Weights become 400 / 500 / 600 (Inter's own instances) in place of 520 / 640.
-5. **Build the Text size setting** spec 17 already defines: `theme-init.js` sets it, and Settings › Appearance draws the 4-step control the book has. People who want larger text can then have it, whatever the default is.
+5. **Build the Text size setting** the desktop app design already defines: `theme-init.js` sets it, and Settings › Appearance draws the 4-step control the book has. People who want larger text can then have it, whatever the default is.
 
 ### Round 2: colour, light and dark
 
@@ -279,7 +279,7 @@ Ordered by how much each round is expected to help "easy on the eyes". Each bull
      - The blue ground is a tint, at chroma 0.02 to 0.03.
      - `--accent` stays lacquer green. Ocean's blue accent is not copied, because in Hercule `--accent` means the one suggested answer.
      - The `sky` crew hue (240) sits close to the ground's hue. Check that sky colleagues still stand out against it.
-   - **The spec change.** The theme is added to spec 17 §Appearance as a night theme, with its sRGB `--bg` in `window-background.ts` and `base.css`, as the other five have.
+   - **The design-doc change.** The theme is added to the desktop app design's Appearance section as a night theme, with its sRGB `--bg` in `window-background.ts` and `base.css`, as the other five have.
 5. **Audit the text roles:**
    - `--faint` is for timestamps and secondary metadata only. Content that sits in `--faint` today moves to `--muted`.
    - This touches many files, so it is split by screen: sidebar, thread, intake, workflows, settings.
@@ -322,7 +322,7 @@ The workflow keeps taking the top open MUST from the council, one PR per run. It
 - **No scripted metric gets worse** (the ratchet). A regression is accepted only by editing the baseline, with the reason in the PR body.
 - **Sol's pairwise vote calls the change better, in both orders.**
 - **Before and after captures at 1x** of every touched screen go in the PR body, in all the themes the change affects.
-- **The spec decides behaviour, the goldens decide measurements** (section 5, item 3). A PR amends spec 17 when it changes a behaviour, in the spec's own amendment style ("*(Amended 2026-xx-xx, #nnn.)*"). It also removes a number in spec 17 that the change makes wrong, and never adds a new one.
+- **The written design decides behaviour, the goldens decide measurements** (section 5, item 3). A PR amends the desktop app design when it changes a behaviour, in the written design's own amendment style ("*(Amended 2026-xx-xx, #nnn.)*"). It also removes a number in the desktop app design that the change makes wrong, and never adds a new one.
 - **State the desktop cost**, as AGENTS.md requires: processes, memory, work while idle, work per streamed token, and bundle bytes. A font change states the font bytes and whether the preload changed.
 - **Keep the doctrine and the character.** COLOR = WHO, and one colour = one meaning; `--accent` is the only fill; `--you` means addressed to you. The faces, the crew hues, the warmth and the Deco touches stay. A change that breaks a rule in the `tokens.css` header comment needs Rogier's call, not the council's.
 - **Rogier's calls are recorded** in the brief, under "Owner decisions", so Sol stops asking for them.
@@ -333,11 +333,11 @@ The workflow keeps taking the top open MUST from the council, one PR per run. It
 Decided by Rogier on 2026-10-26:
 
 - **D1. Scope: the desktop app only.** The web app may take the results later.
-- **D2. The app becomes its own pixel reference.** This changes spec 17 §Design system and §Testing, because both keep `tokens.css`, the font files and the screens identical with the Crew Bureau book.
+- **D2. The app becomes its own pixel reference.** This changes the desktop app design's Design system and Testing sections, because both keep `tokens.css`, the font files and the screens identical with the Crew Bureau book.
   - The piece sheet (faces, marks, icons) stays compared with the book.
   - The screen comparisons in `compare:bureau` become golden captures of the app itself, recorded and reviewed like the Android Roborazzi goldens.
   - The book is frozen as the record of the second edition.
-  - Round 0 writes the ADR and the spec amendment for this, before any visual change lands.
+  - Round 0 writes the ADR and the design-doc amendment for this, before any visual change lands.
 - **D3. Fonts: a bake-off first, then Rogier picks** on his monitors (round 1, item 1). Every candidate is licensed for commercial use and may be bundled in the app; see "Font licences" below.
 - **D4. Dark themes: retune the existing three, but only after seeing examples** (round 2, item 1). A sixth theme modelled on T3 Code's Ocean is welcome (round 2, item 4).
 - **D5. Character is protected.** The Crew Bureau identity (the faces, the crew hues, the warmth, the Deco touches) must not be lost. It is a scored category, and the doctrine rule in section 7 applies to every PR.
@@ -352,13 +352,13 @@ Decided by Rogier on 2026-10-26, in the grilling round before the tickets were w
   - A ticket that waits on Rogier's pick (the font swap, the dark retune) is blocked by its comparison-sheet ticket and labelled `needs-info`. Once he picks, the pick is written into the ticket and the label becomes `ready-for-agent`.
 - **The plan lives on `main`** (this file), and later PRs keep it current.
 - **The goldens are recorded on Linux in CI;** the piece sheet stays on macOS (section 5, item 3).
-- **Measurements leave spec 17's authority:** the goldens and `tokens.css` decide them (section 5, item 3).
+- **Measurements leave the desktop app design's authority:** the goldens and `tokens.css` decide them (section 5, item 3).
 - **The ratchet is a hard gate from the start,** and CI must stay fast: the UI job has a 3-minute budget (section 5, item 3).
 - **One hill-climb PR open at a time.** The workflow runs nightly at 02:00 Europe/Amsterdam, and on demand.
 - **The Mac-only checks run on atlas before merging.**
 - **1x is the main capture;** glass is measured at 40% and at 0%.
 - **The metric thresholds** in section 4.1 are the starting values. A target changes only through a PR that says why.
-- **The Text size setting** spec 17 already defines is built in round 1.
+- **The Text size setting** the desktop app design already defines is built in round 1.
 - **The comparison sheets** (fonts, dark themes) are built on `prototype/*` branches that are never merged. A session on atlas starts the dev server and opens the sheet in Chrome, and Rogier judges it live on his monitors.
 - **The anchors are text only;** the calibration set is the visual reference. Rule of thumb: simpler wins.
 - **The calibration screenshots** were captured on atlas on 2026-10-26 and stored outside the repo (section 5, item 3).

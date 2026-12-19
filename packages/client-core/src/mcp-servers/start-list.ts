@@ -1,6 +1,6 @@
 /**
  * Where a Thread's list of MCP Servers starts, and the words that say so in
- * the composer's menu and picker (spec 17, the composer's `+` menu).
+ * the composer's menu and picker.
  */
 import type { McpServer, Project } from "@hercule/contract";
 import type { ThreadServersRecords } from "./thread-servers";

@@ -14,12 +14,11 @@ import { SettingRow } from "../../../../screens/settings/setting-row";
 import { useSavedSetting } from "./-saved-setting";
 
 /**
- * Settings > Thread card: what a thread's card draws (spec 17 §Change
- * views), by owner. Each active plugin lists one switch per kind of thing it
- * declares, and Hercule lists its two: Linked, and the subagents one by one.
- * Every switch saves as soon as it is pressed, on the controller, so the
- * choice follows the user to every device. The choices filter only what the
- * card draws, never a read.
+ * Settings > Thread card: what a thread's card draws, by owner. Each active
+ * plugin lists one switch per kind of thing it declares, and Hercule lists
+ * its two: Linked, and the subagents one by one. Every switch saves as soon
+ * as it is pressed, on the controller, so the choice follows the user to
+ * every device. The choices filter only what the card draws, never a read.
  *
  * The plugins are the shell's read. No live topic covers the settings, so
  * the loader reads them each time the section opens.

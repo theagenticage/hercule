@@ -2,8 +2,8 @@ import { lazy } from "react";
 
 /**
  * What the composer's `+` menu loads when it is needed, so the first screen
- * holds none of the code that reads, joins and writes a thread's MCP servers
- * (spec 17 §What MCP servers cost). The `+` and its two rows are part of the
+ * holds none of the code that reads, joins and writes a thread's MCP servers.
+ * The `+` and its two rows are part of the
  * first screen. Render each of these inside a `Suspense`.
  *
  * - `LazyThreadServersJoin`: the reads of the Connections and plugins, and the
