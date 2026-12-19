@@ -454,7 +454,7 @@ describe("the rail's tiles", () => {
     await startSidebar();
     fireEvent.click(within(getRail()).getByRole("button", { name: "Customize the rail" }));
     const items = within(getRail()).getAllByRole("menuitemcheckbox", { hidden: true });
-    items[0]!.focus();
+    act(() => items[0]!.focus());
     await userEvent.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(items[1]);
   });

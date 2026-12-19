@@ -152,12 +152,14 @@ export const narrowRowsByProject = (
   shown: ReadonlySet<string | null> | null,
   selectedId: string | null,
 ): readonly GroupRow[] =>
-  shown === null
-    ? rows
-    : rows.filter(
-        (row) =>
-          shown.has(row.projectId) || row.members.some((member) => member.sessionId === selectedId),
-      );
+  shown === null ? rows : rows.filter((row) => isRowShown(row, shown, selectedId));
+
+const isRowShown = (
+  row: GroupRow,
+  shown: ReadonlySet<string | null>,
+  selectedId: string | null,
+): boolean =>
+  shown.has(row.projectId) || row.members.some((member) => member.sessionId === selectedId);
 
 /**
  * Returns how many rows not marked Done a narrowing to the projects in
@@ -169,6 +171,9 @@ export const countHiddenRows = (
   shown: ReadonlySet<string | null>,
   selectedId: string | null,
 ): number => {
-  const kept = new Set(narrowRowsByProject(rows, shown, selectedId));
-  return rows.filter((row) => row.doneAt === null && !kept.has(row)).length;
+  let hidden = 0;
+  for (const row of rows) {
+    if (row.doneAt === null && !isRowShown(row, shown, selectedId)) hidden++;
+  }
+  return hidden;
 };

@@ -237,10 +237,18 @@ HTMLElement.prototype.showPopover = function (this: HTMLElement) {
 HTMLElement.prototype.hidePopover = function (this: HTMLElement) {
   setPopoverOpen(this, false);
 };
-document.addEventListener("click", (event) => {
+// This file runs again for every test file in one document (`isolate: false`), so the listener
+// is added and removed around each test, never once per file.
+const togglePopoverTarget = (event: MouseEvent): void => {
   const target = event.target instanceof Element ? event.target.closest("[popovertarget]") : null;
   const id = target?.getAttribute("popovertarget");
   if (id) document.getElementById(id)?.togglePopover();
+};
+beforeEach(() => {
+  document.addEventListener("click", togglePopoverTarget);
+});
+afterEach(() => {
+  document.removeEventListener("click", togglePopoverTarget);
 });
 
 /**
