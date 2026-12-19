@@ -155,6 +155,125 @@ describe("createTailBuffer", () => {
     expect(tail.read("a1")).toBe("");
   });
 
+  it("keeps streaming when a row arrives before the last taps it holds", () => {
+    // The taps " world" and " and" waited for the tap's acknowledgement while
+    // the row went out on the stream.
+    const tail = createTailBuffer();
+    tail.appendTap(buildTap("a1", "Hello"));
+
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+    expect(tail.read("a1")).toBe("");
+    tail.appendTap(buildTap("a1", " world"));
+    expect(tail.read("a1")).toBe("");
+    tail.appendTap(buildTap("a1", " and"));
+
+    expect(tail.read("a1")).toBe(" and");
+  });
+
+  it("matches the text a row came early with across several taps", () => {
+    const tail = createTailBuffer();
+    tail.appendTap(buildTap("a1", "Hello"));
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+
+    tail.appendTap(buildTap("a1", " wo"));
+    tail.appendTap(buildTap("a1", "r"));
+    tail.appendTap(buildTap("a1", "ld, and more"));
+
+    expect(tail.read("a1")).toBe(", and more");
+  });
+
+  it("keeps streaming when a row arrives before every tap of its item", () => {
+    const tail = createTailBuffer();
+
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+    tail.appendTap(buildTap("a1", "Hello"));
+    tail.appendTap(buildTap("a1", " world"));
+    tail.appendTap(buildTap("a1", "!"));
+
+    expect(tail.read("a1")).toBe("!");
+  });
+
+  it("skips an item whose next tap does not match the text a row came early with", () => {
+    const tail = createTailBuffer();
+    tail.appendTap(buildTap("a1", "Hello"));
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+
+    tail.appendTap(buildTap("a1", " wo"));
+    tail.appendTap(buildTap("a1", "nders"));
+    tail.appendTap(buildTap("a1", " and more"));
+
+    expect(tail.read("a1")).toBe("");
+  });
+
+  it("skips an item when a second row lands before the taps of the first", () => {
+    // Taps a whole row behind mean a gap, and owing more would hold text without bound.
+    const tail = createTailBuffer();
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+
+    tail.applyRows([buildTextRow("a1", " and more")]);
+    tail.appendTap(buildTap("a1", "Hello world"));
+    tail.appendTap(buildTap("a1", " and more"));
+    tail.appendTap(buildTap("a1", " next"));
+
+    expect(tail.read("a1")).toBe("");
+  });
+
+  it("forgets the text an item owes when it completes", () => {
+    const tail = createTailBuffer();
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+
+    tail.applyRows([buildItemCompleted("a1")]);
+    tail.appendTap(buildTap("a1", "kept"));
+
+    expect(tail.read("a1")).toBe("kept");
+  });
+
+  it("skips an item that owes text when the tap is subscribed again", () => {
+    const tail = createTailBuffer();
+    tail.appendTap(buildTap("a1", "Hello"));
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+
+    tail.skipOpenItems([]);
+    tail.appendTap(buildTap("a1", " world"));
+    tail.appendTap(buildTap("a1", " and"));
+
+    expect(tail.read("a1")).toBe("");
+  });
+
+  it("keeps the text one item owes apart from another item's tail", () => {
+    const tail = createTailBuffer();
+    tail.appendTap(buildTap("a1", "Hello"));
+    tail.applyRows([buildTextRow("a1", "Hello world")]);
+
+    tail.appendTap(buildTap("a2", " world"));
+    tail.appendTap(buildTap("a1", " there"));
+    tail.appendTap(buildTap("a2", " too"));
+
+    expect(tail.read("a1")).toBe("");
+    expect(tail.read("a2")).toBe(" world too");
+  });
+
+  it("keeps a long reply's tail equal to the text no row holds yet when rows come early", () => {
+    const tail = createTailBuffer();
+    const reply = Array.from({ length: 2_000 }, (_, index) => `word${String(index + 1)}`).join(" ");
+    let stored = 0;
+    let tapped = 0;
+    for (let index = 0; tapped < reply.length; index += 1) {
+      const token = reply.slice(tapped, tapped + 7);
+      tail.appendTap(buildTap("a1", token));
+      tapped += token.length;
+      // Every 300 tokens a row stores text up to 10 characters past the last
+      // tap, as when the taps that hold them still wait for the tap's
+      // acknowledgement.
+      if (index % 300 === 299) {
+        const cut = Math.min(tapped + 10, reply.length);
+        tail.applyRows([buildTextRow("a1", reply.slice(stored, cut))]);
+        stored = cut;
+      }
+      expect(tail.read("a1")).toBe(tapped >= stored ? reply.slice(stored, tapped) : "");
+    }
+  });
+
   it("forgets a skipped item when it completes", () => {
     const tail = createTailBuffer();
     tail.applyRows([buildTextRow("a1", "missed")]);

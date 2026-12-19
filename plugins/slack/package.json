@@ -9,5 +9,8 @@
   "dependencies": {
     "@hercule/plugin-host": "workspace:*",
     "effect": "4.0.7"
+  },
+  "devDependencies": {
+    "@hercule/contract": "workspace:*"
   }
 }

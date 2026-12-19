@@ -122,13 +122,20 @@
    after its 12px of padding on each side. The key cap hides when the row is
    narrower than 245px, 3px under what it needs: a font a little wider than
    ours still shows it, and the label gives up that much to an ellipsis
-   first. The File menu still shows the shortcut. */
+   first. The File menu still shows the shortcut. On Linux the cap spells
+   its keys out, "Ctrl+N", and is 15px wider than "⌘N", so there it hides
+   below 260px: in the 272px sidebar, Linux shows the whole label and no cap. */
 .side-actions .nav-row > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 @container (width < 245px) {
   .side-actions .nav-row > kbd {
+    display: none;
+  }
+}
+@container (width < 260px) {
+  .side-actions[data-platform="linux"] .nav-row > kbd {
     display: none;
   }
 }

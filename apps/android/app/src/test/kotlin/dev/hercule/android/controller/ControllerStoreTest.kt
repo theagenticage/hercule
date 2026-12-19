@@ -4,6 +4,7 @@ import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.ConversationSenderRole
 import dev.hercule.android.wire.Invalidate
 import dev.hercule.android.wire.InvalidateKind
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -58,11 +59,25 @@ class ControllerStoreTest {
     // Holds back the reply to s1's mark through 09:05 until a test lets it through.
     private val s1SeenReplyReleased = CountDownLatch(1)
 
+    // The replies that take the place of the usual ones, by path. A test sets it to fail a read.
+    @Volatile
+    private var failingReplies: Map<String, MockResponse> = emptyMap()
+
+    // When set, the controller holds its answers to reads of the Threads and Agent sessions until it opens.
+    @Volatile
+    private var sessionListHold: CountDownLatch? = null
+
+    // When set, the controller answers the read of the live sessions with it.
+    @Volatile
+    private var liveSessionsRefusal: MockResponse? = null
+
     @After
     fun stopController() = controller.close()
 
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val url = request.url
+        failingReplies[url.encodedPath]?.let { return it }
+        if (url.queryParameter("status") != null) liveSessionsRefusal?.let { return it }
         when (url.encodedPath) {
             "/api/v1/sessions/s-gone" ->
                 return MockResponse.Builder().code(404).body("""{"error":{"code":"not_found","message":"No such session."}}""").build()
@@ -83,7 +98,13 @@ class ControllerStoreTest {
             url.encodedPath == "/api/v1/assistants" -> """{"items":[$assistantsJson]}"""
             url.encodedPath == "/api/v1/sessions" && url.queryParameter("conversationId") == "c1" ->
                 c1SessionReplies.poll()?.invoke() ?: buildSessionPage("s9")
-            url.encodedPath == "/api/v1/sessions" -> """{"items":[$sessionsJson]}"""
+            // The live sessions: a workflow step's session, numbered by how many times they were read.
+            url.encodedPath == "/api/v1/sessions" && url.queryParameter("status") != null ->
+                """{"items":[${buildSessionJson("s-step-${controller.httpTargets.count { "status=" in it }}")}]}"""
+            url.encodedPath == "/api/v1/sessions" -> {
+                sessionListHold?.await(5, TimeUnit.SECONDS)
+                """{"items":[$sessionsJson]}"""
+            }
             url.encodedPath == "/api/v1/sessions/s1/transcript" -> {
                 s1TranscriptReads.incrementAndGet()
                 """{"items":[{"position":1,"at":"$AT","event":{"_tag":"turn.started","turnId":"t1"}}]}"""
@@ -93,10 +114,10 @@ class ControllerStoreTest {
         return MockResponse.Builder().body(body).build()
     }
 
-    private fun TestScope.buildStore(api: ControllerApi = controller.buildApi()): ControllerStore {
+    private fun TestScope.buildStore(api: ControllerApi = controller.buildApi(), log: (String) -> Unit = {}): ControllerStore {
         val scope = buildSignallingScope()
         val live = LiveConnection(api, OkHttpClient(), scope, testScheduler.timeSource, random = { 0.0 })
-        return ControllerStore(api, live, scope)
+        return ControllerStore(api, live, scope, log)
     }
 
     /** Takes [count] subscribe requests from [socket] and returns their request ids by topic. */
@@ -239,6 +260,260 @@ class ControllerStoreTest {
     }
 
     @Test
+    fun `a first read that fails says why and is logged without details, and a retry reads it again`() = runTest {
+        failingReplies = mapOf(
+            "/api/v1/sessions" to MockResponse.Builder().code(400)
+                .body("""{"error":{"code":"validation","message":"The query string is not valid.","details":{"issues":[{"path":["doneSince"],"message":"private detail"}]}}}""")
+                .build(),
+            "/api/v1/projects" to MockResponse.Builder().code(503).body("not json").build(),
+        )
+        val logged = CopyOnWriteArrayList<String>()
+        val store = buildStore(log = logged::add)
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+
+        val failures = awaitValue { store.readFailures.value.takeIf { it.size == 2 } }
+        assertEquals(
+            mapOf(
+                StoreList.Projects to "The controller answered HTTP 503 without an error body.",
+                StoreList.Sessions to "The query string is not valid.",
+            ),
+            failures,
+        )
+        assertEquals(
+            setOf(
+                "Reading the projects failed: internal: The controller answered HTTP 503 without an error body.",
+                "Reading the sessions failed: validation: The query string is not valid.",
+            ),
+            logged.toSet(),
+        )
+        assertEquals(null, store.sessions.value)
+        assertEquals(null, store.projects.value)
+
+        failingReplies = emptyMap()
+        store.retryFailedReads()
+
+        assertEquals(listOf("s1"), awaitValue { store.sessions.value }.map { it.id })
+        awaitValue { store.projects.value }
+        assertEquals(emptyMap(), store.readFailures.value)
+    }
+
+    @Test
+    fun `reads the live sessions only while a screen collects them, once per session push and once on its return`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        fun liveReads() = controller.httpTargets.count { "status=" in it }
+        // A push decides at once whether it reads the live sessions, before it reads the list,
+        // so once the list is read the push has made every read it is going to make.
+        fun pushSession(listReads: Int) {
+            socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+            awaitValue { controller.httpTargets.count { "kind=thread" in it }.takeIf { it == listReads } }
+        }
+        pushSession(listReads = 1)
+        assertEquals(0, liveReads())
+
+        // The Office comes on screen and reads them for the push it missed.
+        val office = backgroundScope.launch { store.liveSessions.collect {} }
+        assertEquals(listOf("s-step-1"), awaitValue { store.liveSessions.value }.map { it.id })
+        pushSession(listReads = 2)
+        awaitValue { store.liveSessions.value?.takeIf { it.single().id == "s-step-2" } }
+
+        // The Office leaves: a push reads only the list.
+        office.cancel()
+        testScheduler.runCurrent()
+        pushSession(listReads = 3)
+        assertEquals(2, liveReads())
+
+        // The Office comes back and reads them for the push it missed.
+        backgroundScope.launch { store.liveSessions.collect {} }
+        awaitValue { store.liveSessions.value?.takeIf { it.single().id == "s-step-3" } }
+        assertEquals(3, liveReads())
+    }
+
+    @Test
+    fun `a counts-only session push reads nothing and moves the last activity of the sessions held forward`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        backgroundScope.launch { store.liveSessions.collect {} }
+        socket.send(buildChunk(requestIds.getValue("assistant"), NOTHING_CHANGED))
+        awaitValue { store.currentAssistantSessions.value["a1"] }
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        // The assistants push and the session push each read c1's current session.
+        awaitValue { controller.httpTargets.count { "conversationId=c1" in it }.takeIf { it == 2 } }
+        awaitValue { controller.httpTargets.count { "status=" in it }.takeIf { it == 1 } }
+        awaitValue { store.sessions.value }
+        val reads = controller.httpTargets.size
+        fun s1Activity() = store.sessions.value!!.single().lastActivityAt.toString()
+        fun s9Activity() = store.currentAssistantSessions.value["a1"]!!.lastActivityAt.toString()
+
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:05", "s9" to "09:00:06")
+        awaitValue { s1Activity().takeIf { it == "2026-10-13T09:00:05Z" } }
+        awaitValue { s9Activity().takeIf { it == "2026-10-13T09:00:06Z" } }
+        // A push carrying an older time leaves the held one, and the push after it shows it was handled.
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:01")
+        pushCountsOnly(socket, requestIds, "s9" to "09:00:07")
+        awaitValue { s9Activity().takeIf { it == "2026-10-13T09:00:07Z" } }
+
+        assertEquals("2026-10-13T09:00:05Z", s1Activity())
+        assertEquals(reads, controller.httpTargets.size)
+    }
+
+    @Test
+    fun `the same change from an older controller, unmarked, reads the list, the live sessions and every assistant's session`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        backgroundScope.launch { store.liveSessions.collect {} }
+        socket.send(buildChunk(requestIds.getValue("assistant"), NOTHING_CHANGED))
+        awaitValue { store.currentAssistantSessions.value["a1"] }
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { controller.httpTargets.count { "conversationId=c1" in it }.takeIf { it == 2 } }
+        awaitValue { controller.httpTargets.count { "status=" in it }.takeIf { it == 1 } }
+        sessionsJson = buildSessionJson("s1").replace("2026-10-13T09:00:00Z\"}", "2026-10-13T09:00:05Z\"}")
+
+        socket.send(buildChunk(requestIds.getValue("session"), S1_CHANGED))
+
+        awaitValue { store.sessions.value?.single()?.lastActivityAt?.takeIf { it.toString() == "2026-10-13T09:00:05Z" } }
+        awaitValue { controller.httpTargets.count { "status=" in it }.takeIf { it == 2 } }
+        // s1 is in no conversation, so the push names no assistant's session.
+        assertEquals(2, controller.httpTargets.count { "conversationId=c1" in it })
+    }
+
+    @Test
+    fun `counts-only pushes that queue behind a read are written once it lands, and one that comes with another change reads again`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value }
+        fun listReads() = controller.httpTargets.count { "kind=thread" in it }
+        fun s1() = store.sessions.value!!.single()
+
+        // The controller holds the second read of the list while two counts-only pushes arrive.
+        val hold = CountDownLatch(1)
+        sessionListHold = hold
+        sessionsJson = buildSessionJson("s1").replace("Thread s1", "Renamed")
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { listReads().takeIf { it == 2 } }
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:05")
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:04")
+        sessionListHold = null
+        hold.countDown()
+        awaitValue { s1().takeIf { it.title == "Renamed" && it.lastActivityAt.toString() == "2026-10-13T09:00:05Z" } }
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:06")
+        awaitValue { s1().lastActivityAt.takeIf { it.toString() == "2026-10-13T09:00:06Z" } }
+        assertEquals(2, listReads())
+
+        // A counts-only push and a title change, however they merge, read the list again.
+        sessionsJson = buildSessionJson("s1").replace("Thread s1", "Renamed again").replace("2026-10-13T09:00:00Z\"}", "2026-10-13T09:00:07Z\"}")
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:07")
+        socket.send(buildChunk(requestIds.getValue("session"), S1_CHANGED))
+
+        val s1 = awaitValue { s1().takeIf { it.title == "Renamed again" } }
+        assertEquals("2026-10-13T09:00:07Z", s1.lastActivityAt.toString())
+    }
+
+    @Test
+    fun `a counts-only push that arrives while an assistant's current session is read is laid over that read`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value }
+        fun s9Activity() = store.currentAssistantSessions.value["a1"]?.lastActivityAt?.toString()
+        // Holds a read of c1's current session, answered with s9 as it was at 09:00:00.
+        fun holdNextRead(): CountDownLatch {
+            val release = CountDownLatch(1)
+            c1SessionReplies += {
+                release.await(5, TimeUnit.SECONDS)
+                buildSessionPage("s9")
+            }
+            return release
+        }
+
+        // The assistants are read after the first session push, so a1 has no session held while its first read runs.
+        val first = holdNextRead()
+        socket.send(buildChunk(requestIds.getValue("assistant"), NOTHING_CHANGED))
+        awaitValue { controller.httpTargets.firstOrNull { "conversationId=c1" in it } }
+        pushCountsOnly(socket, requestIds, "s9" to "09:00:06")
+        // The session pushes are handled in order, so once s1's time shows, s9's push was handled.
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:05")
+        awaitValue { store.sessions.value!!.single().lastActivityAt.takeIf { it.toString() == "2026-10-13T09:00:05Z" } }
+        first.countDown()
+        assertEquals("2026-10-13T09:00:06Z", awaitValue { s9Activity() })
+
+        // A read of the session a1 already holds, answered with an older time, does not take its time back.
+        val second = holdNextRead()
+        socket.send(buildChunk(requestIds.getValue("session"), S9_IN_C1_CHANGED))
+        awaitValue { controller.httpTargets.count { "conversationId=c1" in it }.takeIf { it == 2 } }
+        second.countDown()
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:08")
+        awaitValue { store.sessions.value!!.single().lastActivityAt.takeIf { it.toString() == "2026-10-13T09:00:08Z" } }
+        assertEquals("2026-10-13T09:00:06Z", s9Activity())
+        // And a later read that answers with another session replaces s9, time and all.
+        c1SessionReplies += { buildSessionPage("s-next") }
+        socket.send(buildChunk(requestIds.getValue("session"), S9_IN_C1_CHANGED))
+        val next = awaitValue { store.currentAssistantSessions.value["a1"]?.takeIf { it.id == "s-next" } }
+        assertEquals("2026-10-13T09:00:00Z", next.lastActivityAt.toString())
+    }
+
+    /** Sends a counts-only `session` push for threads in no conversation, or s9 in c1, with each one's new last activity on 13 October. */
+    private fun pushCountsOnly(socket: MockController.ServerSocket, requestIds: Map<String, String>, vararg activity: Pair<String, String>) {
+        val conversations = activity.joinToString(",") { (id) -> "\"$id\":${if (id == "s9") "\"c1\"" else "null"}" }
+        val times = activity.joinToString(",") { (id, time) -> "\"$id\":\"2026-10-13T$time.000Z\"" }
+        val ids = activity.joinToString(",") { (id) -> "\"$id\"" }
+        socket.send(
+            buildChunk(
+                requestIds.getValue("session"),
+                """{"_tag":"invalidate","ids":[$ids],"kind":"updated","conversationIds":{$conversations},"countsOnly":true,"lastActivityAt":{$times}}""",
+            ),
+        )
+    }
+
+    @Test
+    fun `a failed read of the live sessions says why, and Retry reads them again`() = runTest {
+        liveSessionsRefusal = MockResponse.Builder().code(503).body("""{"error":{"code":"internal","message":"The controller is busy."}}""").build()
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        backgroundScope.launch { store.liveSessions.collect {} }
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+
+        assertEquals("The controller is busy.", awaitValue { store.readFailures.value[StoreList.LiveSessions] })
+
+        liveSessionsRefusal = null
+        store.retryFailedReads()
+        assertEquals(1, awaitValue { store.liveSessions.value }.size)
+        assertEquals(null, store.readFailures.value[StoreList.LiveSessions])
+    }
+
+    @Test
+    fun `a list whose read fails after it was read keeps what it held`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value }
+
+        failingReplies = mapOf("/api/v1/sessions" to MockResponse.Builder().code(500).body("""{"error":{"code":"internal","message":"The controller failed."}}""").build())
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+
+        awaitValue { store.readFailures.value[StoreList.Sessions] }
+        assertEquals(listOf("s1"), store.sessions.value!!.map { it.id })
+    }
+
+    @Test
+    fun `an answer that does not decode is logged without any of its text`() = runTest {
+        failingReplies = mapOf("/api/v1/runners" to MockResponse.Builder().body("""{"items":"token-1234"}""").build())
+        val logged = CopyOnWriteArrayList<String>()
+        val store = buildStore(log = logged::add)
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("runner"), NOTHING_CHANGED))
+
+        assertEquals(
+            "The controller's answer could not be read. Updating the app may help.",
+            awaitValue { store.readFailures.value[StoreList.Runners] },
+        )
+        val line = logged.single()
+        assertEquals(true, line.startsWith("Reading the runners failed: ") && "token-1234" !in line, line)
+    }
+
+    @Test
     fun `a session push whose re-read finds the same list leaves the same presentation`() = runTest {
         val store = buildStore()
         val (socket, requestIds) = startPresentation(store)
@@ -294,6 +569,10 @@ class ControllerStoreTest {
 
         awaitValue { observed.lastOrNull()?.takeIf { it == "Old thread 2" } }
         assertEquals(2, sOldReads.get())
+
+        // A counts-only push names a record that changed, so it reads that record too.
+        push("""{"_tag":"invalidate","ids":["s-old"],"kind":"updated","conversationIds":{"s-old":null},"countsOnly":true,"lastActivityAt":{"s-old":"2026-10-13T09:00:05.000Z"}}""")
+        assertEquals("Old thread 3", awaitValue { observed.lastOrNull()?.takeIf { it == "Old thread 3" } })
     }
 
     @Test
@@ -455,6 +734,38 @@ class ControllerStoreTest {
         assertEquals(emptyMap(), latest.tails)
     }
 
+    @Test
+    fun `a thread keeps streaming a reply when a row arrives before the last taps it holds`() = runTest {
+        val store = buildStore()
+        val transcripts = mutableListOf<ThreadTranscript?>()
+        backgroundScope.launch { store.observeTranscript("s1").collect { transcripts += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        val requestIds = awaitSubscriptions(socket, count = 5)
+        val stream = requestIds.getValue("session:s1:stream")
+        val tap = requestIds.getValue("session:s1:tap")
+        fun buildTapItem(itemId: String, delta: String) =
+            """{"_tag":"delta","items":[{"turnId":"t1","itemId":"$itemId","streamKind":"assistant_text","delta":"$delta"}]}"""
+
+        socket.send(buildChunk(tap, buildTapItem("a1", "Hello")))
+        awaitValue { transcripts.lastOrNull()?.takeIf { it.tails["a1"] == "Hello" } }
+        // The controller held " world" and " and" until the tap's chunk was acknowledged, and
+        // sent the row on the stream meanwhile.
+        socket.send(
+            buildChunk(
+                stream,
+                """{"_tag":"delta","cursor":"2","items":[{"position":2,"at":"$AT","event":
+                    {"_tag":"content.delta","turnId":"t1","itemId":"a1","streamKind":"assistant_text","delta":"Hello world"}}]}""",
+            ),
+        )
+        awaitValue { transcripts.lastOrNull()?.takeIf { it.rows.size == 2 } }
+        socket.send(buildChunk(tap, buildTapItem("a1", " world") + "," + buildTapItem("a1", " and")))
+        socket.send(buildChunk(tap, buildTapItem("a1", " more")))
+
+        val latest = awaitValue { transcripts.lastOrNull()?.takeIf { it.tails["a1"] == " and more" } }
+        assertEquals(listOf(1L, 2L), latest.rows.map { it.position })
+    }
+
     private fun buildMessage(position: Long, text: String = "m$position") = ConversationMessage(
         id = "id$position",
         conversationId = "c1",
@@ -492,6 +803,26 @@ class ControllerStoreTest {
     }
 
     @Test
+    fun `a merged invalidate is counts-only only when both are`() {
+        val counts = Invalidate(listOf("s1"), InvalidateKind.Updated, mapOf("s1" to null), countsOnly = true)
+        val status = Invalidate(listOf("s2"), InvalidateKind.Updated, mapOf("s2" to null))
+
+        assertEquals(true, mergeInvalidates(counts, counts.copy(ids = listOf("s2"))).countsOnly)
+        assertEquals(false, mergeInvalidates(counts, status).countsOnly)
+        assertEquals(false, mergeInvalidates(status, counts).countsOnly)
+    }
+
+    @Test
+    fun `a merged counts-only invalidate carries the later last activity of each session`() {
+        fun at(time: String) = Instant.parse("2026-10-13T$time")
+        val first = Invalidate(listOf("s1", "s2"), InvalidateKind.Updated, countsOnly = true, lastActivityAt = mapOf("s1" to at("09:00:05Z"), "s2" to at("09:00:01Z")))
+        val second = Invalidate(listOf("s1", "s3"), InvalidateKind.Updated, countsOnly = true, lastActivityAt = mapOf("s1" to at("09:00:04Z"), "s3" to at("09:00:02Z")))
+
+        assertEquals(mapOf("s1" to at("09:00:05Z"), "s2" to at("09:00:01Z"), "s3" to at("09:00:02Z")), mergeInvalidates(first, second).lastActivityAt)
+        assertEquals(null, mergeInvalidates(first, second.copy(countsOnly = false)).lastActivityAt)
+    }
+
+    @Test
     fun `merges the newest page into the held messages, oldest first, replacing a message by position`() {
         val held = listOf(buildMessage(1), buildMessage(2), buildMessage(3, "old"))
 
@@ -517,6 +848,7 @@ class ControllerStoreTest {
             "mainConversationId":"c1"}"""
 
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
+        const val S1_CHANGED = """{"_tag":"invalidate","ids":["s1"],"kind":"updated","conversationIds":{"s1":null}}"""
         const val S9_IN_C1_CHANGED = """{"_tag":"invalidate","ids":["s9"],"kind":"updated","conversationIds":{"s9":"c1"}}"""
 
         fun buildChunk(requestId: String, value: String) = """{"_tag":"Chunk","requestId":"$requestId","values":[$value]}"""

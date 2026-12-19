@@ -13,7 +13,7 @@
  */
 import type { Page } from "playwright";
 import { describe, expect, it } from "vitest";
-import { arrangeFleet, chooseMenuItem, openSignedIn, openThread } from "./harness";
+import { arrangeFleet, chooseMenuItem, OFFICE_LINK, openSignedIn, openThread } from "./harness";
 
 /**
  * Returns which face the sidebar shows, as the face switch's selected segment
@@ -87,7 +87,7 @@ describe("the sidebar's faces", () => {
     await page.getByRole("tablist", { name: "Sidebar" }).getByRole("tab", { name: "Work" }).click();
     await expect.poll(() => readSidebarFace(page)).toEqual(ORCHESTRATION_FACE);
 
-    await page.getByRole("link", { name: "Office ⌘⇧O" }).click();
+    await page.getByRole("link", { name: OFFICE_LINK }).click();
     await page.locator(".office").waitFor();
     expect(await readSidebarFace(page)).toEqual(ORCHESTRATION_FACE);
 

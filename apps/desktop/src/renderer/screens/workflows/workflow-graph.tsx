@@ -36,6 +36,7 @@ import "./workflow-graph.css";
 import { isTextField } from "../../app/text-field";
 import { isPrimaryModifierHeld } from "../../app/primary-modifier";
 import type { DesktopPlatform } from "../../../ipc/platform/desktop-platform";
+import { formatAccelerator } from "../../../ipc/menu-accelerators";
 
 /** The space between the drawing and the pane's edges, which `.graph`'s negative margin takes back. */
 const PANE_PADDING = 12;
@@ -548,7 +549,7 @@ export function WorkflowGraph({
             type="button"
             className="icon-btn"
             aria-label="Zoom out"
-            title="Zoom out (⌘−)"
+            title={`Zoom out (${formatAccelerator("CmdOrCtrl+-", platform)})`}
             aria-disabled={scale <= MIN_SCALE || undefined}
             data-unready={scale <= MIN_SCALE || undefined}
             onClick={() => {
@@ -562,7 +563,7 @@ export function WorkflowGraph({
             type="button"
             className="icon-btn"
             aria-label="Zoom in"
-            title="Zoom in (⌘+)"
+            title={`Zoom in (${formatAccelerator("CmdOrCtrl+Plus", platform)})`}
             aria-disabled={scale >= MAX_SCALE || undefined}
             data-unready={scale >= MAX_SCALE || undefined}
             onClick={() => {

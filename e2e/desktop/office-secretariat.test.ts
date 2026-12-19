@@ -38,6 +38,7 @@ import {
   createUserDataDirForTest,
   keepWindowOnTop,
   launchForTest,
+  OFFICE_LINK,
   openSignedIn,
   readNewestSession,
   signInAndReadToken,
@@ -154,7 +155,7 @@ async function readAssistantRows(page: Page): Promise<Array<string | null>> {
  */
 async function openOffice(page: Page): Promise<void> {
   await expect.poll(() => readAssistantRows(page)).toEqual(SECRETARIAT_ROWS);
-  await page.getByRole("link", { name: "Office ⌘⇧O" }).click();
+  await page.getByRole("link", { name: OFFICE_LINK }).click();
   await page.locator(".office").waitFor();
 }
 
