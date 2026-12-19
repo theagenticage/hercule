@@ -273,14 +273,22 @@ describe("the message list", () => {
 
   it("keeps following a streaming reply when Page Up goes to a field or an output inside a block", async () => {
     const page = await openList();
+    // The field and the output sit at the foot of the block that grows, so they
+    // stay in view however many frames the reply grows before the focus moves
+    // to the field. A field above the view would make the focus scroll the list
+    // up to reveal it, which lets go of the bottom on purpose.
     await page.evaluate(() => {
-      const block = document.querySelector('[data-block="39"]')!;
-      block.append(Object.assign(document.createElement("input"), { ariaLabel: "Answer" }));
+      const block = document.querySelector<HTMLElement>('[data-block="39"]')!;
+      const foot = document.createElement("div");
+      foot.style.cssText = "position: absolute; inset: auto 0 0 0";
+      foot.append(Object.assign(document.createElement("input"), { ariaLabel: "Answer" }));
       const output = document.createElement("div");
       output.dataset.output = "";
       output.style.cssText = "height: 60px; overflow-y: auto";
       output.append(Object.assign(document.createElement("div"), { style: "height: 400px" }));
-      block.append(output);
+      foot.append(output);
+      block.style.position = "relative";
+      block.append(foot);
       output.scrollTop = output.scrollHeight;
     });
     // A click in the output makes it the box the keyboard scrolls, with nothing focused.

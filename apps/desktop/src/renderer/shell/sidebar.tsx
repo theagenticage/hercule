@@ -11,13 +11,16 @@ import {
 } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import {
+  countHiddenRows,
+  decideShownProjects,
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,
+  narrowRowsByProject,
   planArchiveAll,
   type ArchivePlan,
   readSidebarPreferences,
 } from "@hercule/client-core";
-import { Link, useMatch, useRouteContext } from "@tanstack/react-router";
+import { useMatch, useRouteContext } from "@tanstack/react-router";
 import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
@@ -30,27 +33,27 @@ import { useSendOnChange } from "../app/send-on-change";
 import { useOpenSessionId, useSessionPresentation } from "../app/session-presentation";
 import { useWaiting, useWaitingRunSessions } from "../app/waiting";
 import { ComposeIcon } from "../icons/compose";
-import { OfficeIcon } from "../icons/office";
 import { SearchIcon } from "../icons/search";
 import { SidebarIcon } from "../icons/sidebar";
 import { ArchiveDialog } from "../screens/archive-dialog";
 import { ArrangeMenu } from "./arrange-menu";
 import { AssistantsSection } from "./assistants-section";
 import { DoneToastHost } from "./done-toast";
-import { FaceSwitch } from "./face-switch";
 import { LazyProjectProfileMenu } from "./lazy-project-profile-menu";
-import { showSidebarFace, useSidebarFace } from "../app/sidebar-face";
+import { useSidebarFace } from "../app/sidebar-face";
+import { useSidebarZoom } from "../app/sidebar-zoom";
 import { LazySessionRowMenu } from "./lazy-session-row-menu";
+import { ProjectsStrip } from "./projects-strip";
 import { buildSidebar, listGoMenuItems, type SectionKey } from "./sidebar-items";
 import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
+import { SidebarRail } from "./sidebar-rail";
 import { SystemSection } from "./system-section";
 import { useHeldSidebarItems } from "./use-held-sidebar-items";
 import { useSaveSidebarPreferences } from "./use-save-sidebar-preferences";
 import { toggleSidebar } from "./use-sidebar-layout";
 import { WorkSection } from "./work-section";
 import "./sidebar.css";
-import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
 
 /** The plan used while nothing asks for the real one: no row, so nothing is archived. */
 const NO_ARCHIVE_PLAN: ArchivePlan = { rows: [], skippedWorking: 0, leftOver: 0 };
@@ -60,13 +63,20 @@ const NO_ARCHIVE_PLAN: ArchivePlan = { rows: [], skippedWorking: 0, leftOver: 0 
  *
  * - the top strip, where macOS draws the window's traffic lights, with the
  *   Hide the sidebar button;
- * - the face switch, Threads | Work;
- * - one row of actions: New thread, which calls `onNewThread`, then Search,
- *   the Office and Arrange threads as square icon buttons, where the book
- *   draws New thread and Search as two rows and has no Office button.
- *   Arrange threads is on the threads face only. It opens the menu of the
- *   grouping and of which rows show (`ArrangeMenu`), saved as the user's
- *   settings;
+ * - the rail along the left edge, on both faces (`SidebarRail`): the Work
+ *   and Threads tiles, which choose the face, then the tiles the user pinned.
+ *   The book has no rail; it draws a face switch, Threads | Work, which the
+ *   rail replaced;
+ * - one row of actions: New thread, which calls `onNewThread`, then Search
+ *   and Arrange threads as square icon buttons, where the book draws New
+ *   thread and Search as two rows. Arrange threads is on the threads face
+ *   only. It opens the menu of the grouping, of which rows show and of which
+ *   projects show (`ArrangeMenu`), saved as the user's settings;
+ * - on the threads face, while it shows only some projects, the strip that
+ *   names them and says how many threads it hides (`ProjectsStrip`). The
+ *   saved Projects filter decides which projects show, unless a project's
+ *   rail tile zooms in on that one project (`useSidebarZoom`). Waiting on you
+ *   is never narrowed;
  * - the list: Waiting on you, with the threads and the assistants that wait
  *   on the user, then the face's own rows.
  *   - On the threads face, the user's grouping
@@ -99,15 +109,14 @@ const NO_ARCHIVE_PLAN: ArchivePlan = { rows: [], skippedWorking: 0, leftOver: 0 
  * and marks, a row that arrives or leaves, Done, a choice in the menu, a
  * fold.
  *
- * The face (`useSidebarFace`) follows the screen, and the switch, View ›
+ * The face (`useSidebarFace`) follows the screen, and the rail, View ›
  * Threads and View › Work in the menu and the palette change it without
  * leaving the screen.
  *
  * Search calls `onSearch`, which opens the command palette. The open thread
  * is marked in the list by its
- * links, which the router marks as the current page. The Office button is
- * marked the same way while the Office is open, and the Settings button
- * while Settings is open.
+ * links, which the router marks as the current page. The Settings button is
+ * marked the same way while Settings is open.
  *
  * A group's row opens the session last open in the group, else its lead.
  * Which groups are unfolded, and which session was last open in each, are
@@ -150,6 +159,14 @@ export const Sidebar = memo(function Sidebar({
     ...settingsQuery(client),
     select: (settings) => readSidebarPreferences(settings.user),
   });
+  // The projects the thread rows are narrowed to: the rail's zoom, else the
+  // Projects filter, or `null` for every project.
+  const zoom = useSidebarZoom();
+  const shownProjects = decideShownProjects(
+    preferences.projects,
+    zoom,
+    presentation.listedProjectIds,
+  );
   const assistantRows = useAssistantRows();
   const waiting = useWaiting();
   const waitingRunSessions = useWaitingRunSessions();
@@ -267,11 +284,15 @@ export const Sidebar = memo(function Sidebar({
 
   // What "Archive all" archives, worked out once for the items and the dialog, and only while
   // the Done shelf is open (its heading shows the button) or the confirmation is: it filters and
-  // sorts all Done history, which a turn ending must not redo for a closed shelf.
+  // sorts all Done history, which a turn ending must not redo for a closed shelf. It archives only
+  // the rows of the projects shown, so a row the user cannot see is never archived.
   const needsArchiveAllPlan = doneShelfLimit !== null || archiving !== null;
   const archiveAllPlan = useMemo(
-    () => (needsArchiveAllPlan ? planArchiveAll(presentation.groupRows) : NO_ARCHIVE_PLAN),
-    [needsArchiveAllPlan, presentation.groupRows],
+    () =>
+      needsArchiveAllPlan
+        ? planArchiveAll(narrowRowsByProject(presentation.groupRows, shownProjects, selectedId))
+        : NO_ARCHIVE_PLAN,
+    [needsArchiveAllPlan, presentation.groupRows, shownProjects, selectedId],
   );
   // The rows the confirmation asks about are read from the sidebar's rows as they are now, so a
   // row that changes while the dialog is open changes the dialog. It closes once none are left,
@@ -305,6 +326,7 @@ export const Sidebar = memo(function Sidebar({
     quietShown,
     lastOpen,
     preferences,
+    shownProjects,
   });
   // The row of a group opens the session last open in it, however that was
   // opened. The row already opens the open session while the group holds it,
@@ -360,6 +382,7 @@ export const Sidebar = memo(function Sidebar({
   );
   return (
     <aside className="side">
+      <SidebarRail face={face} listId={listId} />
       <div className="side-top">
         <button
           type="button"
@@ -370,7 +393,6 @@ export const Sidebar = memo(function Sidebar({
           <SidebarIcon />
         </button>
       </div>
-      <FaceSwitch face={face} onChange={showSidebarFace} listId={listId} />
       {/* The space between a row's text and its key cap keeps the row's name
           "New thread ⌘N", not "New thread⌘N". A row is a flex box, which
           draws no space between its items, so the layout is the book's. The
@@ -390,18 +412,18 @@ export const Sidebar = memo(function Sidebar({
         >
           <SearchIcon />
         </button>
-        {/* On a Mac the tooltip keeps the order it was drawn with, ⌘⇧O,
-            though the menu writes ⇧⌘O. */}
-        <Link
-          to="/office"
-          className="icon-btn"
-          title={`Office ${bridge.platform === "mac" ? "⌘⇧O" : formatAccelerator(MENU_ACCELERATORS.openOffice, bridge.platform)}`}
-          activeProps={SELECTED_LINK_PROPS}
-        >
-          <OfficeIcon />
-        </Link>
         {face === "threads" && <ArrangeMenu preferences={preferences} onChoose={savePreferences} />}
       </div>
+      {face === "threads" && shownProjects !== null && (
+        <ProjectsStrip
+          shownProjects={shownProjects}
+          hidden={countHiddenRows(presentation.groupRows, shownProjects, selectedId)}
+          isZoomed={zoom !== null && shownProjects.size === 1 && shownProjects.has(zoom.projectId)}
+          hasFilter={
+            decideShownProjects(preferences.projects, null, presentation.listedProjectIds) !== null
+          }
+        />
+      )}
       {/* One list for both faces, so a focused row both faces show, such as
           a Waiting on you row, keeps its focus when the face changes. */}
       <SidebarList
@@ -420,7 +442,11 @@ export const Sidebar = memo(function Sidebar({
         ) : (
           items.length === 0 &&
           (preferences.show === "all" ? (
-            <p className="side-empty">No threads yet</p>
+            // A narrowing to projects says so in the strip over the list,
+            // with the way back.
+            <p className="side-empty">
+              {shownProjects === null ? "No threads yet" : "No threads here"}
+            </p>
           ) : (
             // A filter that hides every thread is the state the filter aims
             // for, so the list says so, and offers the way back.

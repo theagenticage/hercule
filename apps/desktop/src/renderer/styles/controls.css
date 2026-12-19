@@ -325,7 +325,7 @@
    The track's edge is the quiet chrome divider, not `--control-edge`: a 3:1
    edge made a segmented control louder than the content around it, and the
    selected segment's raised puck already tells the segments apart. Every
-   segmented control draws the same track, the sidebar's face switch too. */
+   segmented control draws the same track. */
 .seg {
   display: inline-flex;
   padding: 2px;

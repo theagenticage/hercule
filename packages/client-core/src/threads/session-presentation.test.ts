@@ -130,7 +130,14 @@ const select = (
     unfolded: new Set(),
     quietShown: new Set(),
     lastOpen: new Map(),
-    preferences: { grouping: "project", show: "all", workingOpen: false, snoozedOpen: false },
+    preferences: {
+      grouping: "project",
+      show: "all",
+      workingOpen: false,
+      snoozedOpen: false,
+      projects: [],
+    },
+    shownProjects: null,
     ...choices,
   });
   if (view.body.grouping !== "project") throw new Error("These tests group by project.");

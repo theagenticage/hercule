@@ -37,11 +37,14 @@ export interface Rect {
   readonly height: number;
 }
 
-/** The sidebar's region of the window, in CSS pixels: its 272 px column, the full height. */
-export const SIDEBAR_REGION: Rect = { x: 0, y: 0, width: 272, height: HEIGHT };
+/**
+ * The sidebar's region of the window, in CSS pixels: its 316 px column, the
+ * rail's 44 px and the list's 272 px, the full height.
+ */
+export const SIDEBAR_REGION: Rect = { x: 0, y: 0, width: 316, height: HEIGHT };
 
 /** The main pane's region of the window, in CSS pixels: everything right of the sidebar, the full height. */
-export const MAIN_PANE_REGION: Rect = { x: 272, y: 0, width: WIDTH - 272, height: HEIGHT };
+export const MAIN_PANE_REGION: Rect = { x: 316, y: 0, width: WIDTH - 316, height: HEIGHT };
 
 /**
  * Opens `url` in a hidden window with a 1440 × 900 content area, which

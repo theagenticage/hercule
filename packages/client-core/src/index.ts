@@ -978,10 +978,24 @@ export {
 } from "./threads/snooze";
 export { canMarkUnread, decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
+  countHiddenRows,
   DEFAULT_SIDEBAR_PREFERENCES,
+  decideShownProjects,
+  narrowRowsByProject,
   readSidebarPreferences,
+  type ProjectZoom,
   type SidebarPreferences,
 } from "./threads/sidebar-order";
+export {
+  abbreviateProjectName,
+  countRowsByProject,
+  decideRailTiles,
+  moveRailTile,
+  pickProjectRailTile,
+  readRailTile,
+  toggleRailTile,
+  type ProjectRowCounts,
+} from "./threads/sidebar-rail";
 export {
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,

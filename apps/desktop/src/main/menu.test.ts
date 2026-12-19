@@ -37,7 +37,7 @@ const findMenuItem = (menuBar: MenuTemplate, name: string, label: string) =>
 
 /**
  * Returns whether each item only a signed-in user can choose is enabled in
- * `menuBar`: Settings…, Sign Out, New Thread, View's Threads, Work, Toggle
+ * `menuBar`: Settings…, Sign Out, New Thread, View's Work, Threads, Toggle
  * Sidebar, Maximize Side Pane and Toggle Changes, Search…, Office, Inbox and
  * Workflows, in that order.
  */
@@ -46,8 +46,8 @@ const readSignedInItemsEnabled = (menuBar: MenuTemplate): Array<boolean | undefi
     findMenuItem(menuBar, "appMenu", "Settings…"),
     findMenuItem(menuBar, "appMenu", "Sign Out"),
     findMenuItem(menuBar, "File", "New Thread"),
-    findMenuItem(menuBar, "View", "Threads"),
     findMenuItem(menuBar, "View", "Work"),
+    findMenuItem(menuBar, "View", "Threads"),
     findMenuItem(menuBar, "View", "Toggle Sidebar"),
     findMenuItem(menuBar, "View", "Maximize Side Pane"),
     findMenuItem(menuBar, "View", "Toggle Changes"),
@@ -153,8 +153,8 @@ describe("MainMenu", () => {
       ["File", "close", "CmdOrCtrl+W"],
       ["Edit", "Undo", "CmdOrCtrl+Z"],
       ["Edit", "Redo", "Shift+CmdOrCtrl+Z"],
-      ["View", "Threads", "Alt+CmdOrCtrl+1"],
-      ["View", "Work", "Alt+CmdOrCtrl+2"],
+      ["View", "Work", "Alt+CmdOrCtrl+1"],
+      ["View", "Threads", "Alt+CmdOrCtrl+2"],
       ["View", "Toggle Sidebar", "CmdOrCtrl+B"],
       ["View", "Maximize Side Pane", "CmdOrCtrl+Shift+M"],
       ["View", "Toggle Changes", "CmdOrCtrl+Shift+D"],
@@ -206,8 +206,8 @@ describe("MainMenu", () => {
       ["appMenu", "Settings…", "openSettings"],
       ["appMenu", "Sign Out", "signOut"],
       ["File", "New Thread", "newThread"],
-      ["View", "Threads", "showThreadsFace"],
       ["View", "Work", "showOrchestrationFace"],
+      ["View", "Threads", "showThreadsFace"],
       ["View", "Toggle Sidebar", "toggleSidebar"],
       ["View", "Maximize Side Pane", "toggleSidePaneMaximized"],
       ["View", "Toggle Changes", "toggleChanges"],
@@ -281,8 +281,8 @@ describe("MainMenu", () => {
   it("adds Reload and Toggle Developer Tools to View in development", async () => {
     const items = listMenuItems(await readFirstMenuBar(true), "View");
     expect(items.map((item) => item.label ?? item.role ?? item.type)).toEqual([
-      "Threads",
       "Work",
+      "Threads",
       "separator",
       "Toggle Sidebar",
       "Maximize Side Pane",

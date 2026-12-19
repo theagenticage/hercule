@@ -1,7 +1,7 @@
 /**
  * Tests the sidebar's failed-run dot as the signed-in app renders it: the dot
- * on the Overview row in the Hercule face and on the Work segment in the
- * Threads face, what each opens, that the word on the segment still only
+ * on the Overview row in the Hercule face and on the rail's Work tile in the
+ * Threads face, that the Overview row opens what failed while the tile only
  * changes the face, and that the dot follows the controller's answer after a
  * push and after a reconnect.
  */
@@ -60,12 +60,12 @@ const startApp = async (hasFailedRun: () => boolean, path = "/") => {
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
     { path },
   );
-  await screen.findByRole("tablist", { name: "Sidebar" });
+  await screen.findByRole("navigation", { name: "Rail" });
   return { calls, ...app };
 };
 
-const getSegment = (name: "Threads" | "Work"): HTMLElement =>
-  within(screen.getByRole("tablist", { name: "Sidebar" })).getByRole("tab", { name });
+const getTile = (name: string): HTMLElement =>
+  within(screen.getByRole("navigation", { name: "Rail" })).getByRole("button", { name });
 
 /** Returns the Overview row, once the Hercule face is showing. */
 const getOverviewRow = (): HTMLElement =>
@@ -73,14 +73,15 @@ const getOverviewRow = (): HTMLElement =>
     name: /^Overview/,
   });
 
-const SEGMENT_DOT = { name: "A run failed. Open Work filtered to Failed." };
+/** The name of the Work tile while it carries the dot. */
+const WORK_WITH_DOT = "Work, a run failed";
 
 describe("the failed-run dot", () => {
   it("shows no dot when no run has failed and opens Overview unfiltered", async () => {
     const { router } = await startApp(() => false, `/threads/${FIXTURE_THREAD_IDS.flaky}`);
-    expect(screen.queryByRole("button", SEGMENT_DOT)).toBeNull();
+    expect(getTile("Work").getAttribute("aria-label")).toBe("Work");
 
-    await userEvent.click(getSegment("Work"));
+    await userEvent.click(getTile("Work"));
     expect(getOverviewRow().getAttribute("aria-label")).toBeNull();
 
     await userEvent.click(getOverviewRow());
@@ -93,25 +94,17 @@ describe("the failed-run dot", () => {
     expect(screen.queryByRole("button", { name: "Remove filter Failed" })).toBeNull();
   });
 
-  it("shows the dot beside the Work tab on Threads, switches face on tab click, and opens Work filtered to Failed on dot click", async () => {
+  it("shows the dot on the Work tile on Threads, switches face on the tile, and opens Work filtered to Failed from Overview", async () => {
     const { router } = await startApp(() => true, `/threads/${FIXTURE_THREAD_IDS.flaky}`);
+    expect(await screen.findByRole("button", { name: WORK_WITH_DOT })).toBeTruthy();
 
-    const dot = await screen.findByRole("button", SEGMENT_DOT);
-    expect(getSegment("Work").contains(dot)).toBe(false);
-    expect(
-      within(screen.getByRole("tablist", { name: "Sidebar" })).queryByRole("button"),
-    ).toBeNull();
-
-    // Clicking the Work tab switches face without navigating, moving the indicator to Overview.
-    await userEvent.click(getSegment("Work"));
+    // The Work tile switches face without navigating, and the dot moves to Overview.
+    await userEvent.click(getTile(WORK_WITH_DOT));
     expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.flaky}`);
-    expect(getSegment("Work").getAttribute("aria-selected")).toBe("true");
-    expect(screen.queryByRole("button", SEGMENT_DOT)).toBeNull();
+    expect(getTile("Work").getAttribute("aria-pressed")).toBe("true");
     expect(getOverviewRow().getAttribute("aria-label")).toBe("Overview, a run failed");
 
-    // Switching back to Threads and clicking the segment dot navigates to Work filtered to Failed.
-    await userEvent.click(getSegment("Threads"));
-    await userEvent.click(await screen.findByRole("button", SEGMENT_DOT));
+    await userEvent.click(getOverviewRow());
     expect(await screen.findByRole("button", { name: "Remove filter Failed" })).toBeTruthy();
     expect(router.state.location.pathname).toBe("/work");
     expect(getOverviewRow().getAttribute("aria-current")).toBe("page");
@@ -120,7 +113,7 @@ describe("the failed-run dot", () => {
   it("opens Work filtered to Failed from Overview even when Office was last used, and clears the search param", async () => {
     localStorage.setItem(`overview-view:${CONTROLLER_URL}`, "office");
     const { router } = await startApp(() => true, `/threads/${FIXTURE_THREAD_IDS.flaky}`);
-    await userEvent.click(getSegment("Work"));
+    await userEvent.click(getTile(WORK_WITH_DOT));
 
     await userEvent.click(getOverviewRow());
 
@@ -141,20 +134,18 @@ describe("the failed-run dot", () => {
     let hasFailedRun = false;
     const { live } = await startApp(() => hasFailedRun, `/threads/${FIXTURE_THREAD_IDS.flaky}`);
     await live.waitForFirstPushes();
-    expect(screen.queryByRole("button", SEGMENT_DOT)).toBeNull();
+    expect(getTile("Work")).toBeTruthy();
 
     hasFailedRun = true;
     live.pushInvalidation("task", [FAILED_CARD_ID]);
-    expect(await screen.findByRole("button", SEGMENT_DOT)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: WORK_WITH_DOT })).toBeTruthy();
 
     hasFailedRun = false;
     live.pushInvalidation("task", [FAILED_CARD_ID]);
-    await waitFor(() => {
-      expect(screen.queryByRole("button", SEGMENT_DOT)).toBeNull();
-    });
+    expect(await screen.findByRole("button", { name: "Work" })).toBeTruthy();
 
     hasFailedRun = true;
     live.drop();
-    expect(await screen.findByRole("button", SEGMENT_DOT)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: WORK_WITH_DOT })).toBeTruthy();
   });
 });

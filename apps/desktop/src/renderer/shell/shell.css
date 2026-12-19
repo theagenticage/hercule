@@ -29,17 +29,21 @@
 }
 
 /* The sidebar's box: the column's width, which it clips the sidebar to. The
-   width drawn is `--sidebar-w` kept between 232px and 420px, and narrow
-   enough to leave the main pane 520px, as `fitSidebarWidth` in client-core
-   keeps it. When the window is too narrow for both minimums, the sidebar's
-   minimum wins, as `clamp` lets it.
+   width drawn is `--sidebar-w` kept between 232px and 420px, plus the
+   rail's 44px, and narrow enough to leave the main pane 520px, as
+   `fitSidebarWidth` in client-core keeps it: the user sizes the list, and
+   the rail comes on top. When the window is too narrow for the minimums,
+   the sidebar's minimum wins, as `clamp` lets it.
 
    `data-sidebar-box` on the shell is the state the box is drawn in. It
    follows the sidebar's state, `data-sidebar`, one frame late; see `Shell`.
 
    Only showing and hiding the sidebar slide the box's width: open over
    --dur-3, shut over --dur-2, and from wherever it is when the user changes
-   their mind halfway. A drag or a key resizes it at once.
+   their mind halfway. A drag or a key resizes it at once, and so does a
+   resize of the window, which changes the width the box may take: the
+   width transitions only while `data-sliding` is on the shell, which the
+   shell sets for one slide; see `Shell`.
 
    The sidebar sits in the box's one grid column, which keeps the full width
    while the box narrows, and its right edge stays on the box's right edge.
@@ -59,12 +63,14 @@
    cost about 2 ms in one frame with 500 threads. */
 .side-slot {
   display: grid;
-  grid-template-columns: clamp(232px, var(--sidebar-w), min(420px, 100vw - 520px));
+  grid-template-columns: calc(clamp(232px, var(--sidebar-w), min(420px, 100vw - 564px)) + 44px);
   justify-content: unsafe end;
-  width: clamp(232px, var(--sidebar-w), min(420px, 100vw - 520px));
+  width: calc(clamp(232px, var(--sidebar-w), min(420px, 100vw - 564px)) + 44px);
   min-height: 0;
   overflow: hidden;
   contain: paint;
+}
+.app[data-sliding] .side-slot {
   transition: width var(--dur-3) var(--ease-out);
 }
 .side-slot > .side {
@@ -72,6 +78,8 @@
 }
 .app[data-sidebar-box="closed"] .side-slot {
   width: 0;
+}
+.app[data-sliding][data-sidebar-box="closed"] .side-slot {
   transition-duration: var(--dur-2);
 }
 .app[data-sidebar-box="closed"] .side-slot > .side {
@@ -178,7 +186,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: calc(clamp(232px, var(--sidebar-w), min(420px, 100vw - 520px)) - 4px);
+  left: calc(clamp(232px, var(--sidebar-w), min(420px, 100vw - 564px)) + 40px);
   width: 8px;
   cursor: col-resize;
   outline: none;

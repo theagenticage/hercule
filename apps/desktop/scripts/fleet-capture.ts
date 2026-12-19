@@ -4,7 +4,7 @@
  *
  * For each of the six themes it opens one hidden 1440 × 900 window at a time
  * on the Fleet specimen (specimens/fleet.tsx), brings the state about, and
- * captures the main pane's region (x 272-1440, the full height), written to
+ * captures the main pane's region (x 316-1440, the full height), written to
  * out/fleet/<theme>-<state>.png. The states:
  *
  * - `machine-recent`: atlas's page scrolled to its Recent section;

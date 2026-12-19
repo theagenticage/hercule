@@ -34,8 +34,8 @@ describe("the sidebar's layout", () => {
     ["a width within the limits", 300, 1440, 300],
     ["a width under the minimum", 200, 1440, MIN_SIDEBAR_WIDTH],
     ["a width over the maximum", 600, 1440, MAX_SIDEBAR_WIDTH],
-    ["a width that leaves the main pane less than its minimum", 400, 860, 340],
-    ["a width in the narrowest window the app allows, 800", 400, 800, 280],
+    ["a width that leaves the main pane less than its minimum", 400, 860, 296],
+    ["a width in the narrowest window the app allows, 800", 400, 800, 236],
     ["a width in a window narrower than both minimums", 400, 700, MIN_SIDEBAR_WIDTH],
   ])("fits %s", (_, width, windowWidth, fitted) => {
     expect(fitSidebarWidth(width, windowWidth)).toBe(fitted);

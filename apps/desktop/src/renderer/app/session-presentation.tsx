@@ -20,8 +20,10 @@ import {
 import { replaceEqualDeep, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useMatch, useRouteContext } from "@tanstack/react-router";
 import {
+  countRowsByProject,
   indexRowMembers,
   prepareSessionPresentation,
+  type ProjectRowCounts,
   type RowMember,
   type SessionPresentation,
 } from "@hercule/client-core";
@@ -46,6 +48,11 @@ const SessionPresentationContext = createContext<SessionPresentation | null>(nul
 
 /** The sidebar's rows by member session, which keeps its identity while equal. */
 const RowMembersContext = createContext<Readonly<Record<string, RowMember>> | null>(null);
+
+/** The counts of the sidebar's rows by project, which keep their identity while equal. */
+const ProjectRowCountsContext = createContext<Readonly<Record<string, ProjectRowCounts>> | null>(
+  null,
+);
 
 /** Holds a function that returns the latest presentation, which keeps its identity. */
 const ReadSessionPresentationContext = createContext<(() => SessionPresentation) | null>(null);
@@ -81,7 +88,8 @@ export function useOpenSessionId(): string | null {
  * It also reads the projects, workspaces and resources again when a session
  * names one the cache does not hold (`useRelatedReads`).
  *
- * It offers the rows' members (`useRowMembers`) beside the presentation. The
+ * It offers the rows' members (`useRowMembers`) and the counts of the rows by
+ * project (`useProjectRowCounts`) beside the presentation. The
  * presentation is prepared again on every session push, but the members only
  * hold strings, so the object keeps its identity until a row's key, title or
  * lead, or a member's label, changes.
@@ -155,11 +163,18 @@ export function SessionPresentationProvider({
   const [shared, setShared] = useState(indexed);
   const rowMembers = replaceEqualDeep(shared, indexed);
   if (rowMembers !== shared) setShared(rowMembers);
+  // The same for the counts by project, so the rail draws again only when a count changes.
+  const counted = useMemo(() => countRowsByProject(presentation.groupRows), [presentation]);
+  const [sharedCounts, setSharedCounts] = useState(counted);
+  const projectRowCounts = replaceEqualDeep(sharedCounts, counted);
+  if (projectRowCounts !== sharedCounts) setSharedCounts(projectRowCounts);
 
   return (
     <ReadSessionPresentationContext value={readLatest}>
       <SessionPresentationContext value={presentation}>
-        <RowMembersContext value={rowMembers}>{children}</RowMembersContext>
+        <RowMembersContext value={rowMembers}>
+          <ProjectRowCountsContext value={projectRowCounts}>{children}</ProjectRowCountsContext>
+        </RowMembersContext>
       </SessionPresentationContext>
     </ReadSessionPresentationContext>
   );
@@ -194,4 +209,16 @@ export function useRowMembers(): Readonly<Record<string, RowMember>> {
   const members = use(RowMembersContext);
   if (members === null) throw new Error("No SessionPresentationProvider above this component");
   return members;
+}
+
+/**
+ * Returns how many of the sidebar's rows each project has, and how many of
+ * them wait on the user, keyed by the project's rail tile (`pickProjectRailTile`). A
+ * component that reads it draws again only when a count changes, not on each
+ * push of a streaming session.
+ */
+export function useProjectRowCounts(): Readonly<Record<string, ProjectRowCounts>> {
+  const counts = use(ProjectRowCountsContext);
+  if (counts === null) throw new Error("No SessionPresentationProvider above this component");
+  return counts;
 }

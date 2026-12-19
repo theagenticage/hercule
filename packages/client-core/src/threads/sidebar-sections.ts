@@ -52,6 +52,7 @@ import type { SessionPresentation } from "./session-presentation";
 import { isRowSnoozed } from "./snooze";
 import {
   filterRowsByShow,
+  narrowRowsByProject,
   orderByTier,
   orderUnreadFirst,
   type SidebarPreferences,
@@ -108,6 +109,11 @@ export interface SidebarChoices {
   readonly lastOpen: ReadonlyMap<string, string>;
   /** How the user chose to group and filter the rows. */
   readonly preferences: SidebarPreferences;
+  /**
+   * The projects the thread rows are narrowed to, as `decideShownProjects`
+   * returns them, or `null` for every project. Waiting on you is never narrowed.
+   */
+  readonly shownProjects: ReadonlySet<string | null> | null;
 }
 
 /** One line of an unfolded row: a session, or the "n quiet" line that stands for several. */
@@ -537,7 +543,8 @@ export const selectSidebar = (
     preferences,
     unreadLatchId,
   } = choices;
-  const { groupRows, seatedIds } = presentation;
+  const { seatedIds } = presentation;
+  const groupRows = narrowRowsByProject(presentation.groupRows, choices.shownProjects, selectedId);
   const openRow =
     selectedId === null
       ? undefined

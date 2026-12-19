@@ -30,7 +30,10 @@ tester.run("transition-properties", transitionProperties, {
     placeInFile("styles/a.css", ".a { transition: none; }"),
     placeInFile("styles/a.css", ".a { transition-property: color, transform; }"),
     // The shell's sidebar box is allowed to transition its width, in its own file only.
-    placeInFile("shell/shell.css", ".side-slot { transition: width var(--dur-3); }"),
+    placeInFile(
+      "shell/shell.css",
+      ".app[data-sliding] .side-slot { transition: width var(--dur-3); }",
+    ),
     // `filter` belongs to the desk, the Work board and the Inbox.
     placeInFile("screens/desk/card.css", ".a { transition: filter var(--m-base); }"),
     placeInFile("screens/inbox/x.css", ".a { transition-property: rotate; }"),
@@ -77,12 +80,18 @@ tester.run("transition-properties", transitionProperties, {
     },
     {
       // The allowlist names a rule and a file; the same rule in another file is refused.
-      ...placeInFile("styles/a.css", ".side-slot { transition: width var(--dur-3); }"),
+      ...placeInFile(
+        "styles/a.css",
+        ".app[data-sliding] .side-slot { transition: width var(--dur-3); }",
+      ),
       errors: [buildRefusedCase("width")],
     },
     {
       // The allowlist covers its property only, not the rule's other properties.
-      ...placeInFile("shell/shell.css", ".side-slot { transition: height var(--dur-3); }"),
+      ...placeInFile(
+        "shell/shell.css",
+        ".app[data-sliding] .side-slot { transition: height var(--dur-3); }",
+      ),
       errors: [buildRefusedCase("height")],
     },
     {

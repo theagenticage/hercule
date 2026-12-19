@@ -3,7 +3,7 @@
  * it through scripts/sheet-server.ts.
  *
  * For each theme, Whitehaven and Orient Express, it opens one hidden
- * 1440 × 900 window at a time and captures the sidebar's region (x 0-272,
+ * 1440 × 900 window at a time and captures the sidebar's region (x 0-316,
  * the full height) of:
  * - each scene of the sidebar states specimen (specimens/sidebar-states.tsx),
  *   written to out/sidebar-states/<theme>-<scene>.png. A scene whose list is

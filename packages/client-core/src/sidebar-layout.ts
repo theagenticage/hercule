@@ -15,6 +15,9 @@ export const MIN_SIDEBAR_WIDTH = 232;
 /** The widest the sidebar may be, in pixels, however wide the window is. */
 export const MAX_SIDEBAR_WIDTH = 420;
 
+/** The width of the rail along the sidebar's left edge, in pixels, which the sidebar has on top of its width. */
+export const SIDEBAR_RAIL_WIDTH = 44;
+
 /**
  * The width below which a drag of the sidebar's edge collapses the sidebar
  * when the pointer is let go, in pixels. Between it and the minimum, the
@@ -39,14 +42,15 @@ export const DEFAULT_SIDEBAR_LAYOUT: SidebarLayout = {
 /**
  * Returns the sidebar's width to draw in a window `windowWidth` wide:
  * `width`, kept between the minimum and the maximum, and narrow enough to
- * leave the main pane `MIN_MAIN_PANE_WIDTH`. The minimum wins over the main
- * pane's room, because the window is never narrower than the two together.
+ * leave the main pane `MIN_MAIN_PANE_WIDTH` beside it and its rail. The
+ * minimum wins over the main pane's room, because the window is never
+ * narrower than the three together.
  */
 export const fitSidebarWidth = (width: number, windowWidth: number): number =>
   Math.round(
     Math.max(
       MIN_SIDEBAR_WIDTH,
-      Math.min(width, MAX_SIDEBAR_WIDTH, windowWidth - MIN_MAIN_PANE_WIDTH),
+      Math.min(width, MAX_SIDEBAR_WIDTH, windowWidth - MIN_MAIN_PANE_WIDTH - SIDEBAR_RAIL_WIDTH),
     ),
   );
 

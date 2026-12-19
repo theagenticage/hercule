@@ -22,6 +22,12 @@ export interface SidebarPreferences {
   readonly workingOpen: boolean;
   /** Whether the Snoozed shelf is unfolded. It starts folded. */
   readonly snoozedOpen: boolean;
+  /**
+   * The projects the thread rows are narrowed to, as saved, `null` for the
+   * threads in no project. Empty, the default, is every project. It may name
+   * a deleted project: `decideShownProjects` drops those.
+   */
+  readonly projects: readonly (string | null)[];
 }
 
 /** The sidebar choices of a user who has set none. This is the only place the defaults are written. */
@@ -30,6 +36,7 @@ export const DEFAULT_SIDEBAR_PREFERENCES: SidebarPreferences = {
   show: "all",
   workingOpen: false,
   snoozedOpen: false,
+  projects: [],
 };
 
 /** Returns the sidebar choices in the user settings, with the default for each one that is unset. */
@@ -38,6 +45,7 @@ export const readSidebarPreferences = (user: SettingsState["user"]): SidebarPref
   show: user["ui.sidebar.show"] ?? DEFAULT_SIDEBAR_PREFERENCES.show,
   workingOpen: user["ui.sidebar.workingOpen"] ?? DEFAULT_SIDEBAR_PREFERENCES.workingOpen,
   snoozedOpen: user["ui.sidebar.snoozedOpen"] ?? DEFAULT_SIDEBAR_PREFERENCES.snoozedOpen,
+  projects: user["ui.sidebar.projects"] ?? DEFAULT_SIDEBAR_PREFERENCES.projects,
 });
 
 const TIER_RANK: Readonly<Record<AttentionTier, number>> = {
@@ -106,3 +114,66 @@ export const filterRowsByShow = (
           ? tier !== "working"
           : tier === "waiting" || tier === "unread";
       });
+
+/** The project the rail zoomed the sidebar in on: its id, or `null` for the threads in no project. */
+export interface ProjectZoom {
+  readonly projectId: string | null;
+}
+
+/**
+ * Returns the projects the sidebar's thread rows are narrowed to, `null` among
+ * them for the threads in no project, or `null` for every project.
+ *
+ * A zoom shows its one project, whatever the filter holds. Without one, the
+ * filter decides, and an empty filter is every project. A project that no
+ * longer exists (not in `listedProjectIds`) is dropped from both, so a zoom
+ * on it falls back to the filter, and a filter of only such projects shows
+ * every project.
+ */
+export const decideShownProjects = (
+  filter: readonly (string | null)[],
+  zoom: ProjectZoom | null,
+  listedProjectIds: ReadonlySet<string>,
+): ReadonlySet<string | null> | null => {
+  const exists = (projectId: string | null): boolean =>
+    projectId === null || listedProjectIds.has(projectId);
+  if (zoom !== null && exists(zoom.projectId)) return new Set([zoom.projectId]);
+  const shown = new Set(filter.filter(exists));
+  return shown.size === 0 ? null : shown;
+};
+
+/**
+ * Returns the rows in the projects `shown` holds, in their order, or `rows`
+ * itself when `shown` is `null`. The row that holds the session `selectedId`
+ * always stays, so the thread the user is in never disappears.
+ */
+export const narrowRowsByProject = (
+  rows: readonly GroupRow[],
+  shown: ReadonlySet<string | null> | null,
+  selectedId: string | null,
+): readonly GroupRow[] =>
+  shown === null ? rows : rows.filter((row) => isRowShown(row, shown, selectedId));
+
+const isRowShown = (
+  row: GroupRow,
+  shown: ReadonlySet<string | null>,
+  selectedId: string | null,
+): boolean =>
+  shown.has(row.projectId) || row.members.some((member) => member.sessionId === selectedId);
+
+/**
+ * Returns how many rows not marked Done a narrowing to the projects in
+ * `shown` hides. The open thread's row, which `narrowRowsByProject` keeps,
+ * is not hidden.
+ */
+export const countHiddenRows = (
+  rows: readonly GroupRow[],
+  shown: ReadonlySet<string | null>,
+  selectedId: string | null,
+): number => {
+  let hidden = 0;
+  for (const row of rows) {
+    if (row.doneAt === null && !isRowShown(row, shown, selectedId)) hidden++;
+  }
+  return hidden;
+};

@@ -42,6 +42,7 @@ import {
   type SidebarRecords,
 } from "../app/testing";
 import { showSidebarFace } from "../app/sidebar-face";
+import { setSidebarZoom } from "../app/sidebar-zoom";
 import { acknowledgeInboxArrival } from "../app/inbox-arrival";
 import { buildDraftKey } from "../app/pending-submissions";
 import {
@@ -71,8 +72,9 @@ vi.mock("@hercule/client-core", async (importOriginal) => {
 vi.mock("../office/office-screen", () => ({ OfficeScreen: () => <p>The Office</p> }));
 
 beforeEach(() => {
-  // The face outlives a test, as it outlives a screen in the app.
+  // The face and the zoom outlive a test, as they outlive a screen in the app.
   showSidebarFace("threads");
+  setSidebarZoom(null);
   stubElementSize(272, 800);
 });
 
@@ -274,7 +276,6 @@ describe("the sidebar", () => {
     ).toEqual([
       ["BUTTON", "New thread ⌘N"],
       ["BUTTON", "Search ⌘K"],
-      ["A", "Office ⌘⇧O"],
       ["BUTTON", "Arrange threads"],
     ]);
 
@@ -283,12 +284,7 @@ describe("the sidebar", () => {
     await userEvent.keyboard("{Escape}");
 
     // Open Office -> thread links target /office?session=...
-    const office = screen.getByRole("link", { name: "Office ⌘⇧O" });
-    await userEvent.click(office);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/office");
-    });
-    expect(office.getAttribute("aria-current")).toBe("page");
+    await act(() => router.navigate({ to: "/office" }));
     expect(
       within(nav)
         .getByRole("link", { name: "Rotate the backups key, can't be reached" })
@@ -858,27 +854,49 @@ describe("the sidebar's Done moves", () => {
 });
 
 describe("the sidebar's faces", () => {
-  const getSegment = (name: string | RegExp): HTMLElement =>
-    within(screen.getByRole("tablist", { name: "Sidebar" })).getByRole("tab", { name });
+  const getRail = (): HTMLElement => screen.getByRole("navigation", { name: "Rail" });
+  const getTile = (name: string | RegExp): HTMLElement =>
+    within(getRail()).getByRole("button", { name });
+  // Work and Threads draw pressed while their face shows; a project's tile while the list zooms in on it.
   const readSelectedSegments = (): (string | null)[] =>
-    screen.getAllByRole("tab", { selected: true }).map((segment) => segment.textContent);
+    within(getRail())
+      .getAllByRole("button", { pressed: true })
+      .map((tile) => tile.getAttribute("aria-label"));
 
-  it("switches between Threads and Work via clicks, arrows, and View menu, with proper aria-controls and Arrange visibility", async () => {
+  it("switches between Threads and Work from the rail, its keys and the View menu, with one tab stop, aria-controls and Arrange visibility", async () => {
     const { router, fake } = await startSidebar({ path: `/threads/${FIXTURE_THREAD_IDS.flaky}` });
-    const tablist = screen.getByRole("tablist", { name: "Sidebar" });
     const nav = screen.getByRole("navigation", { name: "Threads" });
     expect(nav.id).not.toBe("");
-    expect(getSegment("Threads").getAttribute("aria-controls")).toBe(nav.id);
-    expect(getSegment("Work").getAttribute("aria-controls")).toBe(nav.id);
+    expect(getTile("Threads").getAttribute("aria-controls")).toBe(nav.id);
+    expect(getTile("Work").getAttribute("aria-controls")).toBe(nav.id);
+    expect(readSelectedSegments()).toEqual(["Threads"]);
     expect(screen.queryByRole("button", { name: "Arrange threads" })).not.toBeNull();
+    expect(
+      [...getRail().querySelectorAll(":scope > button, :scope > a")].map((tile) =>
+        tile.getAttribute("title"),
+      ),
+    ).toEqual([
+      "Work ⌥⌘1",
+      "Threads ⌥⌘2",
+      "webshop, 1 waiting ⌥⌘3",
+      "ops ⌥⌘4",
+      "Inbox ⌥⌘5",
+      "Customize the rail",
+    ]);
 
-    // Arrow keys move focus & selection with roving tabindex.
-    const threadsTab = getSegment("Threads");
-    expect([threadsTab.tabIndex, getSegment("Work").tabIndex]).toEqual([0, -1]);
-    threadsTab.focus();
-    await userEvent.keyboard("{ArrowRight}");
+    // The pressed tile is the rail's one tab stop; the arrow keys move the focus, not the face.
+    const tiles = [...getRail().querySelectorAll<HTMLElement>(":scope > button, :scope > a")];
+    expect(tiles.map((tile) => tile.tabIndex)).toEqual([-1, 0, -1, -1, -1, -1]);
+    getTile("Threads").focus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(getTile("Work"));
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(getTile("Customize the rail"));
+    await userEvent.keyboard("{Home}");
+    expect(document.activeElement).toBe(getTile("Work"));
+    expect(readSelectedSegments()).toEqual(["Threads"]);
+    await userEvent.keyboard("{Enter}");
     expect(readSelectedSegments()).toEqual(["Work"]);
-    expect(document.activeElement).toBe(getSegment("Work"));
     expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.flaky}`);
     expect(screen.queryByRole("button", { name: "Arrange threads" })).toBeNull();
 
@@ -889,16 +907,19 @@ describe("the sidebar's faces", () => {
         .map((h) => h.textContent),
     ).toEqual(["Waiting on you 1", "Work", "System"]);
 
-    // View menu commands switch faces too.
+    // The View menu's commands and ⌥⌘1 to ⌥⌘9 switch faces too.
     fake.sendMenuCommand("showThreadsFace");
     expect(readSelectedSegments()).toEqual(["Threads"]);
     fake.sendMenuCommand("showOrchestrationFace");
     expect(readSelectedSegments()).toEqual(["Work"]);
-    expect(
-      within(tablist)
-        .getAllByRole("tab")
-        .map((s) => s.textContent),
-    ).toEqual(["Threads", "Work"]);
+    await userEvent.keyboard("{Alt>}{Meta>}2{/Meta}{/Alt}");
+    expect(readSelectedSegments()).toEqual(["Threads"]);
+    await userEvent.keyboard("{Alt>}{Meta>}5{/Meta}{/Alt}");
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/inbox");
+    });
+    await userEvent.keyboard("{Alt>}{Meta>}1{/Meta}{/Alt}");
+    expect(readSelectedSegments()).toEqual(["Work"]);
   });
 
   it("links Work and System screens, respects Overview last-view preference, and marks active routes", async () => {
@@ -907,7 +928,7 @@ describe("the sidebar's faces", () => {
       handlers: buildDiscussionsWikiHandlers(),
     });
     await live.waitForFirstPushes();
-    await userEvent.click(getSegment("Work"));
+    await userEvent.click(getTile("Work"));
     const nav = screen.getByRole("navigation", { name: "Work" });
     const work = within(nav).getByRole("heading", { name: "Work" }).closest("section")!;
     expect(
@@ -960,7 +981,7 @@ describe("the sidebar's faces", () => {
   it("opens the Office from Overview when the Office was the view used last", async () => {
     localStorage.setItem(`overview-view:${CONTROLLER_URL}`, "office");
     const { router } = await startSidebar({ path: `/threads/${FIXTURE_THREAD_IDS.flaky}` });
-    await userEvent.click(getSegment("Work"));
+    await userEvent.click(getTile("Work"));
     const nav = screen.getByRole("navigation", { name: "Work" });
 
     await userEvent.click(within(nav).getByRole("link", { name: "Overview" }));
@@ -972,7 +993,7 @@ describe("the sidebar's faces", () => {
     );
   });
 
-  it("shows Work segment and Inbox waiting counts, updates live on signal push, and tracks arrival acknowledgement", async () => {
+  it("shows the Inbox's waiting count on its tile and row, updates it live on a signal push, and tracks arrival acknowledgement", async () => {
     const INBOX_COUNT_ROUTE = "GET /api/v1/external-entities/inbox/count";
     let counts = { waiting: 0, newestArrival: 0 };
     acknowledgeInboxArrival(CONTROLLER_URL, "rogier", 4);
@@ -981,17 +1002,18 @@ describe("the sidebar's faces", () => {
     });
     await live.waitForFirstPushes();
 
-    // At 0 waiting, no count label.
-    expect(getSegment("Work").getAttribute("aria-label")).toBeNull();
+    // At 0 waiting, no count.
+    expect(within(getRail()).getByRole("link", { name: "Inbox" })).toBeTruthy();
 
-    // Live signal push updates waiting count and shows arrival dot.
+    // A live signal push updates the count, which the Inbox's tile carries while it has one.
     counts = { waiting: 3, newestArrival: 5 };
     act(() => {
       live.pushInvalidation("signal", []);
     });
-    expect(await screen.findByRole("tab", { name: "Work, 3 waiting" })).toBeTruthy();
+    expect(await within(getRail()).findByRole("link", { name: "Inbox, 3 waiting" })).toBeTruthy();
+    expect(getTile("Work").getAttribute("aria-label")).toBe("Work");
 
-    await userEvent.click(getSegment("Work, 3 waiting"));
+    await userEvent.click(getTile("Work"));
     const nav = screen.getByRole("navigation", { name: "Work" });
     const inbox = within(nav).getByRole("link", { name: /^Inbox/ });
     expect(inbox.getAttribute("aria-label")).toBe("Inbox, 3 waiting, something new");
@@ -1035,7 +1057,7 @@ describe("the sidebar's faces", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 
     await act(() => vi.advanceTimersByTimeAsync(6 * 60_000));
-    fireEvent.click(getSegment("Work"));
+    fireEvent.click(getTile("Work"));
     const nav = screen.getByRole("navigation", { name: "Work" });
     expect(
       within(within(nav).getByRole("link", { name: /Connections/ })).getByRole("img", {
@@ -1061,7 +1083,7 @@ describe("the sidebar's faces", () => {
     expect(readSelectedSegments()).toEqual(["Threads"]);
 
     const sentBefore = fake.goMenus.length;
-    await userEvent.click(getSegment("Work"));
+    await userEvent.click(getTile("Work"));
     expect(fake.goMenus).toHaveLength(sentBefore);
 
     // Go menu still updates on live thread arrival while on Work face.
@@ -1094,7 +1116,7 @@ describe("the sidebar's faces", () => {
     );
 
     // Opening a new Draft Thread from Work also switches to Threads.
-    await userEvent.click(getSegment("Work"));
+    await userEvent.click(getTile("Work"));
     await act(() =>
       router.navigate({ to: "/", search: { project: SINGLE_THREADS_FIXTURE.projects[0]!.id } }),
     );

@@ -81,7 +81,9 @@ describe("the sidebar's layout", () => {
     await startShell("linux");
 
     expect(screen.getByRole("button", { name: "New thread Ctrl+N" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Office Ctrl+Shift+O" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Work" }).getAttribute("title")).toBe(
+      "Work Ctrl+Alt+1",
+    );
     await userEvent.click(screen.getByRole("button", { name: "Hide the sidebar Ctrl+B" }));
     expect(screen.getByRole("button", { name: "Show the sidebar Ctrl+B" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("⌘");

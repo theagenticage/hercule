@@ -208,22 +208,48 @@ window.AnimationEvent = class extends Event {
  * jsdom has no popover API. The sidebar's card of thread details shows and
  * hides itself with `togglePopover`, and a menu item closes its menu with
  * `hidePopover`, so a test that renders either would fail without them. The
- * stubs only keep the open state, as a browser does: jsdom draws nothing, so
- * a test reads what the popover holds rather than whether it shows.
+ * stubs keep the open state and send `beforetoggle` when it changes, as a
+ * browser does, and a click on a button with `popovertarget` toggles its
+ * popover, so a menu that draws its items only while open draws them. They
+ * send no `toggle`, so no menu moves the focus. jsdom draws nothing, so a test
+ * reads what the popover holds rather than whether it shows.
  */
 const openPopovers = new WeakSet<HTMLElement>();
+const setPopoverOpen = (popover: HTMLElement, open: boolean): void => {
+  if (open === openPopovers.has(popover)) return;
+  if (open) openPopovers.add(popover);
+  else openPopovers.delete(popover);
+  popover.dispatchEvent(
+    Object.assign(new Event("beforetoggle"), {
+      oldState: open ? "closed" : "open",
+      newState: open ? "open" : "closed",
+    }),
+  );
+};
 HTMLElement.prototype.togglePopover = function (this: HTMLElement, force?: boolean) {
   const open = force ?? !openPopovers.has(this);
-  if (open) openPopovers.add(this);
-  else openPopovers.delete(this);
+  setPopoverOpen(this, open);
   return open;
 };
 HTMLElement.prototype.showPopover = function (this: HTMLElement) {
-  openPopovers.add(this);
+  setPopoverOpen(this, true);
 };
 HTMLElement.prototype.hidePopover = function (this: HTMLElement) {
-  openPopovers.delete(this);
+  setPopoverOpen(this, false);
 };
+// This file runs again for every test file in one document (`isolate: false`), so the listener
+// is added and removed around each test, never once per file.
+const togglePopoverTarget = (event: MouseEvent): void => {
+  const target = event.target instanceof Element ? event.target.closest("[popovertarget]") : null;
+  const id = target?.getAttribute("popovertarget");
+  if (id) document.getElementById(id)?.togglePopover();
+};
+beforeEach(() => {
+  document.addEventListener("click", togglePopoverTarget);
+});
+afterEach(() => {
+  document.removeEventListener("click", togglePopoverTarget);
+});
 
 /**
  * jsdom reports `navigator.platform` as "". ProseMirror's key handling reads

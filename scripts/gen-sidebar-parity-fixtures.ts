@@ -237,7 +237,10 @@ const buildCase = (scenario: SidebarParityScenario) => {
             show,
             workingOpen: choices.workingOpen,
             snoozedOpen: choices.snoozedOpen,
+            projects: [],
           },
+          // The phone has no Projects filter.
+          shownProjects: null,
         });
         return { id: `${variant.id}/${grouping}/${show}`, choices, view: projectView(view) };
       }),

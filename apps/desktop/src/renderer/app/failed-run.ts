@@ -15,8 +15,8 @@ export interface FailedRun {
 
 /**
  * Returns whether a run failed on a Task, and a function that opens Work on
- * what failed. The Overview row and the Work segment of the face switch
- * both draw the dot from it, so a failure reaches the user from any screen.
+ * what failed. The Overview row and the rail's Work tile both draw the dot
+ * from it, so a failure reaches the user from any screen.
  * The read is shell data, so it is cached before the sidebar draws.
  */
 export function useFailedRun(): FailedRun {

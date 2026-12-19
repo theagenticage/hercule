@@ -1,0 +1,159 @@
+/* The rail (`SidebarRail`), not in the book: a 44px column of 30px tiles
+   down the sidebar's left edge, from under the top strip to the window's
+   foot, with a hairline on its right. The sidebar's padding leaves it room
+   (sidebar.css), and the sidebar is 44px wider for it (shell.css). */
+.rail {
+  position: absolute;
+  top: 48px;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 44px;
+  padding: 2px 0 12px;
+  border-right: 1px solid var(--divider);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+/* The hairline between Threads and the pinned tiles. */
+.rail-line {
+  flex: none;
+  width: 18px;
+  height: 1px;
+  margin: 1px 0;
+  background: var(--divider);
+}
+
+/* Pushes Customize the rail to the foot. */
+.rail-spacer {
+  flex: 1;
+}
+
+/* A tile. A project's is a rug in the project's tint (`proj--<tint>` sets
+   `--rug`, see project-tile.css) with its initials; a page's, Work's and
+   Threads' is an icon (`rail-tile--icon`). The top of the rail is inside the
+   shell's drag strip, so a tile opts out of it. Pressed, a project's tile
+   squares its corners a little and gains a ring, with a gap of the sidebar's
+   colour between them; an icon tile is filled as a selected row is. */
+.rail-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--r-sm);
+  background: var(--rug, var(--sunken));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 12%, transparent);
+  color: color-mix(in oklab, var(--ink) 82%, transparent);
+  font-size: var(--t-11);
+  font-weight: var(--w-bold);
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  transition: box-shadow var(--dur-1);
+  -webkit-app-region: no-drag;
+}
+.rail-tile:hover {
+  border-radius: var(--r-xs);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--ink) 12%, transparent),
+    0 0 0 2px var(--hover);
+}
+.rail-tile.is-on {
+  border-radius: var(--r-xs);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--ink) 12%, transparent),
+    0 0 0 2px var(--bg),
+    0 0 0 3.5px var(--ink);
+}
+.rail-tile:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The threads in no project: an outline only, as their project tile is. */
+.rail-tile--none {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--faint);
+  color: var(--muted);
+}
+
+.rail-tile--icon {
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+}
+.rail-tile--icon:hover {
+  border-radius: var(--r-sm);
+  background: var(--hover);
+  box-shadow: none;
+  color: var(--ink);
+}
+.rail-tile--icon.is-on {
+  border-radius: var(--r-sm);
+  background: var(--selected);
+  box-shadow: none;
+  color: var(--ink);
+}
+.rail-tile--add {
+  color: var(--faint);
+}
+
+/* How many of a project's threads wait on the user, over the tile's top
+   right corner in the colour of what waits on the user, ringed in the
+   sidebar's colour so it reads apart from the tile. */
+.rail-badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--you);
+  box-shadow: 0 0 0 2px var(--bg);
+  color: var(--face-ink);
+  font-size: var(--t-11);
+  font-style: normal;
+  font-weight: var(--w-bold);
+}
+/* The Inbox's count: the plain grey of the Inbox row's count, on the
+   sidebar's colour, as that count is drawn. */
+.rail-badge--count {
+  background: var(--bg);
+  box-shadow:
+    0 0 0 2px var(--bg),
+    inset 0 0 0 1px var(--divider);
+  color: var(--muted);
+}
+
+/* A failed run, on Work while the Threads face shows: the 7px marigold dot
+   over the tile's bottom right corner. */
+.rail-fail {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  background: var(--failed-dot);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+/* Customize the rail's menu opens beside its button, growing up from it. */
+[aria-label="Customize the rail"].pop.popover-menu.menu--tool {
+  width: 240px;
+  margin: 0 0 0 8px;
+  position-area: inline-end span-block-start;
+}
+.rail-hint {
+  margin: 4px 8px 6px;
+  color: var(--faint);
+  font-size: var(--t-12);
+}

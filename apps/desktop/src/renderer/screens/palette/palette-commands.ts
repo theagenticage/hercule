@@ -8,6 +8,7 @@ import type { JSX } from "react";
 import type { useNavigate } from "@tanstack/react-router";
 import type { GroupRow } from "@hercule/client-core";
 import { showSidebarFace } from "../../app/sidebar-face";
+import { showThreads } from "../../app/sidebar-zoom";
 import { MENU_ACCELERATORS } from "../../../ipc/menu-accelerators";
 import { THEMES, type Theme } from "../../../ipc/appearance";
 import { CheckIcon } from "../../icons/check";
@@ -210,9 +211,7 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
       shortcut: "showThreadsFace",
       Icon: ThreadsIcon,
       effect: "stays",
-      run: () => {
-        showSidebarFace("threads");
-      },
+      run: showThreads,
     },
     {
       key: "show-work",

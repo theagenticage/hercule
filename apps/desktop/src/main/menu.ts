@@ -116,9 +116,11 @@ const buildEditMenu = (
  *   ⌘W, where macOS users look for it. Closing the window hides it; the app
  *   keeps running. Where closing the window quits the app, the item is
  *   Electron's, labelled Close, and quits it too.
- * - View holds Threads, ⌥⌘1, which calls `showThreadsFace`, and Work,
- *   ⌥⌘2, which calls `showOrchestrationFace`: they switch the sidebar's
- *   face. They take ⌥⌘ because ⌘1 to ⌘9 already pick an item in Go. Below
+ * - View holds Work, ⌥⌘1, which calls `showOrchestrationFace`, and Threads,
+ *   ⌥⌘2, which calls `showThreadsFace`: they switch the sidebar's face, as
+ *   the first two tiles of the sidebar's rail do. They take ⌥⌘ because ⌘1 to
+ *   ⌘9 already pick an item in Go. The page presses the rail's tiles on ⌥⌘1
+ *   to ⌥⌘9 itself, and so stops these two items while the rail is drawn. Below
  *   a separator, Toggle Sidebar, ⌘B, calls `toggleSidebar`, which hides or
  *   shows the sidebar, Maximize Side Pane, ⌘⇧M, calls
  *   `toggleSidePaneMaximized`, which maximizes the open thread's side pane
@@ -143,7 +145,7 @@ const buildEditMenu = (
  *   Undo, ⌘Z, and Redo, ⇧⌘Z, call `stepHistory`, for the reason
  *   `buildEditMenu` gives, and that it has no Substitutions and Speech where
  *   `hasMacMenu` is false. Window is Electron's own.
- * - Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar,
+ * - Settings…, Sign Out, New Thread, Work, Threads, Toggle Sidebar,
  *   Maximize Side Pane, Toggle Changes, Search…, Office, Inbox and Workflows
  *   are enabled only when
  *   `signedIn` is true. Only the shell
@@ -243,16 +245,16 @@ const buildMenuTemplate = (options: {
       label: "View",
       submenu: [
         {
-          label: "Threads",
-          accelerator: MENU_ACCELERATORS.showThreadsFace,
-          enabled: options.signedIn,
-          click: options.showThreadsFace,
-        },
-        {
           label: "Work",
           accelerator: MENU_ACCELERATORS.showOrchestrationFace,
           enabled: options.signedIn,
           click: options.showOrchestrationFace,
+        },
+        {
+          label: "Threads",
+          accelerator: MENU_ACCELERATORS.showThreadsFace,
+          enabled: options.signedIn,
+          click: options.showThreadsFace,
         },
         { type: "separator" },
         {

@@ -5,6 +5,7 @@
 /* Solid, one tone darker than the main pane. It never floats over content,
    so it is not glass. */
 .side {
+  position: relative;
   /* The failed-run dot: marigold, because a run waits for a person. It sits
      between --you and --you-ink, which reaches 3:1 against the sidebar in all
      six themes. */
@@ -12,7 +13,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 0 12px;
+  /* The rail's 44px, then the book's 12px (see sidebar-rail.css). */
+  padding: 0 12px 0 56px;
   background: var(--bg);
 }
 
@@ -30,61 +32,9 @@
 }
 
 /* The shell's drag strip covers the top 52px of the window and drags it. A
-   control in that band opts out, so a click reaches it. The face switch
-   starts at 48px, inside the band. */
-.side-top .icon-btn,
-.seg--side,
-.seg-dot {
+   control in that band opts out, so a click reaches it. */
+.side-top .icon-btn {
   -webkit-app-region: no-drag;
-}
-
-/* The face switch, Threads | Work: its two segments share the sidebar's
-   width. Two classes, as in the book, so the grid wins over `.seg`'s
-   `inline-flex` whichever style sheet loads first. */
-.seg.seg--side {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-}
-
-/* The face switch and the failed-run dot that sits over its right end. */
-.seg-side {
-  position: relative;
-  flex: none;
-  margin-bottom: 8px;
-}
-
-/* A failed run, on the Work segment while the Threads face shows: a 26px
-   button of its own, with the 7px dot drawn in the middle of it, 2px in from
-   the segment's top and right edges. The word stays centred in the tab, as
-   drawn. Only when the To do count shows too does the tab give the dot room
-   (below), so the count and the dot never touch. */
-.seg-dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: var(--r-btn);
-}
-.seg-dot::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: var(--r-pill);
-  background: var(--failed-dot);
-}
-.seg-dot:hover {
-  background: var(--hover);
-}
-.seg-dot:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-.seg.seg--side > [data-has-dot]:has(.count) {
-  padding-right: 26px;
 }
 
 /* The failed-run dot at the end of the Overview row, 7px, with 6px after it. */
@@ -98,10 +48,10 @@
 }
 
 /* Not the book's, which draws New thread and Search as two full-width rows.
-   Here they share one row with the Office and Arrange threads: New thread
-   takes the width the three icon buttons leave. The buttons are 28px, square
-   and centred on the 30px row, so that New thread, its key cap and the three
-   of them fit the 272px sidebar. The 2px between them is the space the book
+   Here they share one row with Arrange threads: New thread takes the width
+   the two icon buttons leave. The buttons are 28px, square and centred on
+   the 30px row, so that New thread, its key cap and the two of them fit the
+   272px sidebar. The 2px between them is the space the book
    puts between the buttons of a pill or a segmented control. */
 .side-actions {
   display: flex;
@@ -117,24 +67,24 @@
   white-space: nowrap;
 }
 /* New thread stays on one line. Its label is cut with an ellipsis rather
-   than wrapped. The label, the key cap and the three 28px buttons with their
-   2px gaps need a row 248px wide, which is what the 272px sidebar leaves
-   after its 12px of padding on each side. The key cap hides when the row is
-   narrower than 245px, 3px under what it needs: a font a little wider than
+   than wrapped. The label, the key cap and the two 28px buttons with their
+   2px gaps need a row 218px wide, 30px less than the 248px the 272px sidebar
+   leaves after the rail and its padding. The key cap hides when the row is
+   narrower than 215px, 3px under what it needs: a font a little wider than
    ours still shows it, and the label gives up that much to an ellipsis
    first. The File menu still shows the shortcut. On Linux the cap spells
    its keys out, "Ctrl+N", and is 15px wider than "⌘N", so there it hides
-   below 260px: in the 272px sidebar, Linux shows the whole label and no cap. */
+   below 230px. */
 .side-actions .nav-row > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-@container (width < 245px) {
+@container (width < 215px) {
   .side-actions .nav-row > kbd {
     display: none;
   }
 }
-@container (width < 260px) {
+@container (width < 230px) {
   .side-actions[data-platform="linux"] .nav-row > kbd {
     display: none;
   }
@@ -848,6 +798,40 @@ button.side-row--fewer {
   padding: 8px 10px 0;
   color: var(--muted);
   font-size: var(--t-12);
+}
+
+/* Not in the book: the strip under the actions row while the thread list is
+   narrowed to some projects (`ProjectsStrip`). It names them on one line,
+   cut with an ellipsis, with the way back at its end. While the rail zooms
+   in on a project it is drawn selected, as the project's tile is. */
+.side-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin: 6px 0 2px;
+  padding: 6px 8px 6px 10px;
+  border-radius: var(--r-sm);
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+.side-strip.is-on {
+  background: var(--selected);
+}
+.side-strip-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.side-strip-text b {
+  color: var(--ink);
+  font-weight: var(--w-medium);
+}
+.side-strip-hidden {
+  color: var(--faint);
 }
 
 /* The Assistants section (the book's `.side-sec` with `.side-row--who`). The

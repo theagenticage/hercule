@@ -423,7 +423,9 @@ describe("the command palette", () => {
   it("shows the sidebar's other face from Show Work and Show Threads", async () => {
     const { search, fake } = await openApp();
     const readSelectedSegments = () =>
-      screen.getAllByRole("tab", { selected: true }).map((segment) => segment.textContent);
+      within(screen.getByRole("navigation", { name: "Rail" }))
+        .getAllByRole("button", { pressed: true })
+        .map((tile) => tile.getAttribute("aria-label"));
     expect(readSelectedSegments()).toEqual(["Threads"]);
 
     await openPalette(search);

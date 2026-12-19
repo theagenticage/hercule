@@ -501,7 +501,7 @@ describe("the ways into Settings > Connections", () => {
   it("opens from the Hercule face's Connections row", async () => {
     const { router } = await openProfile();
     await userEvent.click(
-      within(screen.getByRole("tablist", { name: "Sidebar" })).getByRole("tab", {
+      within(screen.getByRole("navigation", { name: "Rail" })).getByRole("button", {
         name: "Work",
       }),
     );

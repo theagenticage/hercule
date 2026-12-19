@@ -60,7 +60,7 @@ const DESK_PAINT_PROPERTIES = ["filter", "background-color", "rotate"];
  *   where a scroll bar that takes room narrows them as the card starts to scroll.
  */
 export const LAYOUT_TRANSITIONS = [
-  { file: "shell/shell.css", rule: ".side-slot", property: "width" },
+  { file: "shell/shell.css", rule: ".app[data-sliding] .side-slot", property: "width" },
   { file: "screens/thread/model-menu-list.css", rule: ".ac-body", property: "height" },
   { file: "screens/thread/model-menu-list.css", rule: ".ac-body", property: "margin-bottom" },
   { file: "screens/thread/thread-card.css", rule: ".thread-card-fold", property: "height" },

@@ -81,6 +81,7 @@ const BY_PROJECT: SidebarPreferences = {
   show: "all",
   workingOpen: false,
   snoozedOpen: false,
+  projects: [],
 };
 
 /** The default choices: By state. */
@@ -160,6 +161,7 @@ const buildFixtureSidebar = ({
     selectedId,
     unreadLatchId: null,
     preferences,
+    shownProjects: null,
   });
 };
 

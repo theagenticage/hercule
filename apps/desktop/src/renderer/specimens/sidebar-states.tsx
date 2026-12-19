@@ -120,22 +120,22 @@ async function showGroupCard(title: string): Promise<void> {
 }
 
 /**
- * Presses the face switch's segment for `face`, as a click would, and waits
- * for the sidebar to draw that face. Fails when the switch has no such
- * segment, or when the segment is not selected afterwards.
+ * Presses the rail's tile for `face`, as a click would, and waits for the
+ * sidebar to draw that face. Fails when the rail has no such tile, or when
+ * the tile is not pressed afterwards.
  */
-function pressFaceSegment(face: SidebarFace): void {
+function pressFaceTile(face: SidebarFace): void {
   const label = face === "threads" ? "Threads" : "Work";
-  const segment = [...document.querySelectorAll<HTMLElement>('.seg--side [role="tab"]')].find(
-    // The Work segment ends in its To do count, so only its first text is the label.
-    (tab) => tab.firstChild?.textContent === label,
+  const tile = [...document.querySelectorAll<HTMLElement>(".rail > button")].find(
+    // The Work tile's name goes on with its details, so only its first word is the label.
+    (button) => button.getAttribute("aria-label")?.split(",")[0] === label,
   );
-  if (segment === undefined) throw new Error(`The face switch has no "${label}" segment.`);
+  if (tile === undefined) throw new Error(`The rail has no "${label}" tile.`);
   flushSync(() => {
-    segment.click();
+    tile.click();
   });
-  if (segment.getAttribute("aria-selected") !== "true") {
-    throw new Error(`The "${label}" segment is not selected after it was pressed.`);
+  if (tile.getAttribute("aria-pressed") !== "true") {
+    throw new Error(`The "${label}" tile is not pressed after it was pressed.`);
   }
 }
 
@@ -194,7 +194,7 @@ await mountSidebarSpecimen(scene.records, scene.path, scene.unsentThreadIds);
 if (scene.pressMore !== null) pressMoreRow(scene.pressMore);
 if (scene.openDoneShelf) openDoneShelf();
 if (scene.unfoldGroup !== null) unfoldGroup(scene.unfoldGroup);
-pressFaceSegment(scene.face);
+pressFaceTile(scene.face);
 if (scene.showCardOf !== null) await showGroupCard(scene.showCardOf);
 if (scene.openArrangeMenu) openArrangeMenu();
 if (scene.openSnoozeChoicesOf !== null) await openSnoozeChoices(scene.openSnoozeChoicesOf);

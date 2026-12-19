@@ -401,7 +401,11 @@ describe("the Notifications screen", () => {
       const releaseWrite = app.holdWrite(fails);
       await screen.findByRole("region", { name: "New" });
       await waitFor(() => expect(writes()).toHaveLength(1));
-      await userEvent.click(screen.getByRole("link", { name: /^Inbox/ }));
+      await userEvent.click(
+        within(screen.getByRole("navigation", { name: "Work" })).getByRole("link", {
+          name: /^Inbox/,
+        }),
+      );
       await screen.findByRole("heading", { name: "Inbox", level: 1 });
 
       // Visit B starts, and its fresh read waits; then A's write is answered.
@@ -489,7 +493,8 @@ describe("the Notifications screen", () => {
 
   it("draws the shell with no count when the count cannot be read", async () => {
     await openApp({ path: "/inbox", open: [], listed: [RUN_FAILED], countFailing: true });
-    await screen.findByRole("link", { name: /^Inbox/ });
-    expect(screen.getByRole("link", { name: "Notifications" })).toBeTruthy();
+    const face = await screen.findByRole("navigation", { name: "Work" });
+    expect(within(face).getByRole("link", { name: "Inbox" })).toBeTruthy();
+    expect(within(face).getByRole("link", { name: "Notifications" })).toBeTruthy();
   });
 });

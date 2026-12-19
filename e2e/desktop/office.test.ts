@@ -16,7 +16,14 @@
  */
 import type { Locator } from "playwright";
 import { describe, expect, it } from "vitest";
-import { arrangeFleet, chooseMenuItem, OFFICE_LINK, openSignedIn, readMenuItems } from "./harness";
+import {
+  arrangeFleet,
+  chooseMenuItem,
+  findOfficeRow,
+  openSignedIn,
+  readMenuItems,
+  showWorkFace,
+} from "./harness";
 
 /** Returns the backdrop filter the element `locator` finds is drawn with, such as "none". */
 function readBackdropFilter(locator: Locator): Promise<string> {
@@ -24,16 +31,17 @@ function readBackdropFilter(locator: Locator): Promise<string> {
 }
 
 describe("the Office", () => {
-  it("opens from the Office button in the sidebar, and marks the button as the current page", async () => {
+  it("opens from The office row on the sidebar's Work face, and marks the row as the current page", async () => {
     const { url } = await arrangeFleet();
     const { page } = await openSignedIn(url);
-    const button = page.getByRole("link", { name: OFFICE_LINK });
-    expect(await button.getAttribute("aria-current")).toBeNull();
+    await showWorkFace(page);
+    const row = findOfficeRow(page);
+    expect(await row.getAttribute("aria-current")).toBeNull();
 
-    await button.click();
+    await row.click();
 
     await page.locator(".office").waitFor();
-    expect(await button.getAttribute("aria-current")).toBe("page");
+    expect(await row.getAttribute("aria-current")).toBe("page");
   });
 
   it("opens from Go › Office, which carries ⌘⇧O", async () => {
@@ -45,9 +53,8 @@ describe("the Office", () => {
     await chooseMenuItem(app, "Go", "Office");
 
     await page.locator(".office").waitFor();
-    expect(await page.getByRole("link", { name: OFFICE_LINK }).getAttribute("aria-current")).toBe(
-      "page",
-    );
+    await showWorkFace(page);
+    expect(await findOfficeRow(page).getAttribute("aria-current")).toBe("page");
   });
 
   it("draws no blur while it is open, and the composer is glass again once the user leaves it", async () => {

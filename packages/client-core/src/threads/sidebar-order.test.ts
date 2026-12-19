@@ -5,6 +5,7 @@
  * - the order: by tier, then newest first by the time that suits the tier,
  *   which never moves while an agent streams;
  * - the filters of the Show choice, which always keep the open row;
+ * - the projects the rows are narrowed to, by the filter or the rail's zoom;
  * - the preferences, each at its default when unset.
  *
  * Rows are described by `prepareSessionPresentation`, the way the sidebar gets
@@ -15,7 +16,14 @@ import { describe, expect, it } from "vitest";
 import { ANTHROPIC_IDENTITY, buildProviderAccount } from "../providers.testing";
 import type { GroupRow } from "./group-row";
 import { prepareSessionPresentation } from "./session-presentation";
-import { filterRowsByShow, orderByTier, readSidebarPreferences } from "./sidebar-order";
+import {
+  countHiddenRows,
+  decideShownProjects,
+  filterRowsByShow,
+  narrowRowsByProject,
+  orderByTier,
+  readSidebarPreferences,
+} from "./sidebar-order";
 import {
   MOSS,
   OPS_PROJECT,
@@ -232,6 +240,7 @@ describe("sidebar-order", () => {
       show: "all",
       workingOpen: false,
       snoozedOpen: false,
+      projects: [],
     });
 
     const user: SettingsState["user"] = {
@@ -239,12 +248,14 @@ describe("sidebar-order", () => {
       "ui.sidebar.show": "needsMe",
       "ui.sidebar.workingOpen": true,
       "ui.sidebar.snoozedOpen": true,
+      "ui.sidebar.projects": ["p-ops", null],
     };
     expect(readSidebarPreferences(user)).toEqual({
       grouping: "project",
       show: "needsMe",
       workingOpen: true,
       snoozedOpen: true,
+      projects: ["p-ops", null],
     });
     expect(
       readSidebarPreferences({ "ui.sidebar.show": "hideWorking", "ui.sidebar.workingOpen": false }),
@@ -253,6 +264,70 @@ describe("sidebar-order", () => {
       show: "hideWorking",
       workingOpen: false,
       snoozedOpen: false,
+      projects: [],
     });
+  });
+
+  it("narrows to the zoomed-in project over the filter, else to the filter, dropping deleted projects", () => {
+    const listed = new Set(["p-webshop", "p-ops"]);
+    const cases: ReadonlyArray<
+      readonly [
+        string,
+        readonly (string | null)[],
+        { readonly projectId: string | null } | null,
+        readonly (string | null)[] | null,
+      ]
+    > = [
+      ["no filter, no zoom", [], null, null],
+      ["the filter alone", ["p-webshop", null], null, ["p-webshop", null]],
+      ["a zoom over a filter", ["p-webshop"], { projectId: "p-ops" }, ["p-ops"]],
+      ["a zoom with no filter", [], { projectId: null }, [null]],
+      [
+        "a zoom on a deleted project falls back to the filter",
+        ["p-ops"],
+        { projectId: "p-gone" },
+        ["p-ops"],
+      ],
+      ["a filter of deleted projects only is every project", ["p-gone"], null, null],
+      ["a deleted project is dropped from the filter", ["p-gone", "p-ops"], null, ["p-ops"]],
+    ];
+    for (const [name, filter, zoom, expected] of cases) {
+      const shown = decideShownProjects(filter, zoom, listed);
+      expect(shown === null ? null : [...shown], name).toEqual(expected);
+    }
+  });
+
+  it("keeps the rows of the shown projects in order, and the row the user has open", () => {
+    const rows = describeRows([
+      thread("webshop-a", 1),
+      thread("ops", 2, { projectId: OPS_PROJECT.id }),
+      thread("loose", 3, { projectId: null }),
+      thread("webshop-b", 4),
+    ]);
+
+    expect(narrowRowsByProject(rows, null, null)).toBe(rows);
+    expect(leads(narrowRowsByProject(rows, new Set([WEBSHOP_PROJECT.id]), null))).toEqual(
+      leads(rows).filter((lead) => lead.startsWith("webshop")),
+    );
+    expect(leads(narrowRowsByProject(rows, new Set([null]), null))).toEqual(["loose"]);
+    expect(leads(narrowRowsByProject(rows, new Set([null]), "ops")).toSorted()).toEqual([
+      "loose",
+      "ops",
+    ]);
+  });
+
+  it("counts the rows not marked Done that a narrowing hides, but not the row the user has open", () => {
+    const rows = describeRows([
+      thread("webshop-1", 1),
+      thread("webshop-2", 2),
+      thread("webshop-done", 3, { done: { at: at(4), by: "user" } }),
+      thread("ops", 5, { projectId: OPS_PROJECT.id }),
+      thread("loose", 6, { projectId: null }),
+    ]);
+
+    expect(countHiddenRows(rows, new Set([OPS_PROJECT.id]), null)).toBe(3);
+    expect(countHiddenRows(rows, new Set([WEBSHOP_PROJECT.id, null]), null)).toBe(1);
+    expect(countHiddenRows(rows, new Set(["p-without-rows"]), null)).toBe(4);
+    expect(countHiddenRows(rows, new Set([OPS_PROJECT.id]), "webshop-1")).toBe(2);
   });
 });
