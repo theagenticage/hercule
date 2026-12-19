@@ -136,13 +136,14 @@ describe("the sidebar's layout", () => {
     const { url } = await arrangeFleet();
     const { app, page } = await openSignedIn(url);
     expect(await readSidebar(page)).toEqual({ state: "open", width: 316 });
-    // Every transition that starts on the sidebar's box, by the property it moves.
+    // Every transition of a width that starts in the page. The sidebar's box
+    // is the one element allowed to transition its width (LAYOUT_TRANSITIONS
+    // in apps/desktop/src/renderer/styles/motion-policy.ts).
     await page.evaluate(() => {
-      const slot = document.querySelector(".side-slot")!;
       const slides: string[] = [];
       Object.assign(window, { slides });
-      slot.addEventListener("transitionrun", (event) => {
-        if (event.target === slot) slides.push((event as TransitionEvent).propertyName);
+      document.addEventListener("transitionrun", (event) => {
+        if (event.propertyName === "width") slides.push(event.propertyName);
       });
     });
     const readSlides = () =>
