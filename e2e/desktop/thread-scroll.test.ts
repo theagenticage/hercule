@@ -113,6 +113,17 @@ describe("the thread view, scrolling", () => {
     await expect.poll(() => page.locator(".bubble-toggle").count()).toBeGreaterThan(1);
     await page.evaluate(recordScrollFrames, TRANSCRIPT_SELECTOR);
     const transcript = page.locator(TRANSCRIPT_SELECTOR);
+    // Every turn is in the transcript, so no earlier turns go in above the
+    // view once it is at the top.
+    await expect.poll(() => page.locator(".earlier-turns").count()).toBe(0);
+    // The list follows the bottom, and while it does, a scroll up that is not
+    // the reader's reads as the browser's clamp and goes back to the bottom
+    // when the content has changed height since. Home, pressed in the
+    // transcript, lets go of the bottom before anything scrolls, so the jump
+    // to the top that follows stays there.
+    const box = (await transcript.boundingBox())!;
+    await transcript.click({ position: { x: 4, y: box.height / 2 } });
+    await page.keyboard.press("Home");
     await transcript.evaluate((area) => area.scrollTo(0, 0));
     await expect.poll(() => transcript.evaluate((area) => area.scrollTop)).toBe(0);
     await waitForFrames(page, 5);
