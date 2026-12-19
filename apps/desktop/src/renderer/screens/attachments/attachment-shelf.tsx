@@ -9,8 +9,10 @@ import {
   type ShelfItem,
   type ShelfModel,
 } from "@hercule/client-core";
+import type { Attachment } from "@hercule/contract";
 import { CloseIcon } from "../../icons/close";
 import { UndoIcon } from "../../icons/undo";
+import { useAttachmentContent, useAttachmentThumbnails } from "./attachment-contents";
 import { useBlobImageSource, useThumbnail } from "./thumbnail";
 import "./attachments.css";
 
@@ -72,7 +74,20 @@ export function AttachmentShelf({
           />
         ))}
       </ul>
-      {previewed === undefined ? null : (
+      {previewed === undefined ? null : previewed.status === "uploaded" &&
+        previewed.file === null ? (
+        <CarriedShelfLightbox
+          names={shelf.map((item) => item.name)}
+          index={previewIndex}
+          attachment={previewed.attachment}
+          onIndexChange={(index) => {
+            setPreviewKey(shelf[index]?.key ?? null);
+          }}
+          onClose={() => {
+            setPreviewKey(null);
+          }}
+        />
+      ) : previewed.file === null ? null : (
         <Suspense fallback={null}>
           <ImageLightbox
             names={shelf.map((item) => item.name)}
@@ -88,6 +103,35 @@ export function AttachmentShelf({
         </Suspense>
       )}
     </>
+  );
+}
+
+/** Loads and previews a carried queued-input attachment in the lightbox. */
+function CarriedShelfLightbox({
+  names,
+  index,
+  attachment,
+  onIndexChange,
+  onClose,
+}: {
+  readonly names: readonly string[];
+  readonly index: number;
+  readonly attachment: Attachment;
+  readonly onIndexChange: (index: number) => void;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const [thumbnail] = useAttachmentThumbnails([attachment], TILE_SIZE, TILE_SIZE, "cover");
+  const content = useAttachmentContent(attachment, thumbnail);
+  return (
+    <Suspense fallback={null}>
+      <ImageLightbox
+        names={names}
+        index={index}
+        source={content}
+        onIndexChange={onIndexChange}
+        onClose={onClose}
+      />
+    </Suspense>
   );
 }
 
@@ -110,7 +154,104 @@ function ShelfTile({
   readonly onRemove: () => void;
   readonly onRetry: () => void;
 }): JSX.Element {
-  const thumbnail = useThumbnail(item.file, TILE_SIZE, TILE_SIZE);
+  if (item.status === "uploaded" && item.file === null) {
+    return (
+      <CarriedShelfTile
+        item={item}
+        attachment={item.attachment}
+        model={model}
+        onPreview={onPreview}
+        onRemove={onRemove}
+        onRetry={onRetry}
+      />
+    );
+  }
+  return (
+    <LocalShelfTile
+      item={item}
+      file={item.file!}
+      model={model}
+      onPreview={onPreview}
+      onRemove={onRemove}
+      onRetry={onRetry}
+    />
+  );
+}
+
+/** Renders one tile whose image comes from a local File held in the browser. */
+function LocalShelfTile({
+  item,
+  file,
+  model,
+  onPreview,
+  onRemove,
+  onRetry,
+}: {
+  readonly item: ShelfItem;
+  readonly file: Blob;
+  readonly model: ShelfModel;
+  readonly onPreview: () => void;
+  readonly onRemove: () => void;
+  readonly onRetry: () => void;
+}): JSX.Element {
+  const thumbnail = useThumbnail(file, TILE_SIZE, TILE_SIZE);
+  return (
+    <ShelfTileFrame
+      item={item}
+      model={model}
+      thumbnail={thumbnail}
+      onPreview={onPreview}
+      onRemove={onRemove}
+      onRetry={onRetry}
+    />
+  );
+}
+
+/** Renders one tile whose image is already stored on the controller (carried by a queued input). */
+function CarriedShelfTile({
+  item,
+  attachment,
+  model,
+  onPreview,
+  onRemove,
+  onRetry,
+}: {
+  readonly item: ShelfItem;
+  readonly attachment: Attachment;
+  readonly model: ShelfModel;
+  readonly onPreview: () => void;
+  readonly onRemove: () => void;
+  readonly onRetry: () => void;
+}): JSX.Element {
+  const [thumbnail] = useAttachmentThumbnails([attachment], TILE_SIZE, TILE_SIZE, "cover");
+  return (
+    <ShelfTileFrame
+      item={item}
+      model={model}
+      thumbnail={thumbnail === "failed" ? undefined : thumbnail}
+      onPreview={onPreview}
+      onRemove={onRemove}
+      onRetry={onRetry}
+    />
+  );
+}
+
+/** Draws the shared tile shell for both local and carried shelf items. */
+function ShelfTileFrame({
+  item,
+  model,
+  thumbnail,
+  onPreview,
+  onRemove,
+  onRetry,
+}: {
+  readonly item: ShelfItem;
+  readonly model: ShelfModel;
+  readonly thumbnail: Blob | undefined;
+  readonly onPreview: () => void;
+  readonly onRemove: () => void;
+  readonly onRetry: () => void;
+}): JSX.Element {
   const image = useBlobImageSource(thumbnail);
   const state = decideShelfTileState(item, model);
   const title = [`${item.name} · ${formatAttachmentSize(item.sizeBytes)}`, state.reason]

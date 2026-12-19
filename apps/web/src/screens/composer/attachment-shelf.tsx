@@ -6,7 +6,9 @@ import {
   type ShelfModel,
   type ShelfTileState,
 } from "@hercule/client-core";
+import type { Attachment } from "@hercule/contract";
 import { cn, useBlobImageSource } from "@hercule/ui";
+import { useAttachmentImages } from "../use-attachment-images";
 
 const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live";
@@ -82,10 +84,81 @@ function ShelfThumbnail({
   readonly onRemove: () => void;
   readonly onRetry: () => void;
 }): JSX.Element {
+  if (item.status === "uploaded" && item.file === null) {
+    return (
+      <CarriedShelfThumbnail
+        item={item}
+        attachment={item.attachment}
+        state={state}
+        onPreview={onPreview}
+        onRemove={onRemove}
+        onRetry={onRetry}
+      />
+    );
+  }
+  return (
+    <ShelfThumbnailFrame
+      item={item}
+      blob={item.file ?? undefined}
+      state={state}
+      onPreview={onPreview}
+      onRemove={onRemove}
+      onRetry={onRetry}
+    />
+  );
+}
+
+function CarriedShelfThumbnail({
+  item,
+  attachment,
+  state,
+  onPreview,
+  onRemove,
+  onRetry,
+}: {
+  readonly item: ShelfItem;
+  readonly attachment: Attachment;
+  readonly state: ShelfTileState;
+  readonly onPreview: () => void;
+  readonly onRemove: () => void;
+  readonly onRetry: () => void;
+}): JSX.Element {
+  const { images, observe } = useAttachmentImages([attachment]);
+  return (
+    <ShelfThumbnailFrame
+      item={item}
+      blob={images[0]?.blob ?? undefined}
+      observe={observe}
+      state={state}
+      onPreview={onPreview}
+      onRemove={onRemove}
+      onRetry={onRetry}
+    />
+  );
+}
+
+function ShelfThumbnailFrame({
+  item,
+  blob,
+  observe,
+  state,
+  onPreview,
+  onRemove,
+  onRetry,
+}: {
+  readonly item: ShelfItem;
+  readonly blob: Blob | undefined;
+  readonly observe?: ((element: Element | null) => void) | undefined;
+  readonly state: ShelfTileState;
+  readonly onPreview: () => void;
+  readonly onRemove: () => void;
+  readonly onRetry: () => void;
+}): JSX.Element {
   // The image shows from memory, so the thumbnail appears before the upload ends.
-  const source = useBlobImageSource(item.file);
+  const source = useBlobImageSource(blob);
   return (
     <li
+      ref={observe}
       className="relative size-16 shrink-0"
       title={[`${item.name} · ${formatAttachmentSize(item.sizeBytes)}`, state.reason]
         .filter((line) => line !== null)

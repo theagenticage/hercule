@@ -17,6 +17,7 @@ import {
   buildSubmission,
   buildThreadWorkspaceLabel,
   findExpiredShelfKeys,
+  findArrowUpEditTarget,
   findResumeBlockedReason,
   holdsMessageContent,
   formatAccessMode,
@@ -27,6 +28,7 @@ import {
   readErrorMessage,
   resolveThreadConfig,
   resolveWorkKey,
+  splitQueuedInputs,
   type RecentModel,
   type ShelfItem,
   type ThreadCatalogs,
@@ -46,6 +48,7 @@ import {
   projectsQuery,
   providerAccountsQuery,
   providersQuery,
+  queuedInputsQuery,
   resourcesQuery,
   reviewCommentsQuery,
   runnersQuery,
@@ -74,7 +77,8 @@ import { AgentRequestDock } from "./agent-request-dock";
 import { ModelPick, OptionsPick } from "./composer-picks";
 import { PlusMenu } from "./plus-menu";
 import { QueuedInputs } from "./queued-inputs";
-import { ReviewChips } from "../review/review-chips";
+import { useQueuedEdit } from "./use-queued-edit";
+import { QueuedReviewChips, ReviewChips } from "../review/review-chips";
 import { reviewCommentMutationKey, threadSendMutationKey } from "../review/use-review-comments";
 import { useHasSidePane } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
@@ -221,6 +225,8 @@ export function ThreadComposer({
   const resources = useSuspenseQuery(resourcesQuery(client)).data;
   const workspaces = useSuspenseQuery(workspacesQuery(client)).data;
   const threads = useSuspenseQuery(threadsQuery(client)).data;
+  const queuedInputs = useSuspenseQuery(queuedInputsQuery(client, sessionId)).data;
+  const { waiting } = splitQueuedInputs(session, queuedInputs);
   const [shownRequestId] = useShownRequestId(sessionId);
   const pending = useSyncExternalStore(pendingSubmissions.subscribe, () =>
     pendingSubmissions.read(sessionId),
@@ -306,14 +312,29 @@ export function ThreadComposer({
   });
   const stopAgent = useStopAgent(client, sessionId);
   const guard = useTypingGuard();
+  const queuedEdit = useQueuedEdit({
+    sessionId,
+    session,
+    waiting,
+    model: { imageInput: fields.model.imageInput, modelName: fields.model.modelName },
+    readOnly: readOnly !== null,
+    onStarted: () => {
+      document.getElementById(THREAD_MESSAGE_ID)?.focus();
+    },
+  });
+  const editing = queuedEdit.active;
   // The Request the dock shows, which `AgentRequestDock` decides the same way.
   const shownRequest =
     locateShownRequest(session.openRequests, (request) => request.requestId, shownRequestId)
       ?.request ?? null;
-  const answer = useComposerAnswer(sessionId, shownRequest, guard.holding);
+  const answer = useComposerAnswer(sessionId, shownRequest, guard.holding || editing !== null);
   const stopFailure = stopAgent.error === null ? null : readErrorMessage(stopAgent.error);
   const error =
-    answer === null ? (pending.failure ?? stopFailure) : (answer.failure ?? stopFailure);
+    editing !== null
+      ? (editing.failure ?? stopFailure)
+      : answer === null
+        ? (pending.failure ?? stopFailure)
+        : (answer.failure ?? stopFailure);
   const images = useComposerImages({
     storeKey: sessionId,
     shelf: pending.message.attachments,
@@ -389,8 +410,14 @@ export function ThreadComposer({
     });
     scrollTranscriptToBottom();
   };
-  const sendOrStep = answer === null ? submit : answer.step.onStep;
+  const sendOrStep =
+    editing !== null ? queuedEdit.save : answer === null ? submit : answer.step.onStep;
   useSendOnMenuCommand(sendOrStep);
+  const hasStashedDraft = holdsMessageContent(pending.message);
+  const openArrowUpEdit = (): void => {
+    const target = findArrowUpEditTarget(waiting);
+    if (target !== undefined) queuedEdit.start(target);
+  };
   const stop = (): void => {
     // `useStopAgent` already ignores a second stop, but Stop is only
     // `aria-disabled` while one is in flight, so it can still be clicked:
@@ -403,24 +430,37 @@ export function ThreadComposer({
   return (
     <ComposerFrame
       fieldId={THREAD_MESSAGE_ID}
-      text={answer?.text ?? pending.message.text}
+      text={editing?.text ?? answer?.text ?? pending.message.text}
       onTextChange={
-        answer?.onTextChange ??
-        ((text) => {
-          guard.holdAfterEdit();
-          pendingSubmissions.writeText(sessionId, text);
-        })
+        editing !== null
+          ? queuedEdit.writeText
+          : (answer?.onTextChange ??
+            ((text) => {
+              guard.holdAfterEdit();
+              pendingSubmissions.writeText(sessionId, text);
+            }))
       }
-      placeholder={answer?.placeholder ?? placeholder}
-      readOnly={readOnly !== null || answer?.locked === true}
+      placeholder={
+        editing !== null ? "Edit queued message..." : (answer?.placeholder ?? placeholder)
+      }
+      readOnly={readOnly !== null || (editing !== null ? queuedEdit.busy : answer?.locked === true)}
       canSend={canSend}
       onSend={sendOrStep}
+      onEscape={editing !== null ? queuedEdit.cancel : undefined}
+      onArrowUpWhenEmpty={
+        editing === null && answer === null && readOnly === null ? openArrowUpEdit : undefined
+      }
+      editing={editing !== null}
       stop={busy ? { stopping: stopAgent.isPending, onStop: stop } : undefined}
       error={error}
-      notice={answer === null ? images.notice : answer.notice}
-      attachments={answer?.attachments ?? images.attachments}
+      notice={
+        editing !== null ? queuedEdit.notice : answer === null ? images.notice : answer.notice
+      }
+      attachments={
+        editing !== null ? queuedEdit.attachments : (answer?.attachments ?? images.attachments)
+      }
       skills={
-        answer === null
+        editing !== null || answer === null
           ? {
               skills: sessionSkills.data?.items,
               failure:
@@ -431,19 +471,37 @@ export function ThreadComposer({
             }
           : undefined
       }
-      step={answer?.step}
+      step={editing !== null ? queuedEdit.step : answer?.step}
       renderPlus={(attach) => (
         <PlusMenu
           target={{ kind: "started", session }}
           attach={attach}
           serversOff={
-            answer !== null && !SERVERS_WORK_WHILE_ANSWERING ? SERVERS_OFF_WHILE_ANSWERING : null
+            editing === null && answer !== null && !SERVERS_WORK_WHILE_ANSWERING
+              ? SERVERS_OFF_WHILE_ANSWERING
+              : null
           }
         />
       )}
-      historyKey={answer?.historyKey ?? MESSAGE_HISTORY_KEY}
+      historyKey={
+        editing !== null
+          ? `queued-edit:${editing.inputId}`
+          : (answer?.historyKey ?? MESSAGE_HISTORY_KEY)
+      }
       aboveField={
-        // While the composer answers a question, the answer carries no comments. With no chip
+        editing !== null ? (
+          <>
+            <div className="composer-edit-banner" role="status">
+              <span>Editing queued message</span>
+              <span className="composer-edit-banner-hint">
+                {hasStashedDraft ? "Draft kept · Esc to cancel" : "Esc to cancel"}
+              </span>
+            </div>
+            {editing.carriedCommentIds.length === 0 ? null : (
+              <QueuedReviewChips sessionId={sessionId} ids={editing.carriedCommentIds} />
+            )}
+          </>
+        ) : // While the composer answers a question, the answer carries no comments. With no chip
         // and no failure, nothing is passed, so the card keeps no room for a row it does not draw.
         answer === null && (commentsFailure !== null || rowShows) ? (
           <>
@@ -476,9 +534,8 @@ export function ThreadComposer({
       }
       onFieldBlur={guard.release}
       // Only a composition in the Message Draft holds off a question. While
-      // answering, the hold would make the composer show the Message Draft
-      // instead of the answer being composed.
-      onComposingChange={answer === null ? guard.reportComposing : undefined}
+      // answering or editing a queued message, the hold is not needed.
+      onComposingChange={editing === null && answer === null ? guard.reportComposing : undefined}
       start={
         <>
           <span className="pick" title={fields.accessMode.locked ?? undefined}>
@@ -490,13 +547,13 @@ export function ThreadComposer({
               descriptors={descriptors}
               selected={config.options}
               modelName={pill.name}
-              disabled={readOnly !== null}
+              disabled={readOnly !== null || editing !== null}
               onChoose={recordThreadChoice}
             />
           )}
         </>
       }
-      note={note}
+      note={editing !== null ? null : note}
       end={
         <ModelPick
           pill={pill}
@@ -504,7 +561,7 @@ export function ThreadComposer({
           config={config}
           kind="active"
           runnerId={null}
-          disabled={readOnly !== null}
+          disabled={readOnly !== null || editing !== null}
           readRecent={() => readRecentModels(controller.url)}
           onChoose={recordThreadChoice}
         />
@@ -515,7 +572,13 @@ export function ThreadComposer({
             <TallyPill sessionId={sessionId} />
           </div>
           <div className="fold">
-            <QueuedInputs sessionId={sessionId} />
+            <QueuedInputs
+              sessionId={sessionId}
+              editingInputId={editing?.inputId ?? null}
+              startingEditId={queuedEdit.startingId}
+              startFailure={queuedEdit.startFailure}
+              onEdit={queuedEdit.start}
+            />
           </div>
           <AgentRequestDock sessionId={sessionId} pageSubagentId={undefined} composerBelow />
         </>

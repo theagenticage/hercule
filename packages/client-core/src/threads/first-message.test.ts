@@ -69,6 +69,7 @@ const buildSendingInput = (id: string, text: string): Input => ({
   deliveredAt: null,
   sentAt: "2026-09-08T10:00:00.000Z",
   reason: null,
+  paused: false,
 });
 
 const TWO_MESSAGES = [buildMessageRow("u1", "t1", SENT), buildMessageRow("u2", "t2", SENT)];

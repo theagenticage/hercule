@@ -68,12 +68,14 @@ export function useComposerImages({
   const model: ShelfModel = { imageInput, modelName };
 
   const startUpload = (item: ShelfItem): void => {
-    void uploads.add(item.key, item.file).then((outcome) => {
+    if (item.file === null) return;
+    const { file } = item;
+    void uploads.add(item.key, file).then((outcome) => {
       if (outcome.status === "cancelled") return;
       if (outcome.status === "uploaded")
         queryClient.setQueryData(
           attachmentContentQuery(client, outcome.attachment.id).queryKey,
-          item.file,
+          file,
         );
       pendingSubmissions.updateAttachments(storeKey, (current) =>
         applyUploadOutcome(current, item.key, outcome),

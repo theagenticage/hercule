@@ -1758,6 +1758,8 @@ describe("SessionService.inputFrame", () => {
       sentAt: null,
       reason: null,
       stepIteration: 2,
+      paused: false,
+      pausedBy: null,
     };
     const modelSelection: ModelSelection = { model: "fast", options: {} };
 

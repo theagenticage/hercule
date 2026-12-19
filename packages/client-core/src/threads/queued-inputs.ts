@@ -5,8 +5,9 @@
  * not the row's raw status, so a message that goes straight into the session
  * is never shown as queued.
  */
-import type { Input, Session, TranscriptRow } from "@hercule/contract";
+import type { Input, InputUpdatePayload, Session, TranscriptRow } from "@hercule/contract";
 import { canSteerOrCancelQueuedInputs } from "../assistants/conversation";
+import { ApiError } from "../errors";
 import { readJsonObject } from "../json-shape";
 
 /** A session's queued inputs, split by where the thread's view draws them. */
@@ -99,3 +100,97 @@ export const dropInputsInTranscript = (
  */
 export const canSteerQueuedInputs = (session: Session): boolean =>
   session.status === "busy" && canSteerOrCancelQueuedInputs(session);
+
+/**
+ * Checks whether the queue offers Edit on the session's waiting inputs.
+ * An archived session and a session that answers an assistant's conversation
+ * refuse edits.
+ */
+export const canEditQueuedInputs = (session: Session): boolean =>
+  session.archived === undefined && canSteerOrCancelQueuedInputs(session);
+
+/**
+ * Checks whether `input` can be steered right now: the session must offer
+ * Steer and the input must not be paused while someone edits it.
+ */
+export const canSteerQueuedInput = (session: Session, input: Input): boolean =>
+  canSteerQueuedInputs(session) && !input.paused;
+
+/**
+ * Returns the waiting input that pressing ArrowUp in an empty composer opens
+ * for editing: the most recently queued one (the row closest to the composer),
+ * or `undefined` when no input waits.
+ */
+export const findArrowUpEditTarget = (waiting: readonly Input[]): Input | undefined =>
+  waiting.at(-1);
+
+/**
+ * Returns the status text shown on one waiting queued input row:
+ *
+ * - `"waiting · editing"` when this client is editing it and the session went
+ *   idle while held;
+ * - `"paused · editing"` when this client is editing it while held;
+ * - `"editing"` when this client is editing it;
+ * - `"paused"` when paused elsewhere (for example another client or a prior
+ *   app session);
+ * - `"queued · runs next"` for the head of the queue, else `"queued"`.
+ */
+export const describeQueuedInputStatus = (
+  input: Input,
+  options: {
+    readonly runsNext: boolean;
+    readonly editing: boolean;
+    readonly sessionStatus: Session["status"];
+  },
+): string => {
+  if (options.editing) {
+    if (!input.paused) return "editing";
+    return options.sessionStatus === "idle" ? "waiting · editing" : "paused · editing";
+  }
+  if (input.paused) return "paused";
+  return options.runsNext ? "queued · runs next" : "queued";
+};
+
+/**
+ * Checks whether an active queued-input edit can be saved right now: not
+ * already saving, images not blocked by uploads or model limits, and at least
+ * one of non-empty text, an uploaded image, or frozen context remains.
+ */
+export const canSaveQueuedEdit = (options: {
+  readonly text: string;
+  readonly uploadedAttachmentCount: number;
+  readonly hasContext: boolean;
+  readonly imageSendBlocked: boolean;
+  readonly saving: boolean;
+}): boolean =>
+  !options.saving &&
+  !options.imageSendBlocked &&
+  (options.text.trim().length > 0 || options.uploadedAttachmentCount > 0 || options.hasContext);
+
+/**
+ * Builds the `input.update` payload for saving an active queued-input edit.
+ * When neither the text nor the attachment list changed, sends `{ paused: false }`
+ * alone so the controller releases the delivery hold without overwriting the
+ * original author's `actor` and `source`.
+ */
+export const buildQueuedEditSavePayload = (options: {
+  readonly text: string;
+  readonly originalText: string;
+  readonly attachmentIds: readonly string[];
+  readonly originalAttachmentIds: readonly string[];
+}): InputUpdatePayload => {
+  const sameText = options.text === options.originalText;
+  const sameAttachments =
+    options.attachmentIds.length === options.originalAttachmentIds.length &&
+    options.attachmentIds.every((id, index) => id === options.originalAttachmentIds[index]);
+  if (sameText && sameAttachments) return { paused: false };
+  return { text: options.text, attachments: [...options.attachmentIds], paused: false };
+};
+
+/**
+ * Checks whether an `input.update` error means the queued input already left
+ * the queue (`not_found` or `invalid_state`), as opposed to a transient
+ * transport or server failure where the input may still be paused.
+ */
+export const isQueuedInputGoneError = (error: unknown): boolean =>
+  error instanceof ApiError && (error.code === "not_found" || error.code === "invalid_state");

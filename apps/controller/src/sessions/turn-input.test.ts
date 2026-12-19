@@ -37,6 +37,8 @@ const buildRow = (source: InputSource, actor: string): StoredInput => ({
   sentAt: null,
   reason: null,
   stepIteration: null,
+  paused: false,
+  pausedBy: null,
 });
 
 describe("buildTurnInput's sender", () => {

@@ -7598,3 +7598,186 @@ describe("an archived session", () => {
     );
   });
 });
+
+describe("pausing a queued input while editing", () => {
+  it("holds delivery across turn.completed, refuses steer, preserves FIFO order, and delivers immediately on save with paused: false", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startBusySession(arranged, "first turn");
+        const author = await spawnThreadWithGrants(arranged, "author", ["session.steer"]);
+        const firstQueued = await post(
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/input`,
+          { text: "author's queued prompt", steer: false },
+          author.token,
+        );
+        expect(firstQueued.status, await firstQueued.clone().text()).toBe(200);
+        const { inputId: firstId } = (await firstQueued.json()) as { inputId: string };
+
+        const secondQueued = await sendInput(arranged, session.id, { text: "second queued" });
+        expect(secondQueued.status, await secondQueued.clone().text()).toBe(200);
+        const { inputId: secondId } = (await secondQueued.json()) as { inputId: string };
+
+        // Empty update is refused with validation.
+        const empty = await send(
+          "PATCH",
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/inputs/${firstId}`,
+          { body: {}, token: arranged.token },
+        );
+        expect(empty.status).toBe(400);
+
+        // Pause the first queued input: keeps the original author's actor & text and stamps pausedBy.
+        const paused = await send(
+          "PATCH",
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/inputs/${firstId}`,
+          { body: { paused: true }, token: arranged.token },
+        );
+        expect(paused.status, await paused.clone().text()).toBe(200);
+        expect(await paused.json()).toMatchObject({
+          id: firstId,
+          actor: `session:${author.session.id}`,
+          text: "author's queued prompt",
+          paused: true,
+          pausedBy: "user",
+        });
+
+        // Steer refuses a paused input.
+        const steered = await send(
+          "POST",
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/inputs/${firstId}/steer`,
+          { token: arranged.token },
+        );
+        expect(steered.status).toBe(409);
+
+        // Turn completes: neither the paused head nor the second input behind it is sent.
+        reportTurnCompleted(arranged, session.id, 3);
+        await waitForSession(arranged, session.id, (one) => one.status === "idle");
+        await arranged.harness.runWithLiveSessions(
+          Effect.flatMap(Live, (live) => live.deliverQueuedInput(session.id)),
+        );
+        expect(listInputFrames(arranged.wire)).toEqual([]);
+
+        // A new message sent while the head is paused queues behind it instead of jumping ahead.
+        const thirdQueued = await sendInput(arranged, session.id, { text: "third queued" });
+        expect(thirdQueued.status, await thirdQueued.clone().text()).toBe(200);
+        expect(await thirdQueued.json()).toMatchObject({ result: "queued" });
+        expect(listInputFrames(arranged.wire)).toEqual([]);
+
+        // Save the edit and release the hold: immediately delivers the rewritten input.
+        const saved = await send(
+          "PATCH",
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/inputs/${firstId}`,
+          { body: { text: "rewritten prompt", paused: false }, token: arranged.token },
+        );
+        expect(saved.status, await saved.clone().text()).toBe(200);
+        expect(await saved.json()).toMatchObject({
+          id: firstId,
+          actor: "user",
+          text: "rewritten prompt",
+          paused: false,
+        });
+
+        const [delivered] = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1);
+        expect(delivered!.requestId).toBe(firstId);
+        expect(delivered!.input.text).toBe("rewritten prompt");
+        expect(delivered!.input).not.toHaveProperty("senderSessionId");
+
+        // Second input is still waiting behind it.
+        const rows = await listInputs(arranged, session.id);
+        expect(rows.find((row) => row.id === secondId)).toMatchObject({ status: "queued" });
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+
+  it("delivers the original prompt unchanged when unpaused after turn.completed, and delivers the next input when a paused head is cancelled", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startBusySession(arranged, "first turn");
+        const firstQueued = await sendInput(arranged, session.id, { text: "keep original" });
+        const { inputId: firstId } = (await firstQueued.json()) as { inputId: string };
+        const secondQueued = await sendInput(arranged, session.id, { text: "runs after cancel" });
+        const { inputId: secondId } = (await secondQueued.json()) as { inputId: string };
+
+        await send(
+          "PATCH",
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/inputs/${firstId}`,
+          { body: { paused: true }, token: arranged.token },
+        );
+        await send(
+          "PATCH",
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/inputs/${secondId}`,
+          { body: { paused: true }, token: arranged.token },
+        );
+
+        reportTurnCompleted(arranged, session.id, 3);
+        await waitForSession(arranged, session.id, (one) => one.status === "idle");
+
+        // Unpausing #1 alone (cancelling edit) immediately sends its original text.
+        const resumed = await send(
+          "PATCH",
+          arranged.harness.base,
+          `/api/v1/sessions/${session.id}/inputs/${firstId}`,
+          { body: { paused: false }, token: arranged.token },
+        );
+        expect(resumed.status, await resumed.clone().text()).toBe(200);
+        const [firstSent] = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1);
+        expect(firstSent!.requestId).toBe(firstId);
+        expect(firstSent!.input.text).toBe("keep original");
+
+        // Now enqueue #3 behind paused #2, finish turn 2, and cancel paused #2 -> #3 delivers immediately.
+        reportEvent(arranged.wire, 4, {
+          eventId: "e4",
+          sessionId: session.id,
+          at: "2026-09-04T00:00:04.000Z",
+          _tag: "turn.started",
+          turnId: "t2",
+        });
+        await waitForSession(arranged, session.id, (one) => one.status === "busy");
+        const thirdQueued = await sendInput(arranged, session.id, { text: "third after cancel" });
+        const { inputId: thirdId } = (await thirdQueued.json()) as { inputId: string };
+        reportTurnCompleted(arranged, session.id, 5);
+        await waitForSession(arranged, session.id, (one) => one.status === "idle");
+        expect(listInputFrames(arranged.wire)).toHaveLength(1);
+
+        const cancelled = await cancelInput(arranged, session.id, secondId);
+        expect(cancelled.status, await cancelled.clone().text()).toBe(200);
+        const frames = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 2);
+        expect(frames[1]!.requestId).toBe(thirdId);
+        expect(frames[1]!.input.text).toBe("third after cancel");
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+
+  it("refuses pausing the carried-by-start first input of a queued session", async () => {
+    await withFleet(
+      async (arranged) => {
+        await send("PATCH", arranged.harness.base, `/api/v1/runners/${arranged.runnerId}`, {
+          body: { maxConcurrentSessions: 1 },
+          token: arranged.token,
+        });
+        const first = await spawnSessionOrFail(arranged, { prompt: "occupy slot" });
+        await waitForStartFrames(arranged, first.id, 1);
+
+        const queued = await spawnSessionOrFail(arranged, { prompt: "carried by start" });
+        expect(queued.status).toBe("queued");
+        const [startInput] = await listInputs(arranged, queued.id);
+        const refused = await send(
+          "PATCH",
+          arranged.harness.base,
+          `/api/v1/sessions/${queued.id}/inputs/${startInput!.id}`,
+          { body: { paused: true }, token: arranged.token },
+        );
+        expect(refused.status).toBe(409);
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+});

@@ -13,7 +13,7 @@
   display: grid;
   grid-template-columns:
     [lead] max-content [images] max-content [text] minmax(0, 1fr)
-    [status] max-content [steer] max-content [cancel] max-content;
+    [status] max-content [edit] max-content [steer] max-content [cancel] max-content;
   align-items: center;
   row-gap: 2px;
   margin: 0 14px;
@@ -26,6 +26,12 @@
     inset 0 0 0 1px var(--glass-rim),
     inset 0 1px 0 var(--glass-edge);
   font-size: var(--t-12);
+}
+.queued--editing {
+  background: var(--selected);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    inset 0 1px 0 var(--glass-edge);
 }
 /* The clock, the sender's chip, or the chip's empty placeholder is the
    row's first item. */
@@ -50,17 +56,46 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+button.queued-text--editable {
+  display: block;
+  width: 100%;
+  height: 26px;
+  line-height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button.queued-text--editable:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 2px;
+}
 .queued-status {
   grid-area: 1 / status;
   margin-left: 10px;
 }
+.queued-status--paused {
+  color: var(--accent-ink);
+  font-weight: var(--w-medium);
+}
+.queued-edit {
+  grid-area: 1 / edit;
+  width: 26px;
+  margin-left: 8px;
+  padding: 0;
+}
 .queued-steer {
   grid-area: 1 / steer;
-  margin-left: 10px;
+  margin-left: 4px;
 }
 .queued-cancel {
   grid-area: 1 / cancel;
-  margin-left: 10px;
+  margin-left: 4px;
 }
 
 /* Not in the book, which draws one queued input. Several stack into one

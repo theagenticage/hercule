@@ -55,6 +55,7 @@ const buildInput = (id: string, over: Partial<Input> = {}): Input => ({
   deliveredAt: null,
   sentAt: null,
   reason: ERROR,
+  paused: false,
   ...over,
 });
 

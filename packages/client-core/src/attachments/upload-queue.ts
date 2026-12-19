@@ -112,7 +112,8 @@ export const createUploadQueue = (options: {
       }),
     discard: (item) => {
       if (item.status === "uploading") cancel(item.key);
-      else if (item.status === "uploaded") deleteUpload(item.attachment.id);
+      else if (item.status === "uploaded" && item.carried !== true)
+        deleteUpload(item.attachment.id);
     },
   };
 };

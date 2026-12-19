@@ -767,6 +767,7 @@ describe("Changes: what a message carried", () => {
       deliveredAt: null,
       sentAt: null,
       reason: null,
+      paused: false,
     };
     await openThread({
       session: { ...THREAD, status: "busy" },

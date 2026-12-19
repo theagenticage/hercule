@@ -1,8 +1,10 @@
 import type { JSX } from "react";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
+  canEditQueuedInputs,
   canSteerOrCancelQueuedInputs,
-  canSteerQueuedInputs,
+  canSteerQueuedInput,
+  describeQueuedInputStatus,
   queryKeys,
   type HerculeClient,
   readErrorMessage,
@@ -10,28 +12,29 @@ import {
   splitQueuedInputs,
 } from "@hercule/client-core";
 import { listCarriedCommentIds } from "@hercule/client-core/changes";
-import type { Input } from "@hercule/contract";
-import { Button, useBlobImageSource, type LightboxImage } from "@hercule/ui";
+import type { Input, Session } from "@hercule/contract";
+import { Button, cn, useBlobImageSource, type LightboxImage } from "@hercule/ui";
 import { inputsQuery, sessionQuery } from "../../app/screen-queries";
 import { ActorLink } from "../actor-link";
 import { QueuedReviewChips } from "../review/review-chips";
 import { useAttachmentImages } from "../use-attachment-images";
+import { startWebQueuedEdit, useQueuedEditSlot } from "./use-queued-edit";
 import { useSenderReading } from "./use-sender-reading";
 
 /**
- * The list of waiting messages above the composer, each with Cancel, and
- * with Steer while a turn runs (`canSteerQueuedInputs`), and with small
- * thumbnails of its images before its text, and a quiet chip under it for
- * each Review Comment it carries. A message another session's
- * agent queued starts with "From" and its sender, set apart from the message
- * by a "·", so it never looks like one the owner queued; the owner can steer
- * or cancel it all the same.
+ * The list of waiting messages above the composer, each with Edit, Cancel,
+ * and Steer while a turn runs (`canSteerQueuedInput`), or Resume when paused
+ * elsewhere, with small thumbnails of its images before its text and a quiet
+ * chip under it for each Review Comment it carries. A message another
+ * session's agent queued starts with "From" and its sender, set apart from
+ * the message by a "·", so it never looks like one the owner queued; the
+ * owner can edit, steer or cancel it all the same.
  * The query returns the session's queued inputs; this component shows only
  * the ones that wait (`splitQueuedInputs`). One on its way into the session
  * shows under the transcript instead (`SendingMessages`).
  *
  * On a session that answers an assistant's conversation, the rows have no
- * Steer and no Cancel: each queued input is a message the conversation
+ * Edit, Steer or Cancel: each queued input is a message the conversation
  * already shows as the owner's, and the controller refuses to change it.
  */
 export function QueuedInputs({
@@ -45,22 +48,35 @@ export function QueuedInputs({
   const session = useSuspenseQuery(sessionQuery(client, sessionId)).data;
   const rows = useQuery(inputsQuery(client, sessionId)).data ?? [];
   const { waiting } = splitQueuedInputs(session, rows);
+  const editSlot = useQueuedEditSlot(sessionId);
 
   const reread = (): Promise<void> =>
     queryClient.invalidateQueries({ queryKey: queryKeys.inputs(sessionId) });
 
   if (waiting.length === 0) return null;
 
+  const offersEdit = canEditQueuedInputs(session) && editSlot.draft === null;
+  const offersCancel = canSteerOrCancelQueuedInputs(session);
+
   return (
     <div className="flex flex-col gap-1.5">
-      {waiting.map((row) => (
+      {waiting.map((row, index) => (
         <QueuedRow
           key={row.id}
           client={client}
-          sessionId={sessionId}
+          session={session}
           row={row}
-          offersSteer={canSteerQueuedInputs(session)}
-          offersCancel={canSteerOrCancelQueuedInputs(session)}
+          runsNext={index === 0}
+          offersEdit={offersEdit}
+          offersCancel={offersCancel}
+          editing={editSlot.draft?.inputId === row.id}
+          startingEdit={editSlot.startingId === row.id}
+          startFailure={
+            editSlot.startFailure?.inputId === row.id ? editSlot.startFailure.message : null
+          }
+          onEdit={() => {
+            startWebQueuedEdit({ client, queryClient, session, input: row });
+          }}
           onDone={reread}
         />
       ))}
@@ -70,36 +86,75 @@ export function QueuedInputs({
 
 function QueuedRow({
   client,
-  sessionId,
+  session,
   row,
-  offersSteer,
+  runsNext,
+  offersEdit,
   offersCancel,
+  editing,
+  startingEdit,
+  startFailure,
+  onEdit,
   onDone,
 }: {
   readonly client: HerculeClient;
-  readonly sessionId: string;
+  readonly session: Session;
   readonly row: Input;
-  /** Whether the row offers Steer. */
-  readonly offersSteer: boolean;
-  /** Whether the row offers Cancel. */
+  readonly runsNext: boolean;
+  readonly offersEdit: boolean;
   readonly offersCancel: boolean;
+  readonly editing: boolean;
+  readonly startingEdit: boolean;
+  readonly startFailure: string | null;
+  readonly onEdit: () => void;
   readonly onDone: () => Promise<void>;
 }): JSX.Element {
+  const queryClient = useQueryClient();
+  const sessionId = session.id;
   const steer = useMutation({
     mutationFn: () => client.input.steer({ params: { id: sessionId, inputId: row.id } }),
     onSuccess: onDone,
+  });
+  const resume = useMutation({
+    mutationFn: () =>
+      client.input.update({
+        params: { id: sessionId, inputId: row.id },
+        payload: { paused: false },
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        onDone(),
+        queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) }),
+      ]);
+    },
   });
   const cancel = useMutation({
     mutationFn: () => client.input.cancel({ params: { id: sessionId, inputId: row.id } }),
     onSuccess: onDone,
   });
-  const failure = steer.error ?? cancel.error;
+  const running = steer.isPending || cancel.isPending || resume.isPending || startingEdit;
+  const failure = steer.error ?? cancel.error ?? resume.error;
+  const failureMessage = failure !== null ? readErrorMessage(failure) : startFailure;
   const { images, observe } = useAttachmentImages(row.attachments);
   const senderSessionId = readInputSender(row);
   const carried = listCarriedCommentIds(row);
+  const offersSteer = !editing && canSteerQueuedInput(session, row);
+  const offersResume = !editing && row.paused && canEditQueuedInputs(session);
+  const statusLabel = describeQueuedInputStatus(row, {
+    runsNext,
+    editing,
+    sessionStatus: session.status,
+  });
 
   return (
-    <div className="flex flex-col gap-1 rounded-control border border-line-soft bg-surface px-3 py-2">
+    <div
+      data-editing={editing ? "true" : undefined}
+      data-paused={row.paused ? "true" : undefined}
+      className={cn(
+        "flex flex-col gap-1 rounded-control border px-3 py-2",
+        editing ? "border-live bg-raised" : "border-line-soft bg-surface",
+      )}
+    >
       <div className="flex items-center gap-2">
         {senderSessionId === undefined ? null : <QueuedSender senderSessionId={senderSessionId} />}
         {images.length === 0 ? null : (
@@ -113,14 +168,59 @@ function QueuedRow({
             ))}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate text-row text-ink">{row.text}</span>
-        {offersSteer ? (
-          <Button disabled={steer.isPending || cancel.isPending} onClick={() => steer.mutate()}>
+        {offersEdit && !editing ? (
+          <button
+            type="button"
+            disabled={running}
+            onClick={onEdit}
+            title={row.text}
+            className="min-w-0 flex-1 cursor-pointer truncate text-left text-row text-ink hover:underline disabled:cursor-default"
+          >
+            {row.text}
+          </button>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-row text-ink" title={row.text}>
+            {row.text}
+          </span>
+        )}
+        {editing || row.paused ? (
+          <span className="shrink-0 font-mono text-[11px] text-live">{statusLabel}</span>
+        ) : null}
+        {offersEdit && !editing ? (
+          <Button
+            variant="quiet"
+            aria-label="Edit queued message"
+            title="Edit"
+            disabled={running}
+            onClick={onEdit}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width={13}
+              height={13}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.4}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M7.4 2.8H4.2a1.4 1.4 0 0 0-1.4 1.4v7.6a1.4 1.4 0 0 0 1.4 1.4h7.6a1.4 1.4 0 0 0 1.4-1.4V8.6" />
+              <path d="M11.6 2.4l2 2-5.4 5.4-2.6.6.6-2.6z" />
+            </svg>
+          </Button>
+        ) : null}
+        {offersResume ? (
+          <Button disabled={running} onClick={() => resume.mutate()}>
+            Resume
+          </Button>
+        ) : offersSteer ? (
+          <Button disabled={running} onClick={() => steer.mutate()}>
             Steer
           </Button>
         ) : null}
-        {offersCancel ? (
-          <Button disabled={steer.isPending || cancel.isPending} onClick={() => cancel.mutate()}>
+        {offersCancel && !editing ? (
+          <Button disabled={running} onClick={() => cancel.mutate()}>
             Cancel
           </Button>
         ) : null}
@@ -128,9 +228,9 @@ function QueuedRow({
       {/* Only a row that carries comments reads the thread's comments. */}
       {carried.length === 0 ? null : <QueuedReviewChips sessionId={sessionId} ids={carried} />}
       {row.reason === null ? null : <p className="text-fine text-faint">{row.reason}</p>}
-      {failure === null ? null : (
+      {failureMessage === null ? null : (
         <p className="text-fine text-fail" role="alert">
-          {readErrorMessage(failure)}
+          {failureMessage}
         </p>
       )}
     </div>

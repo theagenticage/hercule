@@ -6002,10 +6002,13 @@ export const CLI = {
         positional: true,
         help: "The input's full id, as `hercule input list` reports it; no tail is resolved here.",
       },
-      text: { stdin: true, flag: "text", help: "The replacement text." },
+      text: { stdin: true, required: true, flag: "text", help: "The replacement text." },
       // Editing a queued input's images is done in the composer; from the
       // command line, the input keeps the images it has.
       attachments: { hidden: true },
+      // Pausing delivery is the composer's hold while the user edits a queued
+      // input; from the command line, rewriting replaces the text directly.
+      paused: { hidden: true },
     },
     errors: {
       invalid_state:

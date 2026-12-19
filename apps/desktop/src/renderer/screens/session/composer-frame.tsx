@@ -94,6 +94,8 @@ const PICKER_ACCEPT = IMAGE_MIME_TYPES.join(",");
  */
 export interface ComposerStep {
   readonly label: string;
+  /** Label for the secondary button; defaults to `PREVIOUS_QUESTION_LABEL`. */
+  readonly previousLabel?: string | undefined;
   readonly showsPrevious: boolean;
   readonly canGoBack: boolean;
   readonly ready: boolean;
@@ -173,6 +175,9 @@ export function ComposerCard({
   historyKey,
   onFieldBlur,
   onComposingChange,
+  onEscape,
+  onArrowUpWhenEmpty,
+  editing,
   sendTitle,
   renderPlus,
 }: {
@@ -215,6 +220,10 @@ export function ComposerCard({
   readonly historyKey?: string | undefined;
   readonly onFieldBlur?: (() => void) | undefined;
   readonly onComposingChange?: ((composing: boolean) => void) | undefined;
+  readonly onEscape?: (() => void) | undefined;
+  readonly onArrowUpWhenEmpty?: (() => void) | undefined;
+  /** Draws the card's editing rim while editing a queued message. */
+  readonly editing?: boolean | undefined;
   /** The tooltip of Send, which names what sending does. */
   readonly sendTitle?: string;
   /** Draws the menu that replaces the Attach button, see above. */
@@ -233,7 +242,10 @@ export function ComposerCard({
     if (!attachOff) pickerRef.current?.click();
   };
   return (
-    <div className="composer-card" {...handlers}>
+    <div
+      className={editing ? "composer-card composer-card--editing" : "composer-card"}
+      {...handlers}
+    >
       {aboveField === undefined || aboveField === null ? null : (
         <div className="fold composer-above-field">{aboveField}</div>
       )}
@@ -262,6 +274,8 @@ export function ComposerCard({
         historyKey={historyKey}
         onBlur={onFieldBlur}
         onComposingChange={onComposingChange}
+        onEscape={onEscape}
+        onArrowUpWhenEmpty={onArrowUpWhenEmpty}
       />
       {dragging ? <div className="drop-overlay">Drop images to attach</div> : null}
       <div className="fold">
@@ -318,7 +332,7 @@ export function ComposerCard({
                   data-unready={!step.canGoBack || undefined}
                   onClick={step.onPrevious}
                 >
-                  {PREVIOUS_QUESTION_LABEL}
+                  {step.previousLabel ?? PREVIOUS_QUESTION_LABEL}
                 </button>
               ) : null}
               {/* `aria-disabled` rather than `disabled`, so the button keeps the
@@ -415,6 +429,9 @@ export function ComposerFrame({
   fieldId,
   onFieldBlur,
   onComposingChange,
+  onEscape,
+  onArrowUpWhenEmpty,
+  editing,
   renderPlus,
   start,
   note,
@@ -443,6 +460,9 @@ export function ComposerFrame({
   readonly fieldId?: string | undefined;
   readonly onFieldBlur?: (() => void) | undefined;
   readonly onComposingChange?: ((composing: boolean) => void) | undefined;
+  readonly onEscape?: (() => void) | undefined;
+  readonly onArrowUpWhenEmpty?: (() => void) | undefined;
+  readonly editing?: boolean | undefined;
   readonly renderPlus?: ((attach: PlusAttach) => ReactNode) | undefined;
   /** The controls after Attach. */
   readonly start?: ReactNode;
@@ -519,6 +539,9 @@ export function ComposerFrame({
           fieldId={fieldId}
           onFieldBlur={onFieldBlur}
           onComposingChange={onComposingChange}
+          onEscape={onEscape}
+          onArrowUpWhenEmpty={onArrowUpWhenEmpty}
+          editing={editing}
           renderPlus={renderPlus}
           aboveField={aboveField}
           start={start}
