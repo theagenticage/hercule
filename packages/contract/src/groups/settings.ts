@@ -111,6 +111,30 @@ export const SidebarShow = Schema.Literals(["all", "hideWorking", "needsMe"]);
 
 export type SidebarShow = Schema.Schema.Type<typeof SidebarShow>;
 
+/** A Work page the desktop sidebar's rail can hold a tile for. */
+export const RailPage = Schema.Literals([
+  "inbox",
+  "office",
+  "notifications",
+  "workflows",
+  "discussions",
+  "wiki",
+  "fleet",
+]);
+
+export type RailPage = Schema.Schema.Type<typeof RailPage>;
+
+/**
+ * A tile the user pinned on the desktop sidebar's rail: a project (`null` for
+ * the threads in no project) or a Work page.
+ */
+export const RailTile = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("project"), projectId: Schema.NullOr(Id) }),
+  Schema.Struct({ kind: Schema.Literal("page"), page: RailPage }),
+]);
+
+export type RailTile = Schema.Schema.Type<typeof RailTile>;
+
 /**
  * The model's slug in a Provider Account's model list. It is at most as long
  * as the protocol allows a model name to be, so a name that fits here can
@@ -263,6 +287,19 @@ export const SETTING_VALUES = {
     "ui.sidebar.grouping": SidebarGrouping,
     /** Which rows the desktop sidebar shows: `all` unless set otherwise. */
     "ui.sidebar.show": SidebarShow,
+    /**
+     * The projects the desktop sidebar's thread rows are narrowed to, `null`
+     * for the threads in no project. Unset or empty means every project. It
+     * is never rewritten when a project is deleted: a read drops the ids that
+     * no longer exist.
+     */
+    "ui.sidebar.projects": atMost(Schema.NullOr(Id), MAX_SETTING_LIST),
+    /**
+     * The tiles the user pinned on the desktop sidebar's rail, in their order.
+     * Unset means the default: every project with a thread, then the Inbox. It
+     * is never rewritten when a project is deleted: a read drops its tile.
+     */
+    "ui.sidebar.rail": atMost(RailTile, MAX_SETTING_LIST),
     /** Whether the sidebar's Working shelf is unfolded. Unset means `false`, so it starts folded. */
     "ui.sidebar.workingOpen": Schema.Boolean,
     /** Whether the sidebar's Snoozed shelf is unfolded. Unset means `false`, so it starts folded. */

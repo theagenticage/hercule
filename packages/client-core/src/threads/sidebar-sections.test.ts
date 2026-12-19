@@ -75,6 +75,7 @@ const BY_STATE: SidebarPreferences = {
   show: "all",
   workingOpen: false,
   snoozedOpen: false,
+  projects: [],
 };
 const BY_PROJECT: SidebarPreferences = { ...BY_STATE, grouping: "project" };
 
@@ -105,6 +106,7 @@ const select = (sessions: readonly Session[], choices: Partial<SidebarChoices> =
       quietShown: new Set(),
       lastOpen: new Map(),
       preferences: BY_STATE,
+      shownProjects: null,
       ...choices,
     },
   );

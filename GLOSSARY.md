@@ -792,6 +792,10 @@ _Avoid_: dashboard, home; "overview" for the Office's camera button or for a cam
 The view of the Overview that draws every unfinished Task as a card, placed by Stage in a lane for each Project. A view, not a record: the cards are Tasks, and nothing is stored as a board. What a card shows (a Thread's open question, a failed run, a working session) is decided on the controller. The sidebar's section is headed Work too, and the view is only ever a tab in the Overview's pill.
 _Avoid_: board as a record name, kanban
 
+**Rail**:
+*(Added 2026-12-19, [#1660](https://github.com/theagenticage/hercule/issues/1660).)* The column of tiles along the left edge of the desktop sidebar, the same on both of its faces. Its Work and Threads tiles choose the face; under them sit the tiles the user pinned, in the user's order (`ui.sidebar.rail`): Projects and Work pages, the Inbox's to begin with. A Project's tile zooms the Threads face in on that one Project, over the sidebar's saved Projects filter (`ui.sidebar.projects`). The zoom is not saved, and pressing the tile again or changing the filter ends it. ⌥⌘1 to ⌥⌘9 press the tiles by position. Not the Inbox's own column of saved queries.
+_Avoid_: dock, sidebar tabs, face switch (retired with the rail); a selection of several Projects on the rail (that is the Projects filter)
+
 **Office**:
 One of the two views of the Overview. It shows the user's sessions as characters at work in one 3D place: each session at a desk in a room, queuing at the user's desk while it has an open Request. One view, whatever its Office Map makes it look like.
 _Avoid_: virtual office, floor view, scene; overview (the place with the Office and Work, see Overview)

@@ -254,6 +254,8 @@ export {
   ThreadRows,
   SidebarGrouping,
   SidebarShow,
+  RailPage,
+  RailTile,
   DiffLayout,
   TextGenerationModel,
   ThreadWorkspace,
