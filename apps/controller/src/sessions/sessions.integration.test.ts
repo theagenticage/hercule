@@ -626,7 +626,11 @@ describe("session.spawn", () => {
         coordination: expect.stringMatching(
           /^This thread leads the Task \u201CFix the login bug\u201D on /,
         ) as unknown,
-        timeouts: { inactivityMs: 1_800_000, absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS },
+        timeouts: {
+          inactivityMs: 1_800_000,
+          absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+          idleUnload: { afterMs: 900_000, holdLimitMs: DAY_MS },
+        },
       });
       await waitForSession(arranged, session.id, (one) => one.status === "busy");
       expect((await listInputs(arranged, session.id))[0]).toMatchObject({
@@ -4096,6 +4100,9 @@ describe("a restart", () => {
   });
 });
 
+/** How long background work may hold off a Thread's idle unload: a day. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** Writes controller settings through the settings API. */
 const setControllerSettings = async (
   arranged: Arranged,
@@ -4113,6 +4120,7 @@ describe("the timeouts a session starts with", () => {
     await withFleet(async (arranged) => {
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 5,
+        "session.idleUnloadMinutes": 20,
       });
 
       await spawnSessionOrFail(arranged, { prompt: "hello" });
@@ -4121,6 +4129,7 @@ describe("the timeouts a session starts with", () => {
       expect(start.spec.timeouts).toEqual({
         inactivityMs: 300_000,
         absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+        idleUnload: { afterMs: 1_200_000, holdLimitMs: DAY_MS },
       });
     });
   });
@@ -4135,6 +4144,7 @@ describe("the timeouts a session starts with", () => {
       // parent's timeouts would start with the old values.
       await setControllerSettings(arranged, {
         "session.inactivityTimeoutMinutes": 10,
+        "session.idleUnloadMinutes": 20,
       });
 
       const response = await continueSession(arranged, parent.id, {
@@ -4147,10 +4157,12 @@ describe("the timeouts a session starts with", () => {
       expect(starts[0]!.spec.timeouts).toEqual({
         inactivityMs: 300_000,
         absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+        idleUnload: { afterMs: 900_000, holdLimitMs: DAY_MS },
       });
       expect(starts[1]!.spec.timeouts).toEqual({
         inactivityMs: 600_000,
         absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+        idleUnload: { afterMs: 1_200_000, holdLimitMs: DAY_MS },
       });
     });
   });

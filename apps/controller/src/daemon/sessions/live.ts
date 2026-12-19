@@ -450,7 +450,7 @@ const make = Effect.gen(function* () {
           return { inputId: row.id, result: recorded.delivery };
         case "notDelivered":
           return yield* Effect.fail(createInvalidStateError(recorded.reason));
-        case "steerDeferred":
+        case "deferred":
           return { inputId: row.id, result: "queued" };
         case "unconfirmed":
           return yield* Effect.fail(createInvalidStateError(STEP_PROMPT_NOT_CONFIRMED));

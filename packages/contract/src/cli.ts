@@ -481,7 +481,7 @@ export const CLI = {
     fields: {
       controller: {
         flag: "controller",
-        help: 'The controller\'s operational settings as a JSON object: retention, backup, session timeouts, how long an idle assistant session stays loaded (session.idleUnloadMinutes), the context size in tokens at which a session compacts, from 100000 to 1000000 (session.autoCompactTokenLimit; null leaves each harness at its own default), workspace expiry (workspace.orphanTtlHours, workspace.idleTtlDays, workspace.inspectionTtlDays, workspace.archivedTtlDays), how deep runs may nest (run.nestingLimit) and which model makes text generations (textGeneration.model: "automatic" by default, "off", or {"providerAccountId":"<account id>","harnessId":"<harness id>","model":"<model slug>"} with "harnessId" optional; a chosen model never falls back to another account).',
+        help: 'The controller\'s operational settings as a JSON object: retention, backup, session timeouts, how long an idle session of an assistant, a Thread or an Agent stays loaded (session.idleUnloadMinutes), the context size in tokens at which a session compacts, from 100000 to 1000000 (session.autoCompactTokenLimit; null leaves each harness at its own default), workspace expiry (workspace.orphanTtlHours, workspace.idleTtlDays, workspace.inspectionTtlDays, workspace.archivedTtlDays), how deep runs may nest (run.nestingLimit) and which model makes text generations (textGeneration.model: "automatic" by default, "off", or {"providerAccountId":"<account id>","harnessId":"<harness id>","model":"<model slug>"} with "harnessId" optional; a chosen model never falls back to another account).',
       },
       user: {
         flag: "user",

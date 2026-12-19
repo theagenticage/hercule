@@ -74,7 +74,12 @@ import {
   type GithubTokenAnswer,
 } from "@hercule/protocol";
 import { FIXTURE_SCHEMA } from "@hercule/protocol/testing";
-import type { HarnessAdapter, SessionStartContext, SessionUsageReport } from "../harnesses";
+import type {
+  BackgroundWork,
+  HarnessAdapter,
+  SessionStartContext,
+  SessionUsageReport,
+} from "../harnesses";
 import type { Machine } from "./context";
 
 import { makeWorkspaceSteps } from "../workspace-steps";
@@ -3274,6 +3279,187 @@ describe("a session that sits idle between turns", () => {
 
     expect(fake.stops).toEqual([]);
     expect(listExitReasons(sent)).toEqual([]);
+  });
+});
+
+/**
+ * Tests the idle unload with a hold (#1661): a session that sits between
+ * turns for `afterMs` is unloaded unless its adapter reports background work,
+ * and after `holdLimitMs` between turns even then.
+ */
+const HOLD_AFTER_MS = 60_000;
+const HOLD_LIMIT_MS = 2 * 60 * 60 * 1000;
+
+/** The workspace the hold tests' session runs in: a session with none is never unloaded this way. */
+const HOLD_WORKSPACE = "0199e0e7-0000-7000-8000-0000000000aa";
+
+const HOLD_TIMEOUTS: SessionSpec["timeouts"] = {
+  ...SPEC.timeouts,
+  idleUnload: { afterMs: HOLD_AFTER_MS, holdLimitMs: HOLD_LIMIT_MS },
+};
+
+const HOLD_START: SessionStart = {
+  ...START,
+  spec: { ...SPEC, workspaceId: HOLD_WORKSPACE, timeouts: HOLD_TIMEOUTS },
+};
+
+/** Builds a connection whose machine holds `HOLD_WORKSPACE`. */
+const buildHoldConnection = async (fake: Fake) => {
+  const connection = buildConnection(fake);
+  await Effect.runPromise(
+    connection.machine.workspaces.provision(
+      buildProvisionFrame({ workspaceId: HOLD_WORKSPACE, kind: "ephemeral", checkouts: [] }),
+    ),
+  );
+  return connection;
+};
+
+/** Makes the fake adapter report the background work `work()` returns at each ask. */
+const reportBackgroundWork = (fake: Fake, work: () => BackgroundWork): void => {
+  Object.assign(fake.adapter, { backgroundWork: () => Effect.sync(work) });
+};
+
+const RUNNING: BackgroundWork = { running: true, endedAt: undefined };
+
+/** Starts `start` and runs one turn to its end, which starts the idle wait. */
+const startAndFinishTurn = (
+  fake: Fake,
+  supervisor: SessionSupervisor,
+  sent: ReadonlyArray<RunnerToController>,
+  start: SessionStart = HOLD_START,
+) =>
+  Effect.gen(function* () {
+    yield* supervisor.start(start);
+    yield* Effect.sync(() => emitTurnStarted(fake, "t-1"));
+    yield* awaitForwarded(sent, 2);
+    yield* Effect.sync(() => emitTurnCompleted(fake, "t-1"));
+    yield* awaitForwarded(sent, 3);
+  });
+
+const listWarnings = (sent: ReadonlyArray<RunnerToController>): ReadonlyArray<string> =>
+  listSessionEvents(sent)
+    .map((frame) => frame.event)
+    .flatMap((event) => (event._tag === "runtime.warning" ? [event.message] : []));
+
+describe("a session whose idle unload allows a hold", () => {
+  it("is unloaded afterMs after its turn when its adapter reports no background work", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = await buildHoldConnection(fake);
+    reportBackgroundWork(fake, () => ({ running: false, endedAt: undefined }));
+
+    await runConnectedOnTestClock(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* startAndFinishTurn(fake, supervisor, sent);
+        yield* TestClock.adjust(HOLD_AFTER_MS - 1);
+        expect(fake.stops).toEqual([]);
+
+        yield* TestClock.adjust(1);
+        yield* waitOnWallClock("sent the exit", () => listExitReasons(sent).length === 1);
+      }),
+    );
+
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "idle_unload" }]);
+    expect(listWarnings(sent)).toEqual([]);
+  });
+
+  // The harness may still answer what the ended work told it, so a check
+  // that comes just after the work ended must not unload the session.
+  it("is unloaded afterMs after its background work ends, also when the work ends just before a check", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = await buildHoldConnection(fake);
+    let work = RUNNING;
+    reportBackgroundWork(fake, () => work);
+
+    await runConnectedOnTestClock(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* startAndFinishTurn(fake, supervisor, sent);
+        yield* TestClock.adjust(HOLD_AFTER_MS - 1_000);
+        work = { running: false, endedAt: yield* Clock.currentTimeMillis };
+
+        yield* TestClock.adjust(HOLD_AFTER_MS - 1);
+        expect(fake.stops).toEqual([]);
+
+        yield* TestClock.adjust(1);
+        yield* waitOnWallClock("sent the exit", () => listExitReasons(sent).length === 1);
+      }),
+    );
+
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "idle_unload" }]);
+    expect(listWarnings(sent)).toEqual([]);
+  });
+
+  it("is unloaded once it has sat holdLimitMs between turns, even with background work, and says what that ended", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = await buildHoldConnection(fake);
+    reportBackgroundWork(fake, () => RUNNING);
+
+    await runConnectedOnTestClock(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* startAndFinishTurn(fake, supervisor, sent);
+        yield* TestClock.adjust(HOLD_LIMIT_MS - 1);
+        expect(fake.stops).toEqual([]);
+
+        yield* TestClock.adjust(1);
+        yield* waitOnWallClock("sent the exit", () => listExitReasons(sent).length === 1);
+      }),
+    );
+
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "idle_unload" }]);
+    expect(listWarnings(sent)).toEqual([
+      "The session was unloaded after 2 hours between turns, which ended its background work, such as a shell moved to the background. The next message resumes it.",
+    ]);
+  });
+
+  it("starts the wait again after a turn that background work opened", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = await buildHoldConnection(fake);
+    reportBackgroundWork(fake, () => RUNNING);
+
+    await runConnectedOnTestClock(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* startAndFinishTurn(fake, supervisor, sent);
+        // A background shell finishes and the agent answers it in a turn of
+        // its own, just before the limit would run out.
+        yield* TestClock.adjust(HOLD_LIMIT_MS - HOLD_AFTER_MS);
+        yield* Effect.sync(() => emitTurnStarted(fake, "t-2"));
+        yield* awaitForwarded(sent, 4);
+        yield* Effect.sync(() => emitTurnCompleted(fake, "t-2"));
+        yield* awaitForwarded(sent, 5);
+
+        yield* TestClock.adjust(HOLD_LIMIT_MS - 1);
+        expect(fake.stops).toEqual([]);
+      }),
+    );
+  });
+
+  // Its scratch directory goes with every exit, and the files it made there
+  // with it.
+  it("is never unloaded when it has no workspace", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    reportBackgroundWork(fake, () => ({ running: false, endedAt: undefined }));
+
+    await runConnectedOnTestClock(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* startAndFinishTurn(fake, supervisor, sent, {
+          ...START,
+          spec: { ...SPEC, timeouts: HOLD_TIMEOUTS },
+        });
+        yield* TestClock.adjust(HOLD_LIMIT_MS * 2);
+      }),
+    );
+
+    expect(fake.stops).toEqual([]);
   });
 });
 

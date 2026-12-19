@@ -16,6 +16,7 @@ import {
   type Profile,
 } from "@hercule/contract";
 import {
+  endPromptTurn,
   exitSession,
   readSubscriptionRow,
   runEffect,
@@ -448,6 +449,31 @@ describe("permission.decide", () => {
       expect(late.message).toMatch(/withdrawn because its session ended/);
       const ended = await readSubscriptionRow(arranged.harness, subscriptionId);
       expect(ended?.ended_reason).toMatch(/the request was withdrawn/);
+    });
+  });
+
+  // An agent asks and ends its turn to wait, so the idle unload that follows
+  // must not end the wait.
+  it("keeps the open request through an idle unload, and resumes the session with the decision", async () => {
+    await withPipeline(async (arranged) => {
+      const { asker } = await spawnTwoWorkers(arranged);
+      const taskId = await createTask(arranged, "Duplicate");
+      const { requestId, subscriptionId } = await requestTaskDelete(arranged, asker, taskId);
+      await endPromptTurn(arranged, asker);
+
+      await exitSession(arranged, asker, 3, "idle_unload");
+
+      expect((await readOpenRequests(arranged, asker.session.id)).map((one) => one.id)).toEqual([
+        requestId,
+      ]);
+      expect((await readRequestNotification(arranged, requestId)).status).toBe("open");
+      const decided = await decide(arranged, requestId, "session");
+      expect(decided.status, await decided.clone().text()).toBe(200);
+      const starts = await waitForStartFrames(arranged, asker.session.id, 2);
+      expect(starts[1]!.input?.text).toContain(requestId);
+      const ended = await readSubscriptionRow(arranged.harness, subscriptionId);
+      expect(ended?.ended_reason).toMatch(/was decided/);
+      expect((await deleteTask(arranged, taskId, readSessionToken(starts[1]!))).status).toBe(200);
     });
   });
 

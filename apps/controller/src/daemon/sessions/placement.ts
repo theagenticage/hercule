@@ -91,7 +91,7 @@ import {
   sessionRecordComposer,
   SessionService,
   sessionRepository,
-  buildTimeouts,
+  buildThreadAndAgentTimeouts,
   type StoredSession,
   validateOptions,
   dedupKeyRepository,
@@ -1746,7 +1746,7 @@ const make = Effect.gen(function* () {
               ? {}
               : { disallowedTools: agent.disallowedTools }),
             ...(decoded.outputSchema === undefined ? {} : { outputSchema: decoded.outputSchema }),
-            timeouts: buildTimeouts(controller),
+            timeouts: buildThreadAndAgentTimeouts(controller),
           } satisfies SessionSpec;
 
           // The Task is made last, after every refusal that writes nothing, and

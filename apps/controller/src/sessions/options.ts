@@ -79,19 +79,46 @@ export const buildTimeouts = (
 
 const DEFAULT_IDLE_UNLOAD_MINUTES = 15;
 
+/** Returns `session.idleUnloadMinutes` in milliseconds, or the default when it is unset. */
+const readIdleUnloadMs = (controller: ScopeSettings<"controller">): number =>
+  (controller["session.idleUnloadMinutes"] ?? DEFAULT_IDLE_UNLOAD_MINUTES) * MINUTE_MS;
+
 /**
  * Returns the timeouts a session that answers an assistant's conversation
  * starts with: those every session has, plus the idle unload. A
  * conversation session sits idle between the owner's messages for hours, and
  * unloading its process saves the runner's memory; the next message resumes
- * it. A Thread is never unloaded, because unloading its process would also
- * end any background process it started, such as a dev server.
+ * it.
  */
 export const buildConversationTimeouts = (
   controller: ScopeSettings<"controller">,
 ): SessionSpec["timeouts"] => ({
   ...buildTimeouts(controller),
-  idleMs: (controller["session.idleUnloadMinutes"] ?? DEFAULT_IDLE_UNLOAD_MINUTES) * MINUTE_MS,
+  idleMs: readIdleUnloadMs(controller),
+});
+
+/**
+ * How long a Thread or an Agent's session may sit idle while its background
+ * work holds off the idle unload. Past it, the session is unloaded anyway, so
+ * a dev server nobody stopped cannot keep a process loaded for good.
+ */
+const IDLE_UNLOAD_HOLD_LIMIT_MS = 24 * 60 * MINUTE_MS;
+
+/**
+ * Returns the timeouts a Thread or an Agent's session starts with: those
+ * every session has, plus the idle unload with a hold (#1661). The session is
+ * unloaded after `session.idleUnloadMinutes` between turns, unless it has
+ * background work that would end with its process, such as a shell moved to
+ * the background; then it is unloaded once that work is over, or after
+ * `IDLE_UNLOAD_HOLD_LIMIT_MS` between turns at the latest. An idle process
+ * holds a slot of its runner and memory that builds on the same machine
+ * need, and the next input resumes the session in place.
+ */
+export const buildThreadAndAgentTimeouts = (
+  controller: ScopeSettings<"controller">,
+): SessionSpec["timeouts"] => ({
+  ...buildTimeouts(controller),
+  idleUnload: { afterMs: readIdleUnloadMs(controller), holdLimitMs: IDLE_UNLOAD_HOLD_LIMIT_MS },
 });
 
 /**
@@ -152,7 +179,8 @@ export const buildAutoCompaction = (
  *
  * - a session that answers a conversation gets the conversation timeouts;
  * - a session that runs a step gets the step session timeouts;
- * - any other session gets those every session has.
+ * - any other session, a Thread or an Agent's session, gets the Thread and
+ *   Agent timeouts.
  *
  * It copies the parent's whole spec rather than picking named fields, so
  * everything an Agent gave the parent also reaches the continuation: the
@@ -178,5 +206,5 @@ export const buildContinuingSpec = (
       ? buildConversationTimeouts(controller)
       : session.runId !== null
         ? buildStepSessionTimeouts(controller)
-        : buildTimeouts(controller),
+        : buildThreadAndAgentTimeouts(controller),
 });
