@@ -212,7 +212,9 @@ async function stopPageMotion(page: Page): Promise<Camera> {
  * Waits until the page has drawn what a change of its size or style makes it
  * draw: every animation and transition that ends has ended, the virtual lists
  * no longer count as scrolling, and two frames have passed. Animations that
- * never end, such as a working face, are not waited for.
+ * never end, such as a working face, are not waited for. Fails when the page
+ * has not settled after `MAXIMUM_SETTLE_ATTEMPTS` rounds, because a measure
+ * taken then could differ from run to run.
  *
  * - A window that shrinks starts transitions, some of them after a delay, so
  *   a measure taken before they end differs from run to run.
@@ -237,6 +239,7 @@ async function waitForPageToSettle(page: Page): Promise<void> {
       // A list that stops counting as scrolling renders again, so the frames are waited for again.
       if (!(await window[${JSON.stringify(SCROLL_TIMERS_FUNCTION)}]())) return;
     }
+    throw new Error("The page did not settle within ${String(MAXIMUM_SETTLE_ATTEMPTS)} rounds: an animation or a scroll kept starting again.");
   })()`);
 }
 
