@@ -125,12 +125,14 @@ export const RailPage = Schema.Literals([
 export type RailPage = Schema.Schema.Type<typeof RailPage>;
 
 /**
- * A tile the user pinned on the desktop sidebar's rail: a project (`null` for
- * the threads in no project) or a Work page.
+ * A tile the user pinned on the desktop sidebar's rail: `project:<id>` for a
+ * project, `project:none` for the threads in no project, or `page:<page>`
+ * for a Work page.
  */
 export const RailTile = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("project"), projectId: Schema.NullOr(Id) }),
-  Schema.Struct({ kind: Schema.Literal("page"), page: RailPage }),
+  Schema.TemplateLiteral(["project:", Id]),
+  Schema.Literal("project:none"),
+  Schema.TemplateLiteral(["page:", RailPage]),
 ]);
 
 export type RailTile = Schema.Schema.Type<typeof RailTile>;

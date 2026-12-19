@@ -158,3 +158,17 @@ export const narrowRowsByProject = (
         (row) =>
           shown.has(row.projectId) || row.members.some((member) => member.sessionId === selectedId),
       );
+
+/**
+ * Returns how many rows not marked Done a narrowing to the projects in
+ * `shown` hides. The open thread's row, which `narrowRowsByProject` keeps,
+ * is not hidden.
+ */
+export const countHiddenRows = (
+  rows: readonly GroupRow[],
+  shown: ReadonlySet<string | null>,
+  selectedId: string | null,
+): number => {
+  const kept = new Set(narrowRowsByProject(rows, shown, selectedId));
+  return rows.filter((row) => row.doneAt === null && !kept.has(row)).length;
+};

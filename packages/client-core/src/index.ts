@@ -978,6 +978,7 @@ export {
 } from "./threads/snooze";
 export { canMarkUnread, decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
+  countHiddenRows,
   DEFAULT_SIDEBAR_PREFERENCES,
   decideShownProjects,
   narrowRowsByProject,
@@ -987,11 +988,11 @@ export {
 } from "./threads/sidebar-order";
 export {
   abbreviateProjectName,
-  countHiddenRows,
   countRowsByProject,
   decideRailTiles,
-  keyRailTile,
   moveRailTile,
+  pickProjectRailTile,
+  readRailTile,
   toggleRailTile,
   type ProjectRowCounts,
 } from "./threads/sidebar-rail";

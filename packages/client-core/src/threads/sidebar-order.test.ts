@@ -17,6 +17,7 @@ import { ANTHROPIC_IDENTITY, buildProviderAccount } from "../providers.testing";
 import type { GroupRow } from "./group-row";
 import { prepareSessionPresentation } from "./session-presentation";
 import {
+  countHiddenRows,
   decideShownProjects,
   filterRowsByShow,
   narrowRowsByProject,
@@ -313,5 +314,20 @@ describe("sidebar-order", () => {
       "loose",
       "ops",
     ]);
+  });
+
+  it("counts the rows not marked Done that a narrowing hides, but not the row the user has open", () => {
+    const rows = describeRows([
+      thread("webshop-1", 1),
+      thread("webshop-2", 2),
+      thread("webshop-done", 3, { done: { at: at(4), by: "user" } }),
+      thread("ops", 5, { projectId: OPS_PROJECT.id }),
+      thread("loose", 6, { projectId: null }),
+    ]);
+
+    expect(countHiddenRows(rows, new Set([OPS_PROJECT.id]), null)).toBe(3);
+    expect(countHiddenRows(rows, new Set([WEBSHOP_PROJECT.id, null]), null)).toBe(1);
+    expect(countHiddenRows(rows, new Set(["p-without-rows"]), null)).toBe(4);
+    expect(countHiddenRows(rows, new Set([OPS_PROJECT.id]), "webshop-1")).toBe(2);
   });
 });

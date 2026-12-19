@@ -1,8 +1,8 @@
 /**
  * Tests the desktop sidebar's rail: its tiles by default and once the user
- * pinned some, a deleted project's tile, pinning and moving a tile, the count
- * of what waits on the user in each project, what a narrowing hides, and the
- * letters a project's tile shows.
+ * pinned some, a deleted project's tile, pinning and moving a tile, what a
+ * tile stands for, the count of what waits on the user in each project, and
+ * the letters a project's tile shows.
  *
  * Rows are described by `prepareSessionPresentation`, the way the sidebar gets
  * them, from sessions in no workspace, so each session is a row of its own.
@@ -14,10 +14,10 @@ import type { GroupRow } from "./group-row";
 import { prepareSessionPresentation } from "./session-presentation";
 import {
   abbreviateProjectName,
-  countHiddenRows,
   countRowsByProject,
   decideRailTiles,
   moveRailTile,
+  readRailTile,
   toggleRailTile,
 } from "./sidebar-rail";
 import {
@@ -55,9 +55,10 @@ const describeRows = (sessions: readonly Session[]): readonly GroupRow[] =>
     accounts: [buildProviderAccount(ANTHROPIC_IDENTITY)],
   }).groupRows;
 
-const project = (projectId: string | null): RailTile => ({ kind: "project", projectId });
-const INBOX: RailTile = { kind: "page", page: "inbox" };
-const WIKI: RailTile = { kind: "page", page: "wiki" };
+const project = (projectId: string): RailTile => `project:${projectId}`;
+const NO_PROJECT: RailTile = "project:none";
+const INBOX: RailTile = "page:inbox";
+const WIKI: RailTile = "page:wiki";
 
 describe("the sidebar's rail", () => {
   it("holds every project with a thread not marked Done, in the projects' order, then the Inbox, until the user changes it", () => {
@@ -83,10 +84,10 @@ describe("the sidebar's rail", () => {
   });
 
   it("keeps the user's tiles in their order, but drops a deleted project's tile", () => {
-    const saved = [WIKI, project("p-deleted"), project(null), project(OPS_PROJECT.id)];
+    const saved = [WIKI, project("p-deleted"), NO_PROJECT, project(OPS_PROJECT.id)];
     expect(decideRailTiles(saved, PROJECTS, {})).toEqual([
       WIKI,
-      project(null),
+      NO_PROJECT,
       project(OPS_PROJECT.id),
     ]);
     expect(
@@ -95,8 +96,17 @@ describe("the sidebar's rail", () => {
   });
 
   it("pins a tile at the end, and unpins a pinned one", () => {
-    expect(toggleRailTile([INBOX], project(null))).toEqual([INBOX, project(null)]);
-    expect(toggleRailTile([project(null), INBOX, WIKI], INBOX)).toEqual([project(null), WIKI]);
+    expect(toggleRailTile([INBOX], NO_PROJECT)).toEqual([INBOX, NO_PROJECT]);
+    expect(toggleRailTile([NO_PROJECT, INBOX, WIKI], INBOX)).toEqual([NO_PROJECT, WIKI]);
+  });
+
+  it("reads what a tile stands for", () => {
+    expect(readRailTile(project(OPS_PROJECT.id))).toEqual({
+      kind: "project",
+      projectId: OPS_PROJECT.id,
+    });
+    expect(readRailTile(NO_PROJECT)).toEqual({ kind: "project", projectId: null });
+    expect(readRailTile(WIKI)).toEqual({ kind: "page", page: "wiki" });
   });
 
   it("moves a dragged tile to the place of the tile it is dropped on", () => {
@@ -127,23 +137,8 @@ describe("the sidebar's rail", () => {
     expect(countRowsByProject(rows)).toEqual({
       [`project:${WEBSHOP_PROJECT.id}`]: { live: 2, waiting: 1 },
       [`project:${OPS_PROJECT.id}`]: { live: 0, waiting: 0 },
-      "project:": { live: 1, waiting: 1 },
+      "project:none": { live: 1, waiting: 1 },
     });
-  });
-
-  it("counts the rows not marked Done that a narrowing to some projects hides", () => {
-    const counts = countRowsByProject(
-      describeRows([
-        thread("webshop-1"),
-        thread("webshop-2"),
-        thread("webshop-done", { done: DONE }),
-        thread("ops", { projectId: OPS_PROJECT.id }),
-        thread("loose", { projectId: null }),
-      ]),
-    );
-    expect(countHiddenRows(counts, new Set([OPS_PROJECT.id]))).toBe(3);
-    expect(countHiddenRows(counts, new Set([WEBSHOP_PROJECT.id, null]))).toBe(1);
-    expect(countHiddenRows(counts, new Set(["p-without-rows"]))).toBe(4);
   });
 });
 

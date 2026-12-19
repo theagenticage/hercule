@@ -8,6 +8,9 @@
  *   attention, and the projects keep their order whatever the Show choice is;
  * - the Show choice, in both groupings and on the Done shelf, which always
  *   keeps the open row;
+ * - the projects shown, in both groupings and with every Show choice, on the
+ *   Working, Snoozed and Done shelves too, never on Waiting on you, and
+ *   always keeping the open row;
  * - the order does not move while an agent streams.
  *
  * Rows come from `prepareSessionPresentation`, as the sidebar gets them, from
@@ -403,6 +406,71 @@ describe("selectSidebar", () => {
     for (const show of ["all", "hideWorking", "needsMe"] as const) {
       const view = select(sessions, { ...withShow("state", show), waiting: [entry] });
       expect(view.waiting?.rows, show).toEqual([entry]);
+    }
+  });
+
+  it("narrows every list but Waiting on you to the projects shown, as if only their threads were listed, keeping the open row", () => {
+    const asleep: Partial<Session> = { snoozedAt: at(5), snoozeId: "call-1" };
+    const ops = (id: string, created: number, over: Partial<Session> = {}): Session =>
+      thread(id, created, { projectId: OPS_PROJECT.id, ...over });
+    const opsSessions = [
+      ops("ops-idle", 0),
+      ops("ops-busy", 1, BUSY),
+      ops("ops-unread", 2, turn(10, 1)),
+      ops("ops-asleep", 3, asleep),
+      ops("ops-gone", 4, done(12)),
+    ];
+    const sessions = [
+      ...opsSessions,
+      thread("web-idle", 5),
+      thread("web-busy", 6, BUSY),
+      thread("web-asleep", 7, asleep),
+      thread("web-gone", 8, done(13)),
+      thread("loose", 9, { projectId: null }),
+    ];
+    const entry: Waiting = {
+      kind: "session",
+      sessionId: "web-idle",
+      requestId: "r-1",
+      title: "A thread",
+      groupKey: "session:web-idle",
+      groupName: "A thread",
+      askerLabel: null,
+      question: "Run git push?",
+      newestRequestId: "r-1",
+      openRequestIds: ["r-1"],
+      notificationBody: "Run git push?",
+      activityAt: at(1),
+    };
+    const readLists = (view: SidebarView) => ({
+      body:
+        view.body.grouping === "state"
+          ? [...leads(view.body.threads.rows), ...leads(view.body.working?.rows ?? [])]
+          : readProjects(view).flatMap((section) => leads(section.rows)),
+      snoozed: leads(view.snoozed?.rows ?? []),
+      done: leads(view.doneShelf.rows),
+      doneCount: view.doneShelf.count,
+    });
+
+    for (const preferences of [BY_STATE, BY_PROJECT]) {
+      for (const show of ["all", "hideWorking", "needsMe"] as const) {
+        const name = `${preferences.grouping}, ${show}`;
+        const choices = {
+          preferences: { ...preferences, show, workingOpen: true, snoozedOpen: true },
+          doneShelfLimit: 10,
+          waiting: [entry],
+        };
+        const narrowed = select(sessions, { ...choices, shownProjects: new Set([OPS_PROJECT.id]) });
+        expect(readLists(narrowed), name).toEqual(readLists(select(opsSessions, choices)));
+        expect(narrowed.waiting?.rows, name).toEqual([entry]);
+
+        const open = select(sessions, {
+          ...choices,
+          shownProjects: new Set([OPS_PROJECT.id]),
+          selectedId: "web-idle",
+        });
+        expect(readLists(open).body, name).toContain("web-idle");
+      }
     }
   });
 

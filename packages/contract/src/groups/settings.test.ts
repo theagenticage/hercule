@@ -38,6 +38,13 @@ describe("the sidebar settings", () => {
       "ui.sidebar.show": "needsMe",
       "ui.sidebar.workingOpen": true,
       "ui.sidebar.snoozedOpen": false,
+      "ui.sidebar.projects": ["01a28b9e-faed-7103-ba2a-7f561a026938", null],
+      "ui.sidebar.rail": [
+        "project:01a28b9e-faed-7103-ba2a-7f561a026938",
+        "project:none",
+        "page:inbox",
+        "page:fleet",
+      ],
     };
     expect(decode(SettingsPatch)({ user: written })).toMatchObject({
       _tag: "Success",
@@ -49,16 +56,22 @@ describe("the sidebar settings", () => {
   });
 
   it("rejects invalid values for sidebar settings", () => {
-    const cases: ReadonlyArray<readonly [string, string]> = [
+    const cases: ReadonlyArray<readonly [string, unknown]> = [
       ["ui.sidebar.grouping", "workspace"],
       ["ui.sidebar.show", "working"],
       ["ui.sidebar.workingOpen", "yes"],
       ["ui.sidebar.snoozedOpen", "yes"],
+      ["ui.sidebar.projects", ["webshop"]],
+      ["ui.sidebar.rail", ["project:webshop"]],
+      ["ui.sidebar.rail", ["project:"]],
+      ["ui.sidebar.rail", ["page:settings"]],
+      ["ui.sidebar.rail", ["inbox"]],
     ];
     for (const [key, value] of cases) {
-      expect(decode(SettingsPatch)({ user: { [key]: value } })._tag, `${key}=${value}`).toBe(
-        "Failure",
-      );
+      expect(
+        decode(SettingsPatch)({ user: { [key]: value } })._tag,
+        `${key}=${JSON.stringify(value)}`,
+      ).toBe("Failure");
     }
   });
 });

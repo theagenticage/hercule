@@ -2,15 +2,26 @@
  * The desktop sidebar's rail: the tiles the user pinned along its left edge,
  * projects and Work pages, in the user's order (`ui.sidebar.rail`).
  */
-import type { Project, RailTile } from "@hercule/contract";
+import type { Project, RailPage, RailTile } from "@hercule/contract";
 import type { GroupRow } from "./group-row";
 
 /** The Inbox's tile, the one page the rail holds until the user changes it. */
-const INBOX_TILE: RailTile = { kind: "page", page: "inbox" };
+const INBOX_TILE: RailTile = "page:inbox";
 
-/** Returns a key that tells `tile` apart from every other tile, for a list key and for equality. */
-export const keyRailTile = (tile: RailTile): string =>
-  tile.kind === "page" ? `page:${tile.page}` : `project:${tile.projectId ?? ""}`;
+/** Returns the rail tile of the project `projectId`, `null` for the threads in no project. */
+export const pickProjectRailTile = (projectId: string | null): RailTile =>
+  projectId === null ? "project:none" : `project:${projectId}`;
+
+/** Returns what the rail tile `tile` stands for: a project (`null` for no project) or a Work page. */
+export const readRailTile = (
+  tile: RailTile,
+):
+  | { readonly kind: "project"; readonly projectId: string | null }
+  | { readonly kind: "page"; readonly page: RailPage } => {
+  if (tile.startsWith("page:")) return { kind: "page", page: tile.slice(5) as RailPage };
+  const projectId = tile.slice(8);
+  return { kind: "project", projectId: projectId === "none" ? null : projectId };
+};
 
 /** How many of a project's rows are not marked Done, and how many wait on the user. */
 export interface ProjectRowCounts {
@@ -19,9 +30,9 @@ export interface ProjectRowCounts {
 }
 
 /**
- * Returns the counts of each project's rows, keyed by the key of the
- * project's rail tile (`keyRailTile`), so the threads in no project count
- * too. A project with no row is not in it. A row waits on the user when its
+ * Returns the counts of each project's rows, keyed by the project's rail
+ * tile (`pickProjectRailTile`), so the threads in no project count too. A
+ * project with no row is not in it. A row waits on the user when its
  * attention tier is `waiting`.
  *
  * The result holds only plain values, so a caller can keep its identity
@@ -32,28 +43,11 @@ export const countRowsByProject = (
 ): Readonly<Record<string, ProjectRowCounts>> => {
   const counts: Record<string, { live: number; waiting: number }> = {};
   for (const row of rows) {
-    const key = keyRailTile({ kind: "project", projectId: row.projectId });
-    const held = (counts[key] ??= { live: 0, waiting: 0 });
+    const held = (counts[pickProjectRailTile(row.projectId)] ??= { live: 0, waiting: 0 });
     if (row.doneAt === null) held.live += 1;
     if (row.attention.tier === "waiting") held.waiting += 1;
   }
   return counts;
-};
-
-/**
- * Returns how many rows not marked Done a narrowing to the projects in
- * `shown` hides: every project's count in `counts` but those of `shown`.
- */
-export const countHiddenRows = (
-  counts: Readonly<Record<string, ProjectRowCounts>>,
-  shown: ReadonlySet<string | null>,
-): number => {
-  let hidden = 0;
-  for (const { live } of Object.values(counts)) hidden += live;
-  for (const projectId of shown) {
-    hidden -= counts[keyRailTile({ kind: "project", projectId })]?.live ?? 0;
-  }
-  return hidden;
 };
 
 /**
@@ -74,24 +68,20 @@ export const decideRailTiles = (
   if (saved === null) {
     return [
       ...projects
-        .map((project): RailTile => ({ kind: "project", projectId: project.id }))
-        .filter((tile) => (counts[keyRailTile(tile)]?.live ?? 0) > 0),
+        .map((project) => pickProjectRailTile(project.id))
+        .filter((tile) => (counts[tile]?.live ?? 0) > 0),
       INBOX_TILE,
     ];
   }
-  const listed = new Set(projects.map((project) => project.id));
+  const listed = new Set(projects.map((project) => pickProjectRailTile(project.id)));
   return saved.filter(
-    (tile) => tile.kind === "page" || tile.projectId === null || listed.has(tile.projectId),
+    (tile) => tile.startsWith("page:") || tile === "project:none" || listed.has(tile),
   );
 };
 
 /** Returns `tiles` with `tile` added at the end, or taken out when it is there. */
-export const toggleRailTile = (tiles: readonly RailTile[], tile: RailTile): readonly RailTile[] => {
-  const key = keyRailTile(tile);
-  return tiles.some((each) => keyRailTile(each) === key)
-    ? tiles.filter((each) => keyRailTile(each) !== key)
-    : [...tiles, tile];
-};
+export const toggleRailTile = (tiles: readonly RailTile[], tile: RailTile): readonly RailTile[] =>
+  tiles.includes(tile) ? tiles.filter((each) => each !== tile) : [...tiles, tile];
 
 /**
  * Returns `tiles` with the tile `from` moved to where the tile `onto` is, the
@@ -104,9 +94,8 @@ export const moveRailTile = (
   from: RailTile,
   onto: RailTile,
 ): readonly RailTile[] => {
-  const keys = tiles.map(keyRailTile);
-  const fromIndex = keys.indexOf(keyRailTile(from));
-  const ontoIndex = keys.indexOf(keyRailTile(onto));
+  const fromIndex = tiles.indexOf(from);
+  const ontoIndex = tiles.indexOf(onto);
   if (fromIndex === -1 || ontoIndex === -1 || fromIndex === ontoIndex) return tiles;
   const moved = tiles.filter((_, index) => index !== fromIndex);
   moved.splice(ontoIndex, 0, tiles[fromIndex]!);
