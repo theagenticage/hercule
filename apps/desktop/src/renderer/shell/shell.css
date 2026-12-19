@@ -40,7 +40,10 @@
 
    Only showing and hiding the sidebar slide the box's width: open over
    --dur-3, shut over --dur-2, and from wherever it is when the user changes
-   their mind halfway. A drag or a key resizes it at once.
+   their mind halfway. A drag or a key resizes it at once, and so does a
+   resize of the window, which changes the width the box may take: the
+   width transitions only while `data-sliding` is on the shell, which the
+   shell sets for one slide; see `Shell`.
 
    The sidebar sits in the box's one grid column, which keeps the full width
    while the box narrows, and its right edge stays on the box's right edge.
@@ -66,6 +69,8 @@
   min-height: 0;
   overflow: hidden;
   contain: paint;
+}
+.app[data-sliding] .side-slot {
   transition: width var(--dur-3) var(--ease-out);
 }
 .side-slot > .side {
@@ -73,6 +78,8 @@
 }
 .app[data-sidebar-box="closed"] .side-slot {
   width: 0;
+}
+.app[data-sliding][data-sidebar-box="closed"] .side-slot {
   transition-duration: var(--dur-2);
 }
 .app[data-sidebar-box="closed"] .side-slot > .side {

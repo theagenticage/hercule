@@ -131,4 +131,48 @@ describe("the sidebar's layout", () => {
     await relaunched.getByRole("button", { name: `Show the sidebar ${TOGGLE_KEY}` }).click();
     await expect.poll(() => readSidebar(relaunched)).toEqual({ state: "open", width: 356 });
   });
+
+  it("slides as it hides and shows, and never as the window is resized", async () => {
+    const { url } = await arrangeFleet();
+    const { app, page } = await openSignedIn(url);
+    expect(await readSidebar(page)).toEqual({ state: "open", width: 316 });
+    // Every transition that starts on the sidebar's box, by the property it moves.
+    await page.evaluate(() => {
+      const slot = document.querySelector(".side-slot")!;
+      const slides: string[] = [];
+      Object.assign(window, { slides });
+      slot.addEventListener("transitionrun", (event) => {
+        if (event.target === slot) slides.push((event as TransitionEvent).propertyName);
+      });
+    });
+    const readSlides = () =>
+      page.evaluate(() => (window as unknown as { slides: string[] }).slides);
+    const readSliding = () =>
+      page.evaluate(() => document.querySelector<HTMLElement>(".app")!.dataset["sliding"]);
+    const resizeWindow = (width: number, height: number) =>
+      app.evaluate(
+        ({ BrowserWindow }, size) => {
+          BrowserWindow.getAllWindows()[0]!.setSize(size.width, size.height);
+        },
+        { width, height },
+      );
+
+    // At the window's minimum size, 800 by 500, the sidebar narrows to leave
+    // the main pane its 520px. A box still sliding would read narrower until
+    // the slide ended, so the width read here is the end of any slide.
+    await resizeWindow(800, 500);
+    await expect.poll(() => readSidebar(page)).toEqual({ state: "open", width: 280 });
+    expect(await readSlides()).toEqual([]);
+
+    await page.getByRole("button", { name: `Hide the sidebar ${TOGGLE_KEY}` }).click();
+    await expect.poll(() => readSidebar(page)).toEqual({ state: "closed", width: 0 });
+    await page.getByRole("button", { name: `Show the sidebar ${TOGGLE_KEY}` }).click();
+    await expect.poll(() => readSidebar(page)).toEqual({ state: "open", width: 280 });
+    await expect.poll(readSliding).toBeUndefined();
+    expect(await readSlides()).toEqual(["width", "width"]);
+
+    await resizeWindow(1000, 600);
+    await expect.poll(() => readSidebar(page)).toEqual({ state: "open", width: 316 });
+    expect(await readSlides()).toEqual(["width", "width"]);
+  });
 });

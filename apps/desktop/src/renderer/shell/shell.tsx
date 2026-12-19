@@ -69,6 +69,11 @@ export function Shell({
   // React does not render the attribute, so
   // setting it draws nothing but the box. Under Reduce motion nothing moves,
   // and when the shell first draws nothing slides, so the box follows at once.
+  // The box's width transitions only while `data-sliding` is on the shell, so
+  // a resize of the window, which changes the width the box may take, never
+  // slides it. The attribute is set with the box, and taken off once the box
+  // has stopped moving: a slide reversed halfway is cancelled and replaced by
+  // the slide back, so the box is still moving when the first one is cancelled.
   useLayoutEffect(() => {
     const shell = shellRef.current!;
     const box = collapsed ? "closed" : "open";
@@ -83,6 +88,8 @@ export function Shell({
     // second one in the frame after it.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
+        if (shell.dataset["sidebarBox"] === box) return;
+        shell.dataset["sliding"] = "";
         shell.dataset["sidebarBox"] = box;
       });
     });
@@ -90,6 +97,21 @@ export function Shell({
       cancelAnimationFrame(frame);
     };
   }, [collapsed]);
+
+  useEffect(() => {
+    const slot = slotRef.current!;
+    const endSlide = (event: TransitionEvent): void => {
+      if (event.target === slot && slot.getAnimations().length === 0) {
+        delete shellRef.current!.dataset["sliding"];
+      }
+    };
+    slot.addEventListener("transitionend", endSlide);
+    slot.addEventListener("transitioncancel", endSlide);
+    return () => {
+      slot.removeEventListener("transitionend", endSlide);
+      slot.removeEventListener("transitioncancel", endSlide);
+    };
+  }, []);
 
   // A hidden sidebar cannot hold the focus, and the handle goes away with it.
   // So the focus inside the sidebar, or on the handle that hid it, would fall
