@@ -607,9 +607,11 @@ export interface AppliedReport {
  * - `notDelivered`: the reason the input went back to waiting, or was
  *   cancelled because the runner failed it, its session exited or its step's
  *   run ended;
- * - `steerDeferred`: the runner could not fold the input into the running
- *   turn, and the input is waiting again, to run as the next turn. It is not
- *   a failure, so the caller tells its own caller the input is queued;
+ * - `deferred`: the input is waiting again, and runs without anyone sending
+ *   it again: the runner could not fold it into the running turn, so it runs
+ *   as the next turn, or the session stopped as it arrived, so it resumes the
+ *   session. It is not a failure, so the caller tells its own caller the
+ *   input is queued;
  * - `unconfirmed`: the input is an agent step's prompt that got no answer,
  *   so it is marked `sent` and never sent again. `resultRequest` asks the
  *   runner how the step's turn ended; the caller tells it to the runner.
@@ -617,7 +619,7 @@ export interface AppliedReport {
 export type RecordedInputAnswer =
   | { readonly _tag: "delivered"; readonly delivery: Delivery }
   | { readonly _tag: "notDelivered"; readonly reason: string }
-  | { readonly _tag: "steerDeferred" }
+  | { readonly _tag: "deferred" }
   | { readonly _tag: "unconfirmed"; readonly resultRequest: AgentStepResultRequest };
 
 /** Returns a stored input as the API shows it: each image without the digest only a runner checks. */
@@ -4376,9 +4378,9 @@ const make = Effect.gen(function* () {
      *   happens next depends on the kind of failure the runner reported:
      *   - Most failures put the input back to waiting
      *     (`returnUndeliveredInput`), and `notDelivered` is returned.
-     *   - A refused steer also puts it back to waiting, but it is no
-     *     failure: `steerDeferred` is returned, and the input runs as the
-     *     next turn.
+     *   - A refused steer, or a session that was not running, also puts it
+     *     back to waiting, but it is no failure: `deferred` is returned, and
+     *     the input runs as the next turn, or resumes the session.
      *   - A failure that sending the input again would not mend cancels the
      *     input (`failUndeliveredInput`), and `notDelivered` is returned.
      * - The frame left but the connection ended before the answer came:
@@ -4457,6 +4459,13 @@ const make = Effect.gen(function* () {
         //   second would be refused again.
         switch (answer.error._tag) {
           case "SessionNotRunning":
+            // The session stopped, or was stopping, as the input arrived. An
+            // input put back to waiting resumes the session, as one that
+            // keeps its inputs through an idle unload does, so a caller
+            // told it failed could send it again and run it twice.
+            return (yield* returnUndeliveredInput(row, reason))
+              ? ({ _tag: "deferred" } as const)
+              : ({ _tag: "notDelivered", reason } as const);
           case "InputNotDelivered":
           case "SessionAlreadyRunning":
           case "AdapterFailed":
@@ -4469,7 +4478,7 @@ const make = Effect.gen(function* () {
             // for good), or settled by a concurrent path. Then it is not
             // queued, and saying so would be wrong.
             return (yield* returnUndeliveredInput(row, reason))
-              ? ({ _tag: "steerDeferred" } as const)
+              ? ({ _tag: "deferred" } as const)
               : ({ _tag: "notDelivered", reason } as const);
           case "ModelChangeRefused":
           case "HarnessNotInstalled":

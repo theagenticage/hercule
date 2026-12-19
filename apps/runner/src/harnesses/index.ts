@@ -341,6 +341,17 @@ export interface InstallOutcome {
   readonly message?: string;
 }
 
+/** What an adapter knows of a session's background work (`HarnessAdapter.backgroundWork`). */
+export interface BackgroundWork {
+  /** Whether any of it runs now. */
+  readonly running: boolean;
+  /**
+   * When the last of it ended, in epoch milliseconds; `undefined` when none
+   * has ended in this process.
+   */
+  readonly endedAt: number | undefined;
+}
+
 export interface HarnessAdapter {
   readonly harnessId: string;
   /** The name the user knows the harness by: "Claude Code", "Codex", "pi" or "Antigravity". */
@@ -542,14 +553,15 @@ export interface HarnessAdapter {
   readonly listSessions: Effect.Effect<ReadonlyArray<SessionBinding>>;
 
   /**
-   * Whether the session runs work between turns that would end with its
-   * process, such as a shell moved to the background. While it does, the
-   * supervisor holds off an idle unload that allows a hold
-   * (`SessionSpec.timeouts.idleUnload`). False for a session this adapter
-   * does not hold. An adapter whose harness reports no such work leaves it
-   * out, and its sessions are unloaded on their idle time alone.
+   * The session's work between turns that would end with its process, such
+   * as a shell moved to the background. While it runs, the supervisor holds
+   * off an idle unload that allows a hold (`SessionSpec.timeouts.idleUnload`),
+   * and counts the idle time again from when it ended. Nothing runs for a
+   * session this adapter does not hold. An adapter whose harness reports no
+   * such work leaves it out, and its sessions are unloaded on their idle time
+   * alone.
    */
-  readonly hasBackgroundWork?: (sessionId: string) => Effect.Effect<boolean>;
+  readonly backgroundWork?: (sessionId: string) => Effect.Effect<BackgroundWork>;
 
   /**
    * Deletes what the harness keeps about one session in the Harness Home

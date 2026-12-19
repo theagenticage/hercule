@@ -325,6 +325,34 @@ describe("an exit of a Thread with input waiting", () => {
     });
   });
 
+  // A caller told the input failed would send it again, and it would run
+  // twice once the Thread is resumed for the first.
+  it("answers queued for an input the runner refuses while it unloads the Thread, and runs it once after the unload", async () => {
+    await withAgentFleet(async (arranged) => {
+      const thread = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      await waitForStartFrames(arranged, thread.id, 1);
+      reportStarted(arranged, thread.id);
+      const next = await runTurn(arranged, thread.id, 2, "t1", ["hello"]);
+      arranged.wire.answering(() => ({
+        error: new SessionNotRunning({ message: "This session is stopping on this runner." }),
+      }));
+
+      const response = await post(
+        arranged.harness.base,
+        `/api/v1/sessions/${thread.id}/input`,
+        { text: "again" },
+        arranged.token,
+      );
+
+      expect(response.status, await response.clone().text()).toBe(200);
+      const { inputId, result } = (await response.json()) as { inputId: string; result: string };
+      expect(result).toBe("queued");
+      arranged.wire.answering(() => "opened");
+      await reportExit(arranged, thread.id, next, "idle_unload");
+      await expectResumedAndRunOnce(arranged, thread, inputId);
+    });
+  });
+
   // A runner that was away when it unloaded the Thread cannot report that
   // exit, so the controller learns of it as a runner restart.
   it("keeps a queued input when its runner reports it no longer holds the Thread, and resumes the Thread for it", async () => {

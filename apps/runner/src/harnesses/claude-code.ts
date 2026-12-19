@@ -104,6 +104,7 @@ import {
 } from "./claude-code-edit-marks";
 import type {
   AdapterTurnInput,
+  BackgroundWork,
   EditMarks,
   HarnessAdapter,
   HarnessRunnerContext,
@@ -1334,6 +1335,8 @@ interface Live {
    * starts at 0.
    */
   backgroundTasks: number;
+  /** When `backgroundTasks` last fell to 0, in epoch milliseconds; `undefined` until it has. */
+  backgroundWorkEndedAt: number | undefined;
   /** Aborted by `stopSession`, so a stop does not wait for the images still uploading. */
   readonly uploads: AbortController;
   /**
@@ -1698,7 +1701,9 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
           // with no list counts as no background work rather than crashing
           // the session's pump.
           const tasks: unknown = (sdk as { readonly tasks?: unknown }).tasks;
-          held.backgroundTasks = Array.isArray(tasks) ? tasks.length : 0;
+          const running = Array.isArray(tasks) ? tasks.length : 0;
+          if (held.backgroundTasks > 0 && running === 0) held.backgroundWorkEndedAt = Date.now();
+          held.backgroundTasks = running;
         }
         reportUsage(held, withReferences);
         publishMessageEvents(held, normalize(held.state, withReferences));
@@ -1875,6 +1880,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
           editMarks: ctx.editMarks,
           shellItems: new Map(),
           backgroundTasks: 0,
+          backgroundWorkEndedAt: undefined,
           uploads: new AbortController(),
           parks: new Map(),
           stopping: undefined,
@@ -2054,8 +2060,14 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
 
     listSessions: Effect.sync(() => [...live.values()].map((held) => held.binding)),
 
-    hasBackgroundWork: (sessionId: string): Effect.Effect<boolean> =>
-      Effect.sync(() => (live.get(sessionId)?.backgroundTasks ?? 0) > 0),
+    backgroundWork: (sessionId: string): Effect.Effect<BackgroundWork> =>
+      Effect.sync(() => {
+        const held = live.get(sessionId);
+        return {
+          running: (held?.backgroundTasks ?? 0) > 0,
+          endedAt: held?.backgroundWorkEndedAt,
+        };
+      }),
 
     // Claude Code names a project folder after the cwd the session ran in,
     // and the adapter is not given the cwd. The session's files are found by

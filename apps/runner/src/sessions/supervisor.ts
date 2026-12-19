@@ -52,6 +52,7 @@ import {
 import {
   describeMissingAdapter,
   type AdapterTurnInput,
+  type BackgroundWork,
   type HarnessAdapter,
   type SessionUsageReport,
 } from "../harnesses";
@@ -254,6 +255,10 @@ interface Live {
    * stopped with `idle_unload` once it has sat `afterMs` between turns,
    * unless its adapter reports background work, and after `holdLimitMs`
    * between turns at the latest. It takes the place of `idleMs`.
+   *
+   * A session with no workspace never has one: it runs in a scratch
+   * directory that every exit removes, so an unload nobody asked for would
+   * delete the files it made there.
    */
   readonly idleUnload: SessionSpec["timeouts"]["idleUnload"];
   /**
@@ -382,6 +387,9 @@ interface ArrivedStart {
  */
 const findLibrarySkillsFolder = (arrived: ArrivedStart): string | undefined =>
   arrived.librarySkills.length === 0 ? undefined : arrived.sessionSkillsFolder;
+
+/** The background work of a session whose adapter reports none. */
+const NO_WORK: BackgroundWork = { running: false, endedAt: undefined };
 
 /**
  * Checks that no agent of the session has a turn open or waits on its user,
@@ -909,18 +917,18 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     });
 
   /**
-   * The idle wait of an idle unload with a hold (#1661). Every `afterMs`, it
-   * asks the adapter whether the session has background work, and unloads
-   * the session at the first check that finds none, unless the check before
-   * it found some: work that just ended may still be telling the harness its
-   * result, which the harness can answer with a turn of its own, so the
-   * session gets one more `afterMs` first. A session that has sat between turns for
-   * `holdLimitMs` is unloaded even with background work, and a warning on
-   * its stream tells its reader what the unload ended, because nobody asked
-   * for that work to stop.
+   * The idle wait of an idle unload with a hold (#1661). The session is
+   * unloaded once nothing has happened for `afterMs`: no turn, and no
+   * background work (`HarnessAdapter.backgroundWork`). Work that runs holds
+   * the unload off, and the quiet time is counted from when it ended, because
+   * the harness may still answer what the ended work told it with a turn of
+   * its own. While work runs, the adapter is asked again every `afterMs`. A
+   * session that has sat between turns for `holdLimitMs` is unloaded even
+   * with background work running, and a warning on its stream tells its
+   * reader what the unload ended, because nobody asked for that work to stop.
    *
-   * The time between turns is read from the clock after every sleep, so the
-   * limit holds after a machine slept, when a timer alone would run late.
+   * The time is read from the clock after every sleep, so the limit holds
+   * after a machine slept, when a timer alone would run late.
    */
   const waitOutHold = (
     held: Live,
@@ -929,25 +937,29 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       const idleSince = yield* Clock.currentTimeMillis;
-      let heldAtLastCheck = false;
+      const limitAt = idleSince + holdLimitMs;
+      let checkAt = idleSince + afterMs;
       while (true) {
-        const untilLimit = idleSince + holdLimitMs - (yield* Clock.currentTimeMillis);
-        yield* Effect.sleep(Duration.millis(Math.max(1, Math.min(afterMs, untilLimit))));
+        const sleepMs = Math.min(checkAt, limitAt) - (yield* Clock.currentTimeMillis);
+        yield* Effect.sleep(Duration.millis(Math.max(1, sleepMs)));
         if (live.get(sessionId) !== held || held.pendingStop !== undefined) break;
-        const holds = yield* held.adapter.hasBackgroundWork?.(sessionId) ?? Effect.succeed(false);
-        if (!holds && !heldAtLastCheck) break;
-        if ((yield* Clock.currentTimeMillis) - idleSince >= holdLimitMs) {
-          if (!holds) break;
-          yield* forwardEvent({
-            _tag: "runtime.warning",
-            eventId: crypto.randomUUID(),
-            sessionId,
-            at: now(),
-            message: `The session was unloaded after ${String(holdLimitMs / 3_600_000)} hours between turns, which ended its background work, such as a shell moved to the background. The next message resumes it.`,
-          });
+        const work = yield* held.adapter.backgroundWork?.(sessionId) ?? Effect.succeed(NO_WORK);
+        const at = yield* Clock.currentTimeMillis;
+        const quietSince = Math.max(idleSince, work.endedAt ?? idleSince);
+        if (!work.running && at - quietSince >= afterMs) break;
+        if (at >= limitAt) {
+          if (work.running) {
+            yield* forwardEvent({
+              _tag: "runtime.warning",
+              eventId: crypto.randomUUID(),
+              sessionId,
+              at: now(),
+              message: `The session was unloaded after ${String(holdLimitMs / 3_600_000)} hours between turns, which ended its background work, such as a shell moved to the background. The next message resumes it.`,
+            });
+          }
           break;
         }
-        heldAtLastCheck = holds;
+        checkAt = work.running ? at + afterMs : quietSince + afterMs;
       }
       yield* unloadIdle(held, sessionId);
     });
@@ -1828,7 +1840,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           openTurns: new Map(),
           parkedRequests: new Map(),
           idleMs: frame.spec.timeouts.idleMs,
-          idleUnload: frame.spec.timeouts.idleUnload,
+          idleUnload: frame.spec.workspaceId === null ? undefined : frame.spec.timeouts.idleUnload,
           idle: undefined,
           phase: "starting",
           // A stop that arrived before this entry existed is checked for

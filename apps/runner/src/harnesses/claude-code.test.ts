@@ -3654,12 +3654,12 @@ describe("a session's background work", () => {
     session_id: SESSION,
   });
 
-  it("is reported while the CLI lists a background task, and no longer once the list is empty", async () => {
+  it("is reported while the CLI lists a background task, and reported ended, with when, once the list is empty", async () => {
     const run = createDriving();
-    const hasBackgroundWork = () => Effect.runSync(run.adapter.hasBackgroundWork!(SESSION));
+    const readWork = () => Effect.runSync(run.adapter.backgroundWork!(SESSION));
     await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
     await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "start the dev server" }));
-    expect(hasBackgroundWork()).toBe(false);
+    expect(readWork()).toEqual({ running: false, endedAt: undefined });
 
     run.say(
       buildBackgroundTasks([{ task_id: "b1", task_type: "local_bash", description: "pnpm dev" }]),
@@ -3668,10 +3668,14 @@ describe("a session's background work", () => {
     await waitUntil("closed the turn", () =>
       run.seen.some((event) => event._tag === "turn.completed"),
     );
-    expect(hasBackgroundWork()).toBe(true);
+    expect(readWork()).toEqual({ running: true, endedAt: undefined });
 
+    const before = Date.now();
     run.say(buildBackgroundTasks([]));
-    await waitUntil("read the empty list", () => !hasBackgroundWork());
+    await waitUntil("read the empty list", () => !readWork().running);
+    const { endedAt } = readWork();
+    expect(endedAt).toBeGreaterThanOrEqual(before);
+    expect(endedAt).toBeLessThanOrEqual(Date.now());
   });
 });
 
