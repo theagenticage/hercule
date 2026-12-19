@@ -43,6 +43,7 @@ import {
   type SessionInterrupt,
   type SessionRespondToApprovalRequest,
   type SessionRespondToQuestion,
+  type SessionSpec,
   type SessionStart,
   type SessionStop,
   type SubagentId,
@@ -248,6 +249,13 @@ interface Live {
    * is never stopped for being idle.
    */
   readonly idleMs: number | undefined;
+  /**
+   * The idle unload with a hold, when the spec sets one: the session is
+   * stopped with `idle_unload` once it has sat `afterMs` between turns,
+   * unless its adapter reports background work, and after `holdLimitMs`
+   * between turns at the latest. It takes the place of `idleMs`.
+   */
+  readonly idleUnload: SessionSpec["timeouts"]["idleUnload"];
   /**
    * The fiber that stops the session once it has sat `idleMs` with no open
    * turn of any agent. It is forked when the last open turn completes and
@@ -876,24 +884,72 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
   const armIdleUnload = (held: Live, sessionId: string): Effect.Effect<void> =>
     Effect.gen(function* () {
       const idleMs = held.idleMs;
-      if (idleMs === undefined || held.idle !== undefined) return;
-      if (held.pendingStop !== undefined) return;
+      const idleUnload = held.idleUnload;
+      if (idleMs === undefined && idleUnload === undefined) return;
+      if (held.idle !== undefined || held.pendingStop !== undefined) return;
       if (live.get(sessionId) !== held) return;
       held.idle = yield* Effect.forkDetach(
-        Effect.andThen(
-          Effect.sleep(Duration.millis(idleMs)),
-          Effect.suspend(() => {
-            held.idle = undefined;
-            // Compare by identity: by the time the wait ends, the entry for
-            // this id may have been removed or replaced by a new start. A
-            // session already being stopped is not stopped a second time.
-            if (live.get(sessionId) !== held || held.pendingStop !== undefined) {
-              return Effect.void;
-            }
-            return requestStop(sessionId, held, "idle_unload");
-          }),
-        ),
+        idleUnload === undefined
+          ? Effect.andThen(Effect.sleep(Duration.millis(idleMs ?? 0)), unloadIdle(held, sessionId))
+          : waitOutHold(held, sessionId, idleUnload),
       );
+    });
+
+  /**
+   * Stops the session with `idle_unload` at the end of its idle wait. Compares
+   * by identity: by the time the wait ends, the entry for this id may have
+   * been removed or replaced by a new start. A session already being stopped
+   * is not stopped a second time.
+   */
+  const unloadIdle = (held: Live, sessionId: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      held.idle = undefined;
+      if (live.get(sessionId) !== held || held.pendingStop !== undefined) return Effect.void;
+      return requestStop(sessionId, held, "idle_unload");
+    });
+
+  /**
+   * The idle wait of an idle unload with a hold (#1661). Every `afterMs`, it
+   * asks the adapter whether the session has background work, and unloads
+   * the session at the first check that finds none, unless the check before
+   * it found some: work that just ended may still be telling the harness its
+   * result, which the harness can answer with a turn of its own, so the
+   * session gets one more `afterMs` first. A session that has sat between turns for
+   * `holdLimitMs` is unloaded even with background work, and a warning on
+   * its stream tells its reader what the unload ended, because nobody asked
+   * for that work to stop.
+   *
+   * The time between turns is read from the clock after every sleep, so the
+   * limit holds after a machine slept, when a timer alone would run late.
+   */
+  const waitOutHold = (
+    held: Live,
+    sessionId: string,
+    { afterMs, holdLimitMs }: NonNullable<Live["idleUnload"]>,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const idleSince = yield* Clock.currentTimeMillis;
+      let heldAtLastCheck = false;
+      while (true) {
+        const untilLimit = idleSince + holdLimitMs - (yield* Clock.currentTimeMillis);
+        yield* Effect.sleep(Duration.millis(Math.max(1, Math.min(afterMs, untilLimit))));
+        if (live.get(sessionId) !== held || held.pendingStop !== undefined) break;
+        const holds = yield* held.adapter.hasBackgroundWork?.(sessionId) ?? Effect.succeed(false);
+        if (!holds && !heldAtLastCheck) break;
+        if ((yield* Clock.currentTimeMillis) - idleSince >= holdLimitMs) {
+          if (!holds) break;
+          yield* forwardEvent({
+            _tag: "runtime.warning",
+            eventId: crypto.randomUUID(),
+            sessionId,
+            at: now(),
+            message: `The session was unloaded after ${String(holdLimitMs / 3_600_000)} hours between turns, which ended its background work, such as a shell moved to the background. The next message resumes it.`,
+          });
+          break;
+        }
+        heldAtLastCheck = holds;
+      }
+      yield* unloadIdle(held, sessionId);
     });
 
   /** Interrupts the wait of `stopSessionsOfLostController`, if one is running. */
@@ -1772,6 +1828,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           openTurns: new Map(),
           parkedRequests: new Map(),
           idleMs: frame.spec.timeouts.idleMs,
+          idleUnload: frame.spec.timeouts.idleUnload,
           idle: undefined,
           phase: "starting",
           // A stop that arrived before this entry existed is checked for

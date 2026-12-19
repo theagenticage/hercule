@@ -18,6 +18,7 @@
 import { expect } from "vitest";
 import { Duration, Effect } from "effect";
 import type {
+  ExitReason,
   FrameCarryingInput,
   ModelDescriptor,
   RunnerFacts,
@@ -232,22 +233,26 @@ export const spawnStrandedThread = async (
   return { session: opened, token };
 };
 
-const reportExit = (arranged: Arranged, sessionId: string, seq: number): void =>
+const reportExit = (arranged: Arranged, sessionId: string, seq: number, reason: ExitReason): void =>
   reportEvent(arranged.wire, seq, {
     eventId: crypto.randomUUID(),
     sessionId,
     at,
     _tag: "session.exited",
-    reason: "stopped",
+    reason,
   });
 
-/** Reports the session's exit from the fake runner, and waits until the session is exited. */
+/**
+ * Reports the session's exit from the fake runner, for `reason` (a stop by
+ * default), and waits until the session is exited.
+ */
 export const exitSession = async (
   arranged: Arranged,
   thread: SpawnedThread,
   seq: number,
+  reason: ExitReason = "stopped",
 ): Promise<void> => {
-  reportExit(arranged, thread.session.id, seq);
+  reportExit(arranged, thread.session.id, seq, reason);
   await waitForSession(arranged, thread.session.id, (one) => one.status === "exited");
 };
 

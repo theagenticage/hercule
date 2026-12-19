@@ -338,11 +338,25 @@ export const SessionSpec = Schema.Struct({
    * sat between turns that long, with the exit reason `idle_unload`, which
    * leaves the native session behind so a later start can resume it. Without
    * it, a session is never unloaded for being idle.
+   *
+   * `idleUnload` is optional too, and the controller never sends it together
+   * with `idleMs`. With it, the supervisor unloads a session that has sat
+   * between turns for `afterMs`, unless its adapter reports background work
+   * that would end with the process, such as a shell moved to the
+   * background. A held session is checked again every `afterMs`, and once it
+   * has sat between turns for `holdLimitMs` it is unloaded anyway (#1661). It
+   * is a field of its own, not `idleMs` with a hold, because a runner from
+   * before #1661 ignores a field it does not know. On such a runner, a
+   * session that carries it is never unloaded, rather than unloaded with its
+   * background work.
    */
   timeouts: Schema.Struct({
     inactivityMs: PositiveMillis,
     absoluteMs: PositiveMillis,
     idleMs: Schema.optionalKey(PositiveMillis),
+    idleUnload: Schema.optionalKey(
+      Schema.Struct({ afterMs: PositiveMillis, holdLimitMs: PositiveMillis }),
+    ),
   }),
 });
 

@@ -29,7 +29,7 @@ export {
   buildContinuingSpec,
   buildConversationTimeouts,
   buildStepSessionTimeouts,
-  buildTimeouts,
+  buildThreadAndAgentTimeouts,
   validateOptions,
 } from "./options";
 export { buildOpenRequests, sessionRecordComposer } from "./records";

@@ -115,12 +115,30 @@ const make = Effect.gen(function* () {
    * after it would stay open with nothing to withdraw it.
    */
   const readLiveSession = (id: string): Effect.Effect<StoredSession, InvalidState | SqlError> =>
+    readSessionUnless(id, (session) => session.status === "exited");
+
+  /**
+   * Reads the session behind an open request, and fails with `InvalidState`
+   * when it can no longer receive the decision: it has exited and cannot be
+   * resumed. A session that is open or can be resumed can: its request stays
+   * open through an idle unload, and the decision resumes it.
+   */
+  const readDecidableSession = (
+    id: string,
+  ): Effect.Effect<StoredSession, InvalidState | SqlError> =>
+    readSessionUnless(id, (session) => session.status === "exited" && !session.resumable);
+
+  /** Reads a request's session, and fails with `InvalidState` when `ended` holds for it. */
+  const readSessionUnless = (
+    id: string,
+    ended: (session: StoredSession) => boolean,
+  ): Effect.Effect<StoredSession, InvalidState | SqlError> =>
     Effect.flatMap(
       sessions.one(id),
       Option.match({
         onNone: () => Effect.die(`the session ${id} of a Permission Request has no row`),
         onSome: (session) =>
-          session.status === "exited"
+          ended(session)
             ? Effect.fail(createInvalidStateError(describeEndedSession(id)))
             : Effect.succeed(session),
       }),
@@ -281,7 +299,7 @@ const make = Effect.gen(function* () {
      * `InvalidState` when:
      *
      * - it was already decided or was withdrawn;
-     * - its session has exited;
+     * - its session has exited and cannot be resumed;
      * - the outcome is `session` or `profile` and the session has moved to
      *   another profile since it asked. The notification named the old
      *   profile, and a `session` grant applies only under the profile it
@@ -312,7 +330,7 @@ const make = Effect.gen(function* () {
               return yield* Effect.fail(createInvalidStateError(describeClosedRequest(request)));
             }
             const at = yield* nowIso;
-            const session = yield* readLiveSession(request.sessionId);
+            const session = yield* readDecidableSession(request.sessionId);
             if (input.outcome !== "deny" && session.permissionProfileId !== request.profileId) {
               return yield* Effect.fail(createInvalidStateError(describeMovedSession(request)));
             }

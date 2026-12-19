@@ -542,6 +542,16 @@ export interface HarnessAdapter {
   readonly listSessions: Effect.Effect<ReadonlyArray<SessionBinding>>;
 
   /**
+   * Whether the session runs work between turns that would end with its
+   * process, such as a shell moved to the background. While it does, the
+   * supervisor holds off an idle unload that allows a hold
+   * (`SessionSpec.timeouts.idleUnload`). False for a session this adapter
+   * does not hold. An adapter whose harness reports no such work leaves it
+   * out, and its sessions are unloaded on their idle time alone.
+   */
+  readonly hasBackgroundWork?: (sessionId: string) => Effect.Effect<boolean>;
+
+  /**
    * Deletes what the harness keeps about one session in the Harness Home
    * `home`: its transcript and the files that belong to that session alone.
    * Files the harness shares between sessions are left alone. The adapter is

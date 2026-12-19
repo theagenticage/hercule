@@ -988,15 +988,54 @@ type ReadError = Unauthenticated | Forbidden | Validation | SqlError;
 type InputError = ReadError | NotFound | InvalidState | Schema.SchemaError;
 
 /**
+ * Checks whether a session exited for no fault of its own: an idle unload, or
+ * a runner restart. Either left the harness's native state behind, so a
+ * resume continues the same transcript.
+ */
+const isNoFaultOfSession = (reason: SessionEndReason | null): boolean =>
+  reason === "idle_unload" || reason === "runner_restart";
+
+/**
  * Checks whether a session keeps its inputs that are still waiting when it
- * exits, so they go to the next process when it is resumed. Only a session
- * that answers an assistant's conversation keeps them, whatever the reason,
- * because they are the owner's messages. A session whose conversation was
- * deleted keeps nothing: it is history, and nobody reads its answers.
+ * exits, so they go to the next process when it is resumed. A session keeps
+ * them when either holds:
+ *
+ * - it answers an assistant's conversation, whatever the reason, because
+ *   they are the owner's messages;
+ * - it is a Thread or an Agent's session that exited for no fault of its
+ *   own (`isNoFaultOfSession`) and can be resumed. Nobody asked it to end,
+ *   so a message that reached it while it was stopping, or while its runner
+ *   was away, resumes it, as a message sent a moment later would. An agent
+ *   step's session keeps only its step prompt (`keepsStepPromptOnExit`).
+ *
+ * A session whose conversation was deleted keeps nothing: it is history, and
+ * nobody reads its answers.
  */
 const keepsInputsOnExit = (
-  session: Pick<StoredSession, "conversationId" | "conversationDeleted">,
-): boolean => session.conversationId !== null && !session.conversationDeleted;
+  session: Pick<
+    StoredSession,
+    "conversationId" | "conversationDeleted" | "runId" | "exitReason" | "resumable"
+  >,
+): boolean =>
+  !session.conversationDeleted &&
+  (session.conversationId !== null ||
+    (session.runId === null && isNoFaultOfSession(session.exitReason) && session.resumable));
+
+/**
+ * Checks whether a session keeps its open Permission Requests when it exits,
+ * so the decision resumes it. A Thread or an Agent's session keeps them
+ * through an exit that is no fault of its own (`isNoFaultOfSession`) and left
+ * it resumable: an agent asks and ends its turn to wait, and the idle unload
+ * that follows must not end the wait. A runner that was away when the unload
+ * came reports it as a runner restart.
+ */
+const keepsPermissionRequestsOnExit = (
+  session: Pick<StoredSession, "conversationId" | "runId" | "exitReason" | "resumable">,
+): boolean =>
+  session.conversationId === null &&
+  session.runId === null &&
+  isNoFaultOfSession(session.exitReason) &&
+  session.resumable;
 
 /**
  * Returns the retention an exited session's workspace lease is released with.
@@ -1035,7 +1074,7 @@ const keepsStepPromptOnExit = (
   exited: Pick<StoredSession, "runId" | "exitReason" | "resumable" | "crashGuardArmed">,
 ): boolean =>
   exited.runId !== null &&
-  (exited.exitReason === "idle_unload" || exited.exitReason === "runner_restart") &&
+  isNoFaultOfSession(exited.exitReason) &&
   exited.resumable &&
   !exited.crashGuardArmed;
 
@@ -1885,7 +1924,8 @@ const make = Effect.gen(function* () {
    *   waiting on;
    * - withdraws its open Permission Requests, their notifications and the
    *   subscriptions waiting on their decisions, with one query each for all
-   *   the ended sessions together;
+   *   the ended sessions together, unless the session keeps them
+   *   (`keepsPermissionRequestsOnExit`);
    * - stops its running subagents;
    * - tells `SessionObserver` that the session exited, whether the
    *   crash-loop guard now holds it back from a resume, and which agent
@@ -1901,6 +1941,7 @@ const make = Effect.gen(function* () {
     earlierReason?: EarlierReason,
   ): Effect.Effect<void, SqlError> =>
     Effect.gen(function* () {
+      const withdrawing: Array<string> = [];
       for (const session of ended) {
         // A process that ends mid-turn never reports `turn.completed`, and the
         // turn it was in ended all the same, at the exit.
@@ -1920,6 +1961,9 @@ const make = Effect.gen(function* () {
         const cancelled = keeps
           ? undefined
           : yield* cancels.cancelQueued(session.id, cancelReason, earlierReason);
+        if (!(Option.isSome(after) && keepsPermissionRequestsOnExit(after.value))) {
+          withdrawing.push(session.id);
+        }
         // For an exit the harness reported, `applyReport` has already
         // withdrawn the notifications, so this call finds them resolved and
         // does nothing. For every other end, they are withdrawn here.
@@ -1951,11 +1995,9 @@ const make = Effect.gen(function* () {
         });
       }
       // No decision can reach an ended session, so its open requests are
-      // withdrawn rather than left for the user to answer.
-      yield* withdrawOpenPermissionRequests(
-        ended.map((session) => session.id),
-        WITHDRAW_REASON_SESSION_ENDED,
-      );
+      // withdrawn rather than left for the user to answer. A session that
+      // keeps them waits for the decision, which resumes it.
+      yield* withdrawOpenPermissionRequests(withdrawing, WITHDRAW_REASON_SESSION_ENDED);
       yield* forgetSessions(ended);
     });
 

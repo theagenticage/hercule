@@ -1326,6 +1326,14 @@ interface Live {
   readonly editMarks: EditMarks | null;
   /** The item id of the Bash call that started each shell, by task id (`trackShellProcess`). */
   readonly shellItems: Map<string, string>;
+  /**
+   * How many tasks the latest `system/background_tasks_changed` listed: the
+   * shells, subagents and watchers running in the background of this
+   * process, which end with it. That message replaces the whole set each
+   * time, and Claude sends none when a process starts, so a new process
+   * starts at 0.
+   */
+  backgroundTasks: number;
   /** Aborted by `stopSession`, so a stop does not wait for the images still uploading. */
   readonly uploads: AbortController;
   /**
@@ -1684,6 +1692,14 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
           replaceToolResultImages(held.attachmentUploader, sessionId, sdk, held.uploads.signal),
         );
         if (held.editMarks !== null) trackShellProcess(held.editMarks, held.shellItems, sdk);
+        if (sdk.type === "system" && sdk.subtype === "background_tasks_changed") {
+          // The SDK's type promises the list, but the message comes from the
+          // CLI, and one captured from a live CLI came without it. A message
+          // with no list counts as no background work rather than crashing
+          // the session's pump.
+          const tasks: unknown = (sdk as { readonly tasks?: unknown }).tasks;
+          held.backgroundTasks = Array.isArray(tasks) ? tasks.length : 0;
+        }
         reportUsage(held, withReferences);
         publishMessageEvents(held, normalize(held.state, withReferences));
         sendDueStops(held);
@@ -1858,6 +1874,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
           attachmentUploader: ctx.attachmentUploader,
           editMarks: ctx.editMarks,
           shellItems: new Map(),
+          backgroundTasks: 0,
           uploads: new AbortController(),
           parks: new Map(),
           stopping: undefined,
@@ -2036,6 +2053,9 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
       }),
 
     listSessions: Effect.sync(() => [...live.values()].map((held) => held.binding)),
+
+    hasBackgroundWork: (sessionId: string): Effect.Effect<boolean> =>
+      Effect.sync(() => (live.get(sessionId)?.backgroundTasks ?? 0) > 0),
 
     // Claude Code names a project folder after the cwd the session ran in,
     // and the adapter is not given the cwd. The session's files are found by

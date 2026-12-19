@@ -171,7 +171,9 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
       expect(spec.autoCompaction).toEqual(autoCompaction);
     }
 
-    // Gives no idle unload to a session answering neither conversation nor step.
+    // Gives a session answering neither conversation nor step, a Thread or
+    // an Agent's session, the idle unload with a hold, and never a bare
+    // `idleMs`, which a runner from before #1661 would apply without a hold.
     const standalone = buildContinuingSpec(
       buildParent({ inactivityMs: MINUTE_MS, absoluteMs: MINUTE_MS, idleMs: MINUTE_MS }),
       CONTROLLER,
@@ -182,6 +184,7 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
     expect(standalone.timeouts, "standalone fork").toEqual({
       inactivityMs: 10 * MINUTE_MS,
       absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
+      idleUnload: { afterMs: 5 * MINUTE_MS, holdLimitMs: 24 * 60 * MINUTE_MS },
     });
   });
 });

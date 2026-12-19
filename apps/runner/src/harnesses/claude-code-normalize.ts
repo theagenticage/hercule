@@ -2283,7 +2283,8 @@ const CLAUDE_MESSAGE_DECISIONS = {
   // empty synthetic turn.
   "system/task_progress": "a task's command already shows as its tool item",
   "system/task_updated": "a task's command already shows as its tool item",
-  "system/background_tasks_changed": "a task's command already shows as its tool item",
+  "system/background_tasks_changed":
+    "a task's command already shows as its tool item; the adapter reads the set for the idle unload's hold",
   "system/plugin_install": "plugin installation is not session output",
   "system/control_request_progress": "progress of a control request is not session output",
   "system/worker_shutting_down": "`session.exited` reports the shutdown",

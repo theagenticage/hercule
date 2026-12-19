@@ -5,8 +5,9 @@
  *
  * - A conversation's session keeps its waiting input through any exit, and
  *   is resumed in place at once, so the input runs exactly once.
- * - A Thread keeps no waiting input through an exit, an `idle_unload`
- *   included: the input is cancelled.
+ * - A Thread keeps its waiting input through an `idle_unload` or
+ *   `runner_restart` exit and is resumed for it; through any other exit the
+ *   input is cancelled.
  * - The crash-loop guard: a resumed session that exits before starting any
  *   turn is not resumed again for the same input. The input waits for the
  *   next message.
@@ -312,23 +313,42 @@ describe("an exit of a Thread with input waiting", () => {
     return { thread, inputId: queued!.id };
   };
 
-  // An idle unload is no exception: only a conversation's session keeps its
-  // input through an exit.
-  it.each<ExitReason>(["idle_unload", "stopped"])(
-    "cancels the queued input for a %s exit, and does not resume the Thread",
-    async (reason) => {
-      await withAgentFleet(async (arranged) => {
-        const { thread, inputId } = await holdQueuedThreadInput(arranged);
+  // Nobody asked an idle unload to end the Thread, so a message that met the
+  // unload runs, as one sent a moment later would.
+  it("keeps a queued input through an idle_unload exit, resumes the Thread in place at once, and runs the input once", async () => {
+    await withAgentFleet(async (arranged) => {
+      const { thread, inputId } = await holdQueuedThreadInput(arranged);
 
-        await reportExit(arranged, thread.id, 3, reason);
+      await reportExit(arranged, thread.id, 3, "idle_unload");
 
-        const cancelled = await waitUntil("cancelled the queued input", async () => {
-          const row = (await listInputs(arranged, thread.id)).find((one) => one.id === inputId);
-          return row?.status === "cancelled" ? row : undefined;
-        });
-        expect(cancelled.reason).toContain("exited (");
-        expect(listFrames(arranged.wire, "sessionStart")).toHaveLength(1);
+      await expectResumedAndRunOnce(arranged, thread, inputId);
+    });
+  });
+
+  // A runner that was away when it unloaded the Thread cannot report that
+  // exit, so the controller learns of it as a runner restart.
+  it("keeps a queued input when its runner reports it no longer holds the Thread, and resumes the Thread for it", async () => {
+    await withAgentFleet(async (arranged) => {
+      const { thread, inputId } = await holdQueuedThreadInput(arranged);
+
+      arranged.wire.send({ _tag: "sessionsReport", sessions: [] });
+
+      await expectResumedAndRunOnce(arranged, thread, inputId);
+    }, FAST);
+  });
+
+  it("cancels the queued input for a stopped exit, and does not resume the Thread", async () => {
+    await withAgentFleet(async (arranged) => {
+      const { thread, inputId } = await holdQueuedThreadInput(arranged);
+
+      await reportExit(arranged, thread.id, 3, "stopped");
+
+      const cancelled = await waitUntil("cancelled the queued input", async () => {
+        const row = (await listInputs(arranged, thread.id)).find((one) => one.id === inputId);
+        return row?.status === "cancelled" ? row : undefined;
       });
-    },
-  );
+      expect(cancelled.reason).toContain("exited (");
+      expect(listFrames(arranged.wire, "sessionStart")).toHaveLength(1);
+    });
+  });
 });
