@@ -1,0 +1,280 @@
+/* PROTOTYPE, throwaway: never merge. See project-filter.prototype.tsx. */
+
+.pf-swatch {
+  gap: 0;
+}
+
+/* The "every project" mark: four small rugs. */
+.pf-scope-all {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  flex: none;
+  background:
+    linear-gradient(var(--proj-webshop) 0 0) 0 0 / 5px 5px no-repeat,
+    linear-gradient(var(--proj-payments) 0 0) 6px 0 / 5px 5px no-repeat,
+    linear-gradient(var(--proj-ops) 0 0) 0 6px / 5px 5px no-repeat,
+    linear-gradient(var(--faint) 0 0) 6px 6px / 5px 5px no-repeat;
+  border-radius: 2px;
+}
+
+/* ---------- A: the strip over the list ---------- */
+.pf-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin: 6px 0 2px;
+  padding: 6px 8px 6px 10px;
+  border-radius: var(--r-sm);
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+.pf-strip-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pf-strip-text b {
+  color: var(--ink);
+  font-weight: var(--w-medium);
+}
+.pf-strip-hidden {
+  color: var(--faint);
+}
+
+/* ---------- B: chips ---------- */
+.pf-chips {
+  display: flex;
+  gap: 4px;
+  flex: none;
+  margin: 8px -12px 2px;
+  padding: 0 12px 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-padding: 0 24px;
+  mask-image: linear-gradient(90deg, transparent 0, #000 10px, #000 calc(100% - 24px), transparent);
+}
+.pf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  box-shadow: inset 0 0 0 1px var(--divider);
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+  transition:
+    background var(--dur-1),
+    color var(--dur-1);
+}
+.pf-chip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.pf-chip.is-on {
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--control-edge);
+  color: var(--ink);
+}
+.pf-need {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--you);
+}
+
+/* ---------- C: scope at the top ---------- */
+.side-top.pf-has-scope {
+  justify-content: space-between;
+  gap: 8px;
+}
+.pf-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 28px;
+  margin-left: 64px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--t-13);
+  font-weight: var(--w-bold);
+  -webkit-app-region: no-drag;
+}
+.pf-scope:hover,
+.pf-scope[aria-expanded="true"] {
+  background: var(--hover);
+}
+.pf-scope-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pf-scope > svg {
+  flex: none;
+  color: var(--muted);
+}
+.pf-scope-elsewhere {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--you);
+  color: var(--face-ink);
+  font-size: var(--t-11);
+  font-weight: var(--w-bold);
+}
+
+/* ---------- D: rail ---------- */
+.side.pf-has-rail {
+  position: relative;
+  padding-left: 54px;
+}
+.pf-rail {
+  position: absolute;
+  top: 48px;
+  bottom: 52px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 44px;
+  padding-top: 2px;
+  border-right: 1px solid var(--divider);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.pf-rail-line {
+  width: 18px;
+  height: 1px;
+  margin: 1px 0;
+  background: var(--divider);
+}
+.pf-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--rug, var(--sunken));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 12%, transparent);
+  color: color-mix(in oklab, var(--ink) 78%, transparent);
+  font-size: var(--t-11);
+  font-weight: var(--w-bold);
+  letter-spacing: 0.02em;
+  transition:
+    border-radius var(--dur-2),
+    box-shadow var(--dur-1);
+}
+.pf-tile--webshop {
+  --rug: var(--proj-webshop);
+}
+.pf-tile--payments {
+  --rug: var(--proj-payments);
+}
+.pf-tile--ops {
+  --rug: var(--proj-ops);
+}
+.pf-tile--none {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--faint);
+  color: var(--muted);
+}
+.pf-tile--all {
+  background: none;
+  box-shadow: none;
+}
+.pf-tile:hover {
+  border-radius: 7px;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--ink) 12%, transparent),
+    0 0 0 2px var(--hover);
+}
+.pf-tile.is-on {
+  border-radius: 7px;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--ink) 12%, transparent),
+    0 0 0 2px var(--bg),
+    0 0 0 3.5px var(--ink);
+}
+.pf-tile--all.is-on {
+  background: var(--selected);
+  box-shadow: none;
+}
+.pf-tile-badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: var(--r-pill);
+  background: var(--you);
+  box-shadow: 0 0 0 2px var(--bg);
+  color: var(--face-ink);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: var(--w-bold);
+}
+
+/* ---------- the prototype's own bar ---------- */
+.pf-bar {
+  position: fixed;
+  z-index: 1000;
+  top: 10px;
+  left: calc(50% + 136px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #16161a;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 35%);
+  color: #f4f4f5;
+  font:
+    500 12px/1 system-ui,
+    sans-serif;
+  transform: translateX(-50%);
+  -webkit-app-region: no-drag;
+}
+.pf-bar button {
+  white-space: nowrap;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: inherit;
+}
+.pf-bar button:hover {
+  background: #2a2a31;
+}
+.pf-bar button.is-on {
+  background: #f4f4f5;
+  color: #16161a;
+}
+.pf-bar-name {
+  min-width: 190px;
+  text-align: center;
+}
+.pf-bar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: #3a3a42;
+}

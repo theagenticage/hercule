@@ -49,6 +49,18 @@ import { useHeldSidebarItems } from "./use-held-sidebar-items";
 import { useSaveSidebarPreferences } from "./use-save-sidebar-preferences";
 import { toggleSidebar } from "./use-sidebar-layout";
 import { WorkSection } from "./work-section";
+import {
+  ArrangeMenuProjects,
+  buildProjectStats,
+  FilterStrip,
+  filterRowsByProject,
+  ProjectChips,
+  ProjectRail,
+  ProjectScope,
+  prototype,
+  PrototypeSwitcher,
+  useProjectFilterPrototype,
+} from "./project-filter.prototype";
 import "./sidebar.css";
 import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
 
@@ -146,10 +158,20 @@ export const Sidebar = memo(function Sidebar({
   const { username } = useSuspenseQuery(userQuery(client)).data;
   // The user's sidebar choices. The select keeps the same object while they
   // are unchanged, so another setting changing never draws the list again.
-  const { data: preferences } = useSuspenseQuery({
+  const { data: savedPreferences } = useSuspenseQuery({
     ...settingsQuery(client),
     select: (settings) => readSidebarPreferences(settings.user),
   });
+  // PROTOTYPE: the project filter's variants, on the prototype page only.
+  const proto = useProjectFilterPrototype();
+  const preferences =
+    proto === null
+      ? savedPreferences
+      : {
+          ...savedPreferences,
+          grouping: proto.grouping ?? savedPreferences.grouping,
+          show: proto.show ?? savedPreferences.show,
+        };
   const assistantRows = useAssistantRows();
   const waiting = useWaiting();
   const waitingRunSessions = useWaitingRunSessions();
@@ -288,9 +310,31 @@ export const Sidebar = memo(function Sidebar({
           };
   if (archivePlan !== null && archivePlan.rows.length === 0) setArchiving(null);
 
+  // PROTOTYPE: the filter applies to the thread rows; Waiting on you is never filtered.
+  const filterVariant = proto?.variant ?? "current";
+  const filterIds =
+    filterVariant === "current" || proto === null ? new Set<string | null>() : proto.projectIds;
+  const projectStats = proto === null ? [] : buildProjectStats(presentation.groupRows, projects);
+  const shownPresentation =
+    filterIds.size === 0
+      ? presentation
+      : {
+          ...presentation,
+          groupRows: filterRowsByProject(presentation.groupRows, filterIds, selectedId),
+        };
+  const chooseArrangement =
+    proto === null
+      ? savePreferences
+      : (choice: Parameters<typeof savePreferences>[0]) => {
+          const grouping = choice["ui.sidebar.grouping"];
+          const show = choice["ui.sidebar.show"];
+          if (grouping !== undefined && grouping !== null) prototype.setGrouping(grouping);
+          if (show !== undefined && show !== null) prototype.setShow(show);
+        };
+
   const { items: newestItems, openGroupKey } = buildSidebar({
     now,
-    presentation,
+    presentation: shownPresentation,
     archiveAll: archiveAllPlan,
     waiting,
     waitingRunSessions,
@@ -359,8 +403,15 @@ export const Sidebar = memo(function Sidebar({
     ],
   );
   return (
-    <aside className="side">
-      <div className="side-top">
+    <aside className={filterVariant === "rail" ? "side pf-has-rail" : "side"}>
+      {proto !== null && <PrototypeSwitcher current={proto} />}
+      {filterVariant === "rail" && face === "threads" && (
+        <ProjectRail stats={projectStats} projectIds={filterIds} />
+      )}
+      <div className={filterVariant === "scope" ? "side-top pf-has-scope" : "side-top"}>
+        {filterVariant === "scope" && face === "threads" && (
+          <ProjectScope stats={projectStats} projectIds={filterIds} />
+        )}
         <button
           type="button"
           className="icon-btn"
@@ -400,8 +451,31 @@ export const Sidebar = memo(function Sidebar({
         >
           <OfficeIcon />
         </Link>
-        {face === "threads" && <ArrangeMenu preferences={preferences} onChoose={savePreferences} />}
+        {face === "threads" && (
+          <ArrangeMenu
+            preferences={preferences}
+            onChoose={chooseArrangement}
+            isFiltered={filterVariant === "menu" && filterIds.size > 0}
+            renderExtra={
+              filterVariant === "menu"
+                ? (buildItemProps) => (
+                    <ArrangeMenuProjects
+                      stats={projectStats}
+                      projectIds={filterIds}
+                      buildItemProps={buildItemProps}
+                    />
+                  )
+                : undefined
+            }
+          />
+        )}
       </div>
+      {filterVariant === "chips" && face === "threads" && (
+        <ProjectChips stats={projectStats} projectIds={filterIds} />
+      )}
+      {filterVariant === "menu" && face === "threads" && (
+        <FilterStrip stats={projectStats} projectIds={filterIds} />
+      )}
       {/* One list for both faces, so a focused row both faces show, such as
           a Waiting on you row, keeps its focus when the face changes. */}
       <SidebarList

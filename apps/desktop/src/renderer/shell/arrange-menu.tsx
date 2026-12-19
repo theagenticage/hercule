@@ -1,4 +1,4 @@
-import { useId, type JSX } from "react";
+import { useId, type JSX, type ReactNode } from "react";
 import { DEFAULT_SIDEBAR_PREFERENCES, type SidebarPreferences } from "@hercule/client-core";
 import type { SidebarGrouping, SidebarShow } from "@hercule/contract";
 import { joinClassNames } from "../app/join-class-names";
@@ -34,16 +34,25 @@ const SHOWS: ReadonlyArray<{ readonly value: SidebarShow; readonly name: string 
 export function ArrangeMenu({
   preferences,
   onChoose,
+  isFiltered,
+  renderExtra,
 }: {
   readonly preferences: SidebarPreferences;
   readonly onChoose: (choice: SidebarPreferencesChange) => void;
+  /** PROTOTYPE: a project filter is on. */
+  readonly isFiltered?: boolean;
+  /** PROTOTYPE: a group of choices after Show. */
+  readonly renderExtra?: (
+    buildItemProps: ReturnType<typeof usePopoverMenu>["buildItemProps"],
+  ) => ReactNode;
 }): JSX.Element {
   const { triggerProps, menuProps, buildItemProps, close } = usePopoverMenu();
   const groupingHeadingId = useId();
   const showHeadingId = useId();
   const isArranged =
     preferences.grouping !== DEFAULT_SIDEBAR_PREFERENCES.grouping ||
-    preferences.show !== DEFAULT_SIDEBAR_PREFERENCES.show;
+    preferences.show !== DEFAULT_SIDEBAR_PREFERENCES.show ||
+    isFiltered === true;
 
   const pick = (name: string, checked: boolean, choice: SidebarPreferencesChange): JSX.Element => (
     <MenuPick
@@ -84,6 +93,7 @@ export function ArrangeMenu({
             pick(name, preferences.show === value, { "ui.sidebar.show": value }),
           )}
         </div>
+        {renderExtra?.(buildItemProps)}
       </ToolMenu>
     </>
   );
