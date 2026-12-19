@@ -16,6 +16,12 @@
  */
 import { availableParallelism } from "node:os";
 import { PNG } from "pngjs";
+import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  Virtualizer,
+} from "@tanstack/react-virtual";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import {
   buildVariantUrl,
@@ -52,6 +58,70 @@ const BROWSER_ARGS = [
   "--disable-partial-raster",
   "--hide-scrollbars",
 ];
+
+/**
+ * How long a virtual list of the app counts as scrolling after its last
+ * scroll event, in milliseconds: TanStack Virtual's `isScrollingResetDelay`,
+ * which no list of the app changes. It is read from the library, so an
+ * upgrade that changes the default changes it here too.
+ */
+const LIST_SCROLL_RESET_MS = new Virtualizer({
+  count: 0,
+  getScrollElement: () => null,
+  estimateSize: () => 0,
+  scrollToFn: elementScroll,
+  observeElementRect,
+  observeElementOffset,
+}).options.isScrollingResetDelay;
+
+/**
+ * The name of the function that `SCROLL_TIMERS_SCRIPT` puts on the page's
+ * window. It takes no argument and returns a promise. The promise resolves
+ * once the timers the page's virtual lists started on scroll events have
+ * fired: to true when it had to wait for them, to false when none was
+ * pending.
+ */
+export const SCROLL_TIMERS_FUNCTION = "uiMetricsAwaitScrollTimers";
+
+/**
+ * The script that runs in every page before the page's own scripts. It lets
+ * a caller wait until the page's virtual lists stop counting as scrolling.
+ *
+ * Why: a list counts as scrolling until `LIST_SCROLL_RESET_MS` after its
+ * last scroll event, and while it does, it does not measure a block as the
+ * block mounts. A block that mounts and unmounts again before its resize
+ * observer reports keeps the height it had before. So a change made to a page
+ * soon after a scroll lays the list out differently from the same change made
+ * later. `thread-long`'s transcript came out 1 px taller or shorter that way,
+ * depending on how fast the machine ran the steps before (#1665).
+ *
+ * How: on every scroll event, a task of its own starts a timer of
+ * `LIST_SCROLL_RESET_MS`. That task runs after the event's listeners, which
+ * start the lists' timers. Its timer is due no sooner than theirs and was
+ * started later, and the browser fires timers in that order, so the lists'
+ * timers have fired when it fires. Elapsed time alone decides nothing.
+ */
+const SCROLL_TIMERS_SCRIPT = `(() => {
+  let pending = false;
+  let timer;
+  let waiters = [];
+  addEventListener(
+    "scroll",
+    () => {
+      pending = true;
+      setTimeout(() => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          pending = false;
+          for (const resolve of waiters.splice(0)) resolve(true);
+        }, ${String(LIST_SCROLL_RESET_MS)});
+      }, 0);
+    },
+    { capture: true, passive: true },
+  );
+  window[${JSON.stringify(SCROLL_TIMERS_FUNCTION)}] = () =>
+    pending ? new Promise((resolve) => waiters.push(resolve)) : Promise.resolve(false);
+})()`;
 
 /**
  * Starts Playwright's Chromium with the switches the captures need. Returns
@@ -169,6 +239,7 @@ async function loadVariant<Result>(
       colorScheme: isDarkTheme(variant.theme) ? "dark" : "light",
       reducedMotion: variant.screen.reducedMotion === true ? "reduce" : "no-preference",
     });
+    await context.addInitScript(SCROLL_TIMERS_SCRIPT);
     const page = await context.newPage();
     page.setDefaultTimeout(READY_TIMEOUT_MS);
     page.on("pageerror", (error) => problems.push(`Uncaught exception: ${error.message}`));

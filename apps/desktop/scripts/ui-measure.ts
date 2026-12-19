@@ -25,7 +25,7 @@ import type {
   TextFragment,
   ThemeTokens,
 } from "../src/renderer/specimens/ui-probe-types.ts";
-import { screenshotVariant } from "./ui-capture.ts";
+import { SCROLL_TIMERS_FUNCTION, screenshotVariant } from "./ui-capture.ts";
 import {
   COMPOSER_SELECTOR,
   GLASS_PERCENTS,
@@ -210,10 +210,17 @@ async function stopPageMotion(page: Page): Promise<Camera> {
 
 /**
  * Waits until the page has drawn what a change of its size or style makes it
- * draw: every animation and transition that ends has ended, and two frames
- * have passed. Animations that never end, such as a working face, are not
- * waited for. A window that shrinks starts transitions, some of them after a
- * delay, so a measure taken before they end differs from run to run.
+ * draw: every animation and transition that ends has ended, the virtual lists
+ * no longer count as scrolling, and two frames have passed. Animations that
+ * never end, such as a working face, are not waited for. Fails when the page
+ * has not settled after `MAXIMUM_SETTLE_ATTEMPTS` rounds, because a measure
+ * taken then could differ from run to run.
+ *
+ * - A window that shrinks starts transitions, some of them after a delay, so
+ *   a measure taken before they end differs from run to run.
+ * - A list that still counts as scrolling lays out the next change
+ *   differently, by how much time has passed since its last scroll (see
+ *   `SCROLL_TIMERS_SCRIPT` in scripts/ui-capture.ts).
  */
 async function waitForPageToSettle(page: Page): Promise<void> {
   // A string, because this program has no DOM types.
@@ -225,9 +232,14 @@ async function waitForPageToSettle(page: Page): Promise<void> {
       const ending = document
         .getAnimations()
         .filter((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? 0));
-      if (ending.every((animation) => animation.playState === "finished")) return;
-      await Promise.all(ending.map((animation) => animation.finished.catch(() => undefined)));
+      if (!ending.every((animation) => animation.playState === "finished")) {
+        await Promise.all(ending.map((animation) => animation.finished.catch(() => undefined)));
+        continue;
+      }
+      // A list that stops counting as scrolling renders again, so the frames are waited for again.
+      if (!(await window[${JSON.stringify(SCROLL_TIMERS_FUNCTION)}]())) return;
     }
+    throw new Error("The page did not settle within ${String(MAXIMUM_SETTLE_ATTEMPTS)} rounds: an animation or a scroll kept starting again.");
   })()`);
 }
 
