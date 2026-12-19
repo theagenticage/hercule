@@ -91,12 +91,14 @@ export function ProjectPicker({
   const handleKeyDown = (event: KeyboardEvent<HTMLDialogElement>): void => {
     if (
       isPrimaryModifierHeld(event, bridge.platform) &&
+      !event.altKey &&
       (/^[1-9]$/.test(event.key) || event.key === "Enter")
     ) {
       // The page sees a shortcut before the menu does, and a handled one
       // never reaches the menu. Every ⌘1 to ⌘9 and ⌘↵ is handled, even a
       // number with no project, so that the Go menu does not open a thread and
-      // Thread > Send does not send the message behind the picker.
+      // Thread > Send does not send the message behind the picker. ⌥⌘1 to
+      // ⌥⌘9 are the rail's, and pick nothing here.
       event.preventDefault();
       const row = event.key === "Enter" ? undefined : rows[Number(event.key) - 1];
       if (row !== undefined) openProject(row.projectId);

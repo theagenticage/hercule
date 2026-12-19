@@ -22,6 +22,7 @@ export interface PopoverMenu {
   readonly menuProps: {
     readonly ref: RefObject<HTMLDivElement | null>;
     readonly id: string;
+    readonly onBeforeToggle: (event: ToggleEvent<HTMLDivElement>) => void;
     readonly onToggle: (event: ToggleEvent<HTMLDivElement>) => void;
     readonly onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   };
@@ -48,6 +49,11 @@ export interface PopoverMenu {
   };
   /** Closes the menu. An item calls it before it acts. */
   readonly close: () => void;
+  /**
+   * Whether the menu is open. It turns true before the menu shows, so a menu
+   * that draws its items only while open never shows empty.
+   */
+  readonly isOpen: boolean;
 }
 
 /**
@@ -56,9 +62,10 @@ export interface PopoverMenu {
  *
  * The menu is the browser's own popover (`popover="auto"`): the browser
  * closes it on Esc and on a click outside it, and CSS places it beside its
- * button by anchor positioning. The items are always rendered, open or not,
- * so a closed menu holds no state of its own. Its items are stepped through
- * as the snooze menu's are:
+ * button by anchor positioning. A closed menu holds no state of its own, so
+ * its items may be rendered open or not; a menu that is always on screen
+ * renders them only while `isOpen`, so they cost nothing while it is closed.
+ * Its items are stepped through as the snooze menu's are:
  *
  * - the first item that can be taken gets the focus when the menu opens, so
  *   the arrow keys work at once, and it is drawn active when the menu was
@@ -75,6 +82,13 @@ export function usePopoverMenu(): PopoverMenu {
   const menuRef = useRef<HTMLDivElement>(null);
   const openedByKey = useRef(false);
   const [activeItem, setActiveItem] = useState<string | null>(null);
+  const [isOpen, setIsOpen] = useState(false);
+
+  // React draws an update from this event before the browser paints the
+  // menu, and before the toggle event below looks for the first item.
+  const handleBeforeToggle = (event: ToggleEvent<HTMLDivElement>): void => {
+    setIsOpen(event.newState === "open");
+  };
 
   const handleToggle = (event: ToggleEvent<HTMLDivElement>): void => {
     if (event.newState !== "open") {
@@ -103,7 +117,13 @@ export function usePopoverMenu(): PopoverMenu {
         openedByKey.current = event.detail === 0;
       },
     },
-    menuProps: { ref: menuRef, id: menuId, onToggle: handleToggle, onKeyDown: handleKeys },
+    menuProps: {
+      ref: menuRef,
+      id: menuId,
+      onBeforeToggle: handleBeforeToggle,
+      onToggle: handleToggle,
+      onKeyDown: handleKeys,
+    },
     buildItemProps: (item, options) => {
       const disabled = options?.disabled ?? false;
       const checked = options?.checked;
@@ -124,5 +144,6 @@ export function usePopoverMenu(): PopoverMenu {
     close: () => {
       menuRef.current?.hidePopover();
     },
+    isOpen,
   };
 }

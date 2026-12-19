@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import {
+  countHiddenRows,
   decideShownProjects,
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,
@@ -416,6 +417,7 @@ export const Sidebar = memo(function Sidebar({
       {face === "threads" && shownProjects !== null && (
         <ProjectsStrip
           shownProjects={shownProjects}
+          hidden={countHiddenRows(presentation.groupRows, shownProjects, selectedId)}
           isZoomed={zoom !== null && shownProjects.size === 1 && shownProjects.has(zoom.projectId)}
           hasFilter={
             decideShownProjects(preferences.projects, null, presentation.listedProjectIds) !== null

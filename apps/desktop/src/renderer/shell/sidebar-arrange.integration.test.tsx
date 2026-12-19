@@ -5,8 +5,10 @@
  * save settings, the rail's zoom on one project, and the hold that keeps rows
  * where they are while the pointer is over the list.
  *
- * jsdom has no popover API, so the menu is drawn open: its items are found by
- * role with `hidden: true`, and a test cannot prove the browser opens it.
+ * jsdom has no popover API. The test setup's stubs keep a popover's open
+ * state, and a click on a menu's button opens the menu, so its items are
+ * drawn; jsdom still draws it closed, so they are found by role with
+ * `hidden: true`, and a test cannot prove the browser shows it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -119,20 +121,27 @@ const readSaves = (calls: readonly Call[]): readonly unknown[] =>
     .map((call) => (call.body as { user: unknown }).user);
 
 /**
- * Returns the Arrange threads menu, drawn closed by jsdom, which gives a
- * closed menu no name, so it is found by its Group by heading.
+ * Opens the Arrange threads menu, unless it is open, and returns it. jsdom
+ * gives a menu it draws closed no name, so it is found by its Group by
+ * heading.
  */
-const getMenu = (): HTMLElement =>
-  screen
-    .getByRole("group", { name: "Group by", hidden: true })
-    .closest<HTMLElement>("[role=menu]")!;
+const getMenu = (): HTMLElement => {
+  const findHeading = () => screen.queryByRole("group", { name: "Group by", hidden: true });
+  if (findHeading() === null) {
+    fireEvent.click(screen.getByRole("button", { name: "Arrange threads" }));
+  }
+  return findHeading()!.closest<HTMLElement>("[role=menu]")!;
+};
 
-/** Returns the names of the choices of the Arrange threads menu that are checked. */
-const readChecked = (): readonly (string | null)[] =>
+/** Returns the names of the items with `role` in the Arrange threads menu that are checked. */
+const readCheckedOf = (role: "menuitemradio" | "menuitemcheckbox"): readonly (string | null)[] =>
   within(getMenu())
-    .getAllByRole("menuitemradio", { hidden: true })
+    .getAllByRole(role, { hidden: true })
     .filter((choice) => choice.getAttribute("aria-checked") === "true")
     .map((choice) => choice.textContent);
+
+/** Returns the names of the choices of the Arrange threads menu that are checked. */
+const readChecked = (): readonly (string | null)[] => readCheckedOf("menuitemradio");
 
 /** Returns the keys of the thread rows `nav` draws, top to bottom, each once. */
 const readRowKeys = (nav: HTMLElement): readonly string[] => [
@@ -279,6 +288,7 @@ describe("the Projects filter", () => {
     await pickProject("ops");
     expect(readSaves(calls)).toEqual([{ "ui.sidebar.projects": [OPS_ID] }]);
     expect(readChecked()).toEqual(["By state", "Everything"]);
+    expect(readCheckedOf("menuitemcheckbox")).toEqual(["ops1"]);
     expect(readStrip()).toBe("Only ops · 4 hidden Clear");
     expect(isListed(nav, "Rotate the backups key")).toBe(true);
     expect(isListed(nav, "Bump the Bun pin")).toBe(false);
@@ -329,6 +339,16 @@ describe("the Projects filter", () => {
     expect(readSaves(calls)).toEqual([{ "ui.sidebar.projects": [OPS_ID, null] }]);
   });
 
+  it("counts a deleted project in the saved filter as not there", async () => {
+    const { nav } = await startSidebar({
+      savedUser: { "ui.sidebar.projects": ["01a06d02-7200-7000-8000-00000000dead"] },
+    });
+    expect(readStrip()).toBeNull();
+    expect(readChecked()).toEqual(["By state", "Everything", "All projects"]);
+    expect(readCheckedOf("menuitemcheckbox")).toEqual([]);
+    expect(isListed(nav, "Bump the Bun pin")).toBe(true);
+  });
+
   it("zooms out to every project from Threads, and says Show all without a filter", async () => {
     const { nav } = await startSidebar();
     await userEvent.click(within(getRail()).getByRole("button", { name: "ops" }));
@@ -353,16 +373,27 @@ describe("the rail's zoom and a new thread", () => {
     const picker = await screen.findByRole("dialog", { name: "New thread in" });
     expect(document.activeElement?.textContent).toMatch(/^ops/);
     expect(picker.hasAttribute("open")).toBe(true);
+
+    // ⌥⌘1 is the rail's, not the picker's ⌘1.
+    await userEvent.keyboard("{Alt>}{Meta>}1{/Meta}{/Alt}");
+    expect(picker.hasAttribute("open")).toBe(true);
   });
 });
 
 describe("the rail's tiles", () => {
   /**
    * Toggles the tile named `name` in the Customize the rail menu, which sits
-   * in the rail. jsdom gives a closed menu no name.
+   * in the rail, opening the menu first unless it is open. jsdom gives a menu
+   * it draws closed no name.
    */
-  const pin = (name: string) =>
-    userEvent.click(within(getRail()).getByRole("menuitemcheckbox", { name, hidden: true }));
+  const pin = (name: string) => {
+    const findItem = () =>
+      within(getRail()).queryByRole("menuitemcheckbox", { name, hidden: true });
+    if (findItem() === null) {
+      fireEvent.click(within(getRail()).getByRole("button", { name: "Customize the rail" }));
+    }
+    return userEvent.click(findItem()!);
+  };
 
   it("pins and unpins tiles, moves a dragged tile, and moves the Inbox's count to Work without the Inbox's tile", async () => {
     const { calls } = await startSidebar({
@@ -385,10 +416,7 @@ describe("the rail's tiles", () => {
     await pin("Inbox");
     expect(readSaves(calls)).toEqual([
       {
-        "ui.sidebar.rail": [
-          { kind: "project", projectId: WEBSHOP_ID },
-          { kind: "project", projectId: OPS_ID },
-        ],
+        "ui.sidebar.rail": [`project:${WEBSHOP_ID}`, `project:${OPS_ID}`],
       },
     ]);
     expect(readTiles()).toEqual([
@@ -409,11 +437,7 @@ describe("the rail's tiles", () => {
     fireEvent.drop(target);
     await waitFor(() => {
       expect(readSaves(calls).at(-1)).toEqual({
-        "ui.sidebar.rail": [
-          { kind: "project", projectId: null },
-          { kind: "project", projectId: WEBSHOP_ID },
-          { kind: "project", projectId: OPS_ID },
-        ],
+        "ui.sidebar.rail": ["project:none", `project:${WEBSHOP_ID}`, `project:${OPS_ID}`],
       });
     });
     expect(readTiles()).toEqual([
@@ -426,9 +450,18 @@ describe("the rail's tiles", () => {
     ]);
   });
 
+  it("leaves the arrow keys inside the Customize menu to the menu", async () => {
+    await startSidebar();
+    fireEvent.click(within(getRail()).getByRole("button", { name: "Customize the rail" }));
+    const items = within(getRail()).getAllByRole("menuitemcheckbox", { hidden: true });
+    items[0]!.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(items[1]);
+  });
+
   it("draws the saved tiles, and opens a page from its tile", async () => {
     const { router } = await startSidebar({
-      savedUser: { "ui.sidebar.rail": [{ kind: "page", page: "wiki" }] },
+      savedUser: { "ui.sidebar.rail": ["page:wiki"] },
     });
     expect(readTiles()).toEqual(["Work", "Threads", "Wiki", "Customize the rail"]);
 

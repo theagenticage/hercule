@@ -4,8 +4,9 @@ import { Link, useRouteContext } from "@tanstack/react-router";
 import {
   abbreviateProjectName,
   decideRailTiles,
-  keyRailTile,
   moveRailTile,
+  pickProjectRailTile,
+  readRailTile,
   toggleRailTile,
 } from "@hercule/client-core";
 import type { RailPage, RailTile } from "@hercule/contract";
@@ -75,7 +76,8 @@ const FOCUS_STEPS: Readonly<Record<string, "next" | "previous" | "first" | "last
  */
 const moveRailFocus = (event: KeyboardEvent<HTMLElement>): void => {
   const step = FOCUS_STEPS[event.key];
-  if (step === undefined) return;
+  // The Customize menu inside the rail moves its own focus, and marks the key handled.
+  if (step === undefined || event.defaultPrevented) return;
   event.preventDefault();
   const tiles = [
     ...event.currentTarget.querySelectorAll<HTMLElement>(":scope > button, :scope > a"),
@@ -118,8 +120,8 @@ const moveRailFocus = (event: KeyboardEvent<HTMLElement>): void => {
  *
  * The rail is one tab stop, the pressed tile or else Work, and ↑, ↓, Home
  * and End move along it. ⌥⌘1 to ⌥⌘9 (Ctrl+Alt on Linux) press its first nine
- * tiles from anywhere, through the View menu; each tile's tooltip names its
- * shortcut.
+ * tiles from anywhere in the window; each tile's tooltip names its shortcut.
+ * The Customize menu draws its items only while it is open.
  */
 export function SidebarRail({
   face,
@@ -128,7 +130,7 @@ export function SidebarRail({
   readonly face: SidebarFace;
   readonly listId: string;
 }): JSX.Element {
-  const { bridge, controller } = useRouteContext({ from: "/_connected/_shell" });
+  const { bridge, controller } = useRouteContext({ from: "/_connected" });
   const { client } = controller;
   const waiting = useSuspenseQuery({
     ...inboxCountQuery(client),
@@ -144,7 +146,7 @@ export function SidebarRail({
   const zoom = useSidebarZoom();
   const { hasFailedRun } = useFailedRun();
   const save = useSaveSidebarPreferences();
-  const { triggerProps, menuProps, buildItemProps } = usePopoverMenu();
+  const { triggerProps, menuProps, buildItemProps, isOpen } = usePopoverMenu();
   const dragged = useRef<RailTile | null>(null);
   const navRef = useRef<HTMLElement>(null);
   // ⌥⌘1 to ⌥⌘9 press the tile at their position. The page sees the keys
@@ -170,17 +172,15 @@ export function SidebarRail({
   }, [isMac]);
 
   const tiles = decideRailTiles(saved, projects, counts);
-  const tileKeys = new Set(tiles.map(keyRailTile));
   const onThreads = face === "threads";
-  const zoomKey =
-    zoom === null ? null : keyRailTile({ kind: "project", projectId: zoom.projectId });
+  const zoomKey = zoom === null ? null : pickProjectRailTile(zoom.projectId);
   // The one tile in the tab order: the pressed one, else Work.
   const pressedKey =
     face === "orchestration"
       ? "work"
       : zoomKey === null
         ? "threads"
-        : tileKeys.has(zoomKey)
+        : tiles.includes(zoomKey)
           ? zoomKey
           : "work";
   const shortcut = (position: number): string => {
@@ -217,7 +217,7 @@ export function SidebarRail({
     showSidebarFace("threads");
   };
   const workDetails = [
-    waiting > 0 && !tileKeys.has("page:inbox") ? `${String(waiting)} waiting` : null,
+    waiting > 0 && !tiles.includes("page:inbox") ? `${String(waiting)} waiting` : null,
     hasFailedRun && onThreads ? "a run failed" : null,
   ].filter((detail) => detail !== null);
   const workLabel = ["Work", ...workDetails].join(", ");
@@ -238,7 +238,7 @@ export function SidebarRail({
         }}
       >
         <OverviewIcon />
-        {waiting > 0 && !tileKeys.has("page:inbox") && (
+        {waiting > 0 && !tiles.includes("page:inbox") && (
           <i className="rail-badge rail-badge--count" aria-hidden="true">
             {waiting}
           </i>
@@ -260,15 +260,15 @@ export function SidebarRail({
       </button>
       <span className="rail-line" />
       {tiles.map((tile, index) => {
-        const key = keyRailTile(tile);
         const keys = shortcut(index + 2);
-        if (tile.kind === "page") {
-          const { name, to, Icon } = PAGES.find((each) => each.page === tile.page)!;
-          const count = tile.page === "inbox" ? waiting : 0;
+        const read = readRailTile(tile);
+        if (read.kind === "page") {
+          const { name, to, Icon } = PAGES.find((each) => each.page === read.page)!;
+          const count = read.page === "inbox" ? waiting : 0;
           const label = count > 0 ? `${name}, ${String(count)} waiting` : name;
           return (
             <Link
-              key={key}
+              key={tile}
               to={to}
               data-rail-tile=""
               className="rail-tile rail-tile--icon"
@@ -287,14 +287,14 @@ export function SidebarRail({
             </Link>
           );
         }
-        const { projectId } = tile;
+        const { projectId } = read;
         const name = nameOf(projectId);
-        const waitingHere = counts[key]?.waiting ?? 0;
-        const isOn = onThreads && zoomKey === key;
+        const waitingHere = counts[tile]?.waiting ?? 0;
+        const isOn = onThreads && zoomKey === tile;
         const label = waitingHere > 0 ? `${name}, ${String(waitingHere)} waiting` : name;
         return (
           <button
-            key={key}
+            key={tile}
             type="button"
             data-rail-tile=""
             className={joinClassNames(
@@ -308,7 +308,7 @@ export function SidebarRail({
             aria-pressed={isOn}
             aria-label={label}
             title={`${isOn ? `${label}: press to zoom out` : label}${keys}`}
-            tabIndex={pressedKey === key ? 0 : -1}
+            tabIndex={pressedKey === tile ? 0 : -1}
             onClick={() => {
               pressProject(projectId);
             }}
@@ -335,49 +335,53 @@ export function SidebarRail({
         <PlusIcon />
       </button>
       <ToolMenu menuProps={menuProps} label="Customize the rail" edge="start">
-        <MenuHeading>Projects</MenuHeading>
-        {[...projects.map((project) => project.id), null].map((projectId) => {
-          const tile: RailTile = { kind: "project", projectId };
-          const key = keyRailTile(tile);
-          return (
-            <MenuPick
-              key={key}
-              itemProps={buildItemProps(key)}
-              kind="toggle"
-              name={nameOf(projectId)}
-              mark={
-                <span
-                  className={`proj proj--${projectId === null ? "none" : pickProjectTint(projectId, projects)}`}
+        {isOpen && (
+          <>
+            <MenuHeading>Projects</MenuHeading>
+            {[...projects.map((project) => project.id), null].map((projectId) => {
+              const tile = pickProjectRailTile(projectId);
+              const isOn = tiles.includes(tile);
+              return (
+                <MenuPick
+                  key={tile}
+                  itemProps={buildItemProps(tile, { checked: isOn })}
+                  kind="toggle"
+                  name={nameOf(projectId)}
+                  mark={
+                    <span
+                      className={`proj proj--${projectId === null ? "none" : pickProjectTint(projectId, projects)}`}
+                    />
+                  }
+                  isOn={isOn}
+                  onPick={() => {
+                    saveTiles(toggleRailTile(tiles, tile));
+                  }}
                 />
-              }
-              isOn={tileKeys.has(key)}
-              onPick={() => {
-                saveTiles(toggleRailTile(tiles, tile));
-              }}
-            />
-          );
-        })}
-        <MenuLine />
-        <MenuHeading>Work pages</MenuHeading>
-        {PAGES.map(({ page, name, Icon }) => {
-          const tile: RailTile = { kind: "page", page };
-          const key = keyRailTile(tile);
-          return (
-            <MenuPick
-              key={key}
-              itemProps={buildItemProps(key)}
-              kind="toggle"
-              name={name}
-              mark={<Icon size={14} />}
-              isOn={tileKeys.has(key)}
-              onPick={() => {
-                saveTiles(toggleRailTile(tiles, tile));
-              }}
-            />
-          );
-        })}
-        <MenuLine />
-        <p className="rail-hint">Drag a tile on the rail to move it.</p>
+              );
+            })}
+            <MenuLine />
+            <MenuHeading>Work pages</MenuHeading>
+            {PAGES.map(({ page, name, Icon }) => {
+              const tile: RailTile = `page:${page}`;
+              const isOn = tiles.includes(tile);
+              return (
+                <MenuPick
+                  key={tile}
+                  itemProps={buildItemProps(tile, { checked: isOn })}
+                  kind="toggle"
+                  name={name}
+                  mark={<Icon size={14} />}
+                  isOn={isOn}
+                  onPick={() => {
+                    saveTiles(toggleRailTile(tiles, tile));
+                  }}
+                />
+              );
+            })}
+            <MenuLine />
+            <p className="rail-hint">Drag a tile on the rail to move it.</p>
+          </>
+        )}
       </ToolMenu>
     </nav>
   );

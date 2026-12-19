@@ -5,7 +5,7 @@
  * For each of the six themes, it opens one hidden
  * 1440 × 900 window at a time for each scene of the assistant states
  * specimen (specimens/assistant-states.tsx), and captures the part of the
- * window the scene names: the sidebar's region (x 0-272, the full height),
+ * window the scene names: the sidebar's region (x 0-316, the full height),
  * or the whole window. It writes each capture to
  * out/assistant/<theme>-<scene>.png. A sidebar scene whose thread list is
  * taller than the space the list has fails, because the capture would cut

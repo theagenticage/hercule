@@ -3,7 +3,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
   DEFAULT_SIDEBAR_PREFERENCES,
-  keyRailTile,
+  pickProjectRailTile,
   type SidebarPreferences,
 } from "@hercule/client-core";
 import type { SidebarGrouping, SidebarShow } from "@hercule/contract";
@@ -41,10 +41,11 @@ const SHOWS: ReadonlyArray<{ readonly value: SidebarShow; readonly name: string 
  *   each with its count of threads not marked Done. A box adds its project
  *   to the filter or takes it out, and All projects empties it; the menu
  *   stays open, so several projects can be picked. Changing the filter ends
- *   the rail's zoom, so the change shows.
+ *   the rail's zoom, so the change shows. A deleted project in the saved
+ *   filter counts as not there, and the next change drops it.
  *
  * Esc and a click outside close the menu, and the focus returns to the
- * button.
+ * button. The menu draws its items only while it is open.
  *
  * The button is drawn selected while a choice other than the default is on,
  * so the user can tell the list is narrowed or arranged their way.
@@ -56,14 +57,16 @@ export function ArrangeMenu({
   readonly preferences: SidebarPreferences;
   readonly onChoose: (choice: SidebarPreferencesChange) => void;
 }): JSX.Element {
-  const { client } = useRouteContext({ from: "/_connected/_shell" }).controller;
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
   const projects = useSuspenseQuery(projectsQuery(client)).data;
   const counts = useProjectRowCounts();
-  const { triggerProps, menuProps, buildItemProps, close } = usePopoverMenu();
+  const { triggerProps, menuProps, buildItemProps, close, isOpen } = usePopoverMenu();
   const groupingHeadingId = useId();
   const showHeadingId = useId();
   const projectsHeadingId = useId();
-  const filter = preferences.projects;
+  const filter = preferences.projects.filter(
+    (projectId) => projectId === null || projects.some((project) => project.id === projectId),
+  );
   const isArranged =
     preferences.grouping !== DEFAULT_SIDEBAR_PREFERENCES.grouping ||
     preferences.show !== DEFAULT_SIDEBAR_PREFERENCES.show ||
@@ -77,8 +80,7 @@ export function ArrangeMenu({
     { projectId: null, name: "No project" },
   ].filter(
     ({ projectId }) =>
-      filter.includes(projectId) ||
-      counts[keyRailTile({ kind: "project", projectId })] !== undefined,
+      filter.includes(projectId) || counts[pickProjectRailTile(projectId)] !== undefined,
   );
 
   const pick = (name: string, checked: boolean, choice: SidebarPreferencesChange): JSX.Element => (
@@ -107,55 +109,59 @@ export function ArrangeMenu({
         <FilterIcon />
       </button>
       <ToolMenu menuProps={menuProps} label="Arrange threads" edge="button-end">
-        <div role="group" aria-labelledby={groupingHeadingId}>
-          <MenuHeading id={groupingHeadingId}>Group by</MenuHeading>
-          {GROUPINGS.map(({ value, name }) =>
-            pick(name, preferences.grouping === value, { "ui.sidebar.grouping": value }),
-          )}
-        </div>
-        <MenuLine />
-        <div role="group" aria-labelledby={showHeadingId}>
-          <MenuHeading id={showHeadingId}>Show</MenuHeading>
-          {SHOWS.map(({ value, name }) =>
-            pick(name, preferences.show === value, { "ui.sidebar.show": value }),
-          )}
-        </div>
-        <MenuLine />
-        <div role="group" aria-labelledby={projectsHeadingId}>
-          <MenuHeading id={projectsHeadingId}>Projects</MenuHeading>
-          <MenuPick
-            itemProps={buildItemProps("All projects", { checked: filter.length === 0 })}
-            kind="choice"
-            name="All projects"
-            isOn={filter.length === 0}
-            onPick={() => {
-              if (filter.length > 0) chooseProjects([]);
-            }}
-          />
-          {listed.map(({ projectId, name }) => {
-            const isOn = filter.includes(projectId);
-            return (
+        {isOpen && (
+          <>
+            <div role="group" aria-labelledby={groupingHeadingId}>
+              <MenuHeading id={groupingHeadingId}>Group by</MenuHeading>
+              {GROUPINGS.map(({ value, name }) =>
+                pick(name, preferences.grouping === value, { "ui.sidebar.grouping": value }),
+              )}
+            </div>
+            <MenuLine />
+            <div role="group" aria-labelledby={showHeadingId}>
+              <MenuHeading id={showHeadingId}>Show</MenuHeading>
+              {SHOWS.map(({ value, name }) =>
+                pick(name, preferences.show === value, { "ui.sidebar.show": value }),
+              )}
+            </div>
+            <MenuLine />
+            <div role="group" aria-labelledby={projectsHeadingId}>
+              <MenuHeading id={projectsHeadingId}>Projects</MenuHeading>
               <MenuPick
-                key={projectId ?? ""}
-                itemProps={buildItemProps(`project:${projectId ?? ""}`)}
-                kind="toggle"
-                name={name}
-                mark={
-                  <span
-                    className={`proj proj--${projectId === null ? "none" : pickProjectTint(projectId, projects)}`}
-                  />
-                }
-                isOn={isOn}
-                count={counts[keyRailTile({ kind: "project", projectId })]?.live ?? 0}
+                itemProps={buildItemProps("All projects", { checked: filter.length === 0 })}
+                kind="choice"
+                name="All projects"
+                isOn={filter.length === 0}
                 onPick={() => {
-                  chooseProjects(
-                    isOn ? filter.filter((each) => each !== projectId) : [...filter, projectId],
-                  );
+                  if (filter.length > 0) chooseProjects([]);
                 }}
               />
-            );
-          })}
-        </div>
+              {listed.map(({ projectId, name }) => {
+                const isOn = filter.includes(projectId);
+                return (
+                  <MenuPick
+                    key={projectId ?? ""}
+                    itemProps={buildItemProps(pickProjectRailTile(projectId), { checked: isOn })}
+                    kind="toggle"
+                    name={name}
+                    mark={
+                      <span
+                        className={`proj proj--${projectId === null ? "none" : pickProjectTint(projectId, projects)}`}
+                      />
+                    }
+                    isOn={isOn}
+                    count={counts[pickProjectRailTile(projectId)]?.live ?? 0}
+                    onPick={() => {
+                      chooseProjects(
+                        isOn ? filter.filter((each) => each !== projectId) : [...filter, projectId],
+                      );
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </>
+        )}
       </ToolMenu>
     </>
   );

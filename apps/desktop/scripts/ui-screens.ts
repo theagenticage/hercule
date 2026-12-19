@@ -82,7 +82,7 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     path: "sidebar.html",
     contentSelector: "aside.side a.side-row",
     nonTextParts: [
-      { selector: "aside.side .rail-tile", kind: "boundary" },
+      { selector: "aside.side .rail-tile--icon svg", kind: "mark" },
       { selector: "aside.side .icon-btn svg", kind: "mark" },
     ],
   },

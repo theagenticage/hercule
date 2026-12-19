@@ -213,7 +213,7 @@ export function useRowMembers(): Readonly<Record<string, RowMember>> {
 
 /**
  * Returns how many of the sidebar's rows each project has, and how many of
- * them wait on the user, keyed by the project's rail tile (`keyRailTile`). A
+ * them wait on the user, keyed by the project's rail tile (`pickProjectRailTile`). A
  * component that reads it draws again only when a count changes, not on each
  * push of a streaming session.
  */
