@@ -2,7 +2,7 @@
  * Tests the menu bar in the packaged app:
  *
  * - the menus stand in the order macOS users expect; while signed out, View
- *   holds a dimmed Threads and Hercule, and Go a dimmed Office, Inbox,
+ *   holds a dimmed Work and Threads, and Go a dimmed Office, Inbox,
  *   Workflows and "No Threads";
  * - Go lists the sidebar's threads under Office, Inbox and Workflows, top
  *   to bottom, with ⌘1 and on, and choosing one opens it;
@@ -75,8 +75,8 @@ describe("the menu bar", () => {
       "Window",
     ]);
     expect(await readMenuItems(app, "View")).toEqual([
-      { label: "Threads", accelerator: "Alt+CmdOrCtrl+1", enabled: false },
-      { label: "Work", accelerator: "Alt+CmdOrCtrl+2", enabled: false },
+      { label: "Work", accelerator: "Alt+CmdOrCtrl+1", enabled: false },
+      { label: "Threads", accelerator: "Alt+CmdOrCtrl+2", enabled: false },
       { label: "Toggle Sidebar", accelerator: "CmdOrCtrl+B", enabled: false },
       { label: "Maximize Side Pane", accelerator: "CmdOrCtrl+Shift+M", enabled: false },
       { label: "Toggle Changes", accelerator: "CmdOrCtrl+Shift+D", enabled: false },
