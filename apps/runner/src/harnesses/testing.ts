@@ -6,7 +6,8 @@
  * - waiting for an adapter that reports on its event stream rather than
  *   through the return value of the call;
  * - the User Material of a Thread that has no paths to pass;
- * - an attachment uploader for tests that have no controller.
+ * - attachment uploaders: one for tests that have no controller, and one that
+ *   keeps every image as soon as the test lets it.
  *
  * They live here rather than in one adapter's folder so that copies cannot
  * drift apart, for example a wait with a different timeout, or a home one copy
@@ -17,8 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFailed, onTestFinished } from "vitest";
 import * as Effect from "effect/Effect";
-import type { HarnessEvent } from "@hercule/protocol";
-import type { AttachmentUploader } from "../attachments";
+import type { HarnessEvent, ToolResultImage } from "@hercule/protocol";
+import { SESSION_STOPPED, type AttachmentUploader } from "../attachments";
 import type {
   LocalAttachment,
   HarnessRunnerContext,
@@ -192,6 +193,43 @@ export const NO_USER_MATERIAL: UserMaterial = {
 export const NO_CONTROLLER_UPLOADER: AttachmentUploader = {
   upload: () =>
     Effect.succeed({ type: "image", unavailable: "This test has no controller to keep images." }),
+};
+
+/**
+ * Creates an uploader that keeps each image once the test calls `release`, and
+ * not before. `uploads` records the bytes of every image it was given, and
+ * `reference` is what it answers for each. Like the real one, it answers that
+ * the session stopped when the signal is aborted first.
+ */
+export const createHoldingUploader = () => {
+  const uploads: Array<Buffer> = [];
+  const reference: ToolResultImage = {
+    type: "image",
+    attachment: {
+      id: "0199e0e7-0000-7000-8000-0000000000a2",
+      mimeType: "image/png",
+      sizeBytes: PNG_BYTES.length,
+    },
+  };
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const uploader: AttachmentUploader = {
+    upload: (_sessionId, bytes, signal) => {
+      uploads.push(Buffer.from(bytes));
+      return Effect.promise(
+        () =>
+          new Promise<ToolResultImage>((resolve) => {
+            void released.then(() => resolve(reference));
+            signal.addEventListener("abort", () =>
+              resolve({ type: "image", unavailable: SESSION_STOPPED }),
+            );
+          }),
+      );
+    },
+  };
+  return { uploader, uploads, reference, release: () => release() };
 };
 
 /** A one-pixel PNG, small enough for every harness. */

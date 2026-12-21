@@ -530,8 +530,9 @@ export const listSentCommands = (
 /**
  * The fields of a session's context a test can set: its edit marks, its MCP
  * servers, its library skills folder, its repository skills folders, its
- * model argument and its catalog models. None is set by default (the MCP
- * servers are an empty list), and the default model argument is Z.ai's.
+ * model argument, its catalog models and its attachment uploader. None is set
+ * by default (the MCP servers are an empty list, and the uploader keeps no
+ * image), and the default model argument is Z.ai's.
  */
 type SessionContextOverrides = Partial<
   Pick<
@@ -542,6 +543,7 @@ type SessionContextOverrides = Partial<
     | "repositorySkillsFolders"
     | "modelArgument"
     | "catalogModels"
+    | "attachmentUploader"
   >
 >;
 

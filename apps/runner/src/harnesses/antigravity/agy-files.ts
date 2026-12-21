@@ -32,7 +32,8 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { describeFileFailure, isMissingPath, UUID_PATTERN } from "../session-files";
-import { APP_DATA_DIR, readRegularFile } from "./harness-home";
+import { readRegularFile } from "../regular-file";
+import { APP_DATA_DIR } from "./harness-home";
 import { LAUNCH_TOOL_NAME } from "./tool-items";
 
 /**

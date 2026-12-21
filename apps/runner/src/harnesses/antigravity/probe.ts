@@ -39,7 +39,8 @@ import {
   type OpenedConversation,
   type SignedInAgy,
 } from "./agy";
-import { readLoginFile, readRegularFile } from "./harness-home";
+import { readRegularFile } from "../regular-file";
+import { readLoginFile } from "./harness-home";
 import { buildModelCatalog } from "./model-catalog";
 import { readAgyUsage } from "./usage";
 

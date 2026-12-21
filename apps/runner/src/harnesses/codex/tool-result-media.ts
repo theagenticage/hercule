@@ -1,8 +1,8 @@
 /**
  * Takes the bytes of images, audio and embedded files out of a Codex
  * notification frame, before anything else reads it, so no event carries them.
- * Compare `claude-code-tool-result-images.ts`, which uploads the images of a
- * Claude tool result instead. Hercule does not keep the media of a Codex MCP
+ * Compare `../tool-result-images.ts`, which uploads the images of a
+ * Claude or pi tool result instead. Hercule does not keep the media of a Codex MCP
  * tool's result yet, so here they are only removed: the model already has its
  * own copy.
  *
@@ -47,7 +47,7 @@ const listFrameItems = (frame: NotificationFrame): ReadonlyArray<Record<string, 
  * as a data URL, keeps its other text. `copies` lists longer strings first, so
  * a copy that is part of a longer one cannot break the longer one up. Object
  * keys are scrubbed like strings. When two keys become the same text, the
- * later one gets a number, as `claude-code-tool-result-images.ts` does, so
+ * later one gets a number, as `../tool-result-images.ts` does, so
  * neither field is lost. Fails with a `RangeError` when `value` is nested too
  * deeply for the stack.
  */

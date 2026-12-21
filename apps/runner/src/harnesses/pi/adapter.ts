@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
+import type * as Schema from "effect/Schema";
 import type {
   ApprovalDecision,
   DisallowedTool,
@@ -91,6 +92,15 @@ import {
   removeSessionFiles,
 } from "../session-files";
 import { truncateFact, truncateMessage } from "../text";
+import {
+  buildUnavailableReferences,
+  findImages,
+  replaceImages,
+  uploadImages,
+  type ImageReferences,
+} from "../tool-result-images";
+import { makeHeldCompletions, type HeldCompletions, type ItemCompleted } from "../held-completions";
+import { SESSION_STOPPED } from "../../attachments";
 import { captureIgnoredMessageReporter, captureUnknownItemReporter } from "../message-reporting";
 import { SESSION_MARKS_DIR_VARIABLE } from "../../edit-marks";
 import { now } from "../../report";
@@ -429,6 +439,15 @@ const confirmStartedModel = (
     });
   });
 
+/** The detail of a completed pi step. `content` holds the images its tool returned. */
+type PiCompletedDetail = Readonly<Record<string, Schema.Json>>;
+
+/** The `raw` of a completed tool call: pi's `tool_execution_end` line. */
+interface PiToolEndRaw {
+  readonly source: string;
+  readonly payload: Readonly<Record<string, Schema.Json>>;
+}
+
 /** A session this adapter hosts, and the adapter's state for its pi processes. */
 interface Held {
   readonly binding: SessionBinding;
@@ -457,6 +476,8 @@ interface Held {
   subagentProcesses: number;
   /** The approvals the session's agents are parked on, by request id. */
   readonly parks: Map<string, Park>;
+  /** The completed steps of all the session's agents that wait for the upload of their images. */
+  readonly heldCompletions: HeldCompletions;
   /**
    * The model and thinking level the session runs on now. An input can change
    * them, and a subagent starts on whatever the session uses at that moment.
@@ -1416,6 +1437,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     )) {
       emit(event);
     }
+    held.heldCompletions.releaseAll();
     emit({
       _tag: "session.exited",
       eventId: crypto.randomUUID(),
@@ -1485,6 +1507,45 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     (!isSubagent(agent) || held.subagents.get(agent.subagentId) === agent);
 
   /**
+   * Emits a step's completion. One whose tool returned images is held back
+   * until they are uploaded, and then holds a reference to each in place of
+   * its bytes, in `raw` too. A tool that only printed an image as text is not
+   * held back: its step shows no image.
+   */
+  const emitCompletion = (held: Held, event: ItemCompleted): void => {
+    const images = new Set<string>();
+    const detail = event.detail as PiCompletedDetail | undefined;
+    findImages(detail?.content, images);
+    if (detail === undefined || images.size === 0) {
+      emit(event);
+      return;
+    }
+    const raw = event.raw as PiToolEndRaw;
+    findImages(raw.payload.result, images);
+    // Only what the tool returned is searched and replaced. A short data URL in
+    // its text can hold characters that an id or a path of the event has too.
+    const withReferences = (references: ImageReferences): ItemCompleted => ({
+      ...event,
+      detail: { ...detail, content: replaceImages(detail.content, references) as Schema.Json },
+      raw: {
+        ...raw,
+        payload: {
+          ...raw.payload,
+          result: replaceImages(raw.payload.result, references) as Schema.Json,
+        },
+      },
+    });
+    held.heldCompletions.hold(
+      (signal) =>
+        Effect.map(
+          uploadImages(held.ctx.attachmentUploader, held.binding.sessionId, images, signal),
+          withReferences,
+        ),
+      () => withReferences(buildUnavailableReferences(images, SESSION_STOPPED)),
+    );
+  };
+
+  /**
    * Handles one line of an agent's pi stdout that is not a response to a
    * command. A dialog is handled here. Anything else goes to the normalizer,
    * which turns it into the session's events.
@@ -1533,7 +1594,8 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
         cancelParksOf(held, agent);
         endSubagentsStartedBy(held, agent);
       }
-      emit(event);
+      if (event._tag === "item.completed") emitCompletion(held, event);
+      else emit(event);
     }
     if (completed !== undefined && isSubagent(agent)) {
       endSubagent(
@@ -2194,6 +2256,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           modelFiles,
           subagentProcesses: 0,
           parks: new Map(),
+          heldCompletions: makeHeldCompletions(emit),
           modelSelection: spec.modelSelection,
           stopping: false,
           startup: { _tag: "checking" },
