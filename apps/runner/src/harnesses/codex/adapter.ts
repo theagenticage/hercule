@@ -33,6 +33,7 @@ import type {
   SubagentId,
   TextGenerationOutcome,
   TextGenerationSpec,
+  ToolResultImage,
 } from "@hercule/protocol";
 import {
   AdapterFailed,
@@ -82,6 +83,8 @@ import {
   UUID_PATTERN,
 } from "../session-files";
 import { truncateMessage } from "../text";
+import { makeHeldCompletions, type HeldCompletions, type ItemCompleted } from "../held-completions";
+import { SESSION_STOPPED, type AttachmentUploader } from "../../attachments";
 import { captureIgnoredMessageReporter, captureUnknownItemReporter } from "../message-reporting";
 import { SESSION_MARKS_DIR_VARIABLE } from "../../edit-marks";
 import { describeError, now } from "../../report";
@@ -140,6 +143,7 @@ import {
   type ServerRequestFrame,
 } from "./rpc";
 import { removeMediaBytes } from "./tool-result-media";
+import { keepViewedImage, readViewedImagePath } from "./viewed-image";
 import type {
   AccountRateLimitsUpdatedNotification,
   ApprovalsReviewer,
@@ -268,6 +272,9 @@ interface Held {
   readonly editMarks: EditMarks | null;
   /** How the session's account names a model to Codex (`ctx.modelArgument`). */
   readonly modelArgument: string;
+  readonly attachmentUploader: AttachmentUploader;
+  /** The completed image views of all the session's agents that wait for their image. */
+  readonly heldCompletions: HeldCompletions;
   /** The async questions of the root agent that can still be answered, by Request id. */
   readonly asyncQuestions: Map<string, AsyncQuestion>;
   /**
@@ -738,6 +745,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     if (sessions.get(held.binding.sessionId) !== held) return;
     held.threads.close();
     sessions.delete(held.binding.sessionId);
+    held.heldCompletions.releaseAll();
     emit({
       _tag: "session.exited",
       eventId: crypto.randomUUID(),
@@ -1044,6 +1052,22 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     });
   };
 
+  /** Holds back the completion of an image view until the image at `path` is kept, and completes it with that image. */
+  const holdImageView = (held: Held, event: ItemCompleted, path: string): void => {
+    const withImage = (image: ToolResultImage): ItemCompleted => ({
+      ...event,
+      detail: { ...(event.detail as Readonly<Record<string, Schema.Json>>), content: [image] },
+    });
+    held.heldCompletions.hold(
+      (signal) =>
+        Effect.map(
+          keepViewedImage(held.attachmentUploader, held.binding.sessionId, path, signal),
+          withImage,
+        ),
+      () => withImage({ type: "image", unavailable: SESSION_STOPPED }),
+    );
+  };
+
   /** Delivers a known thread's frame without letting malformed vendor data stop the reader. */
   const dispatchCodexThreadFrame = (
     held: Held,
@@ -1076,9 +1100,12 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
         reportUsage(held, frame.params as AccountRateLimitsUpdatedNotification);
         return;
       }
+      const viewedImagePath = readViewedImagePath(frame);
       for (const event of normalize(thread.state, frame)) {
-        if (event._tag !== "session.usage.updated") emit(event);
-        else held.threads.recordUsage(thread, event);
+        if (event._tag === "session.usage.updated") held.threads.recordUsage(thread, event);
+        else if (event._tag === "item.completed" && viewedImagePath !== undefined)
+          holdImageView(held, event, viewedImagePath);
+        else emit(event);
       }
       if (frame.method === "item/started" || frame.method === "item/completed") {
         const { item } = frame.params as ItemStartedNotification | ItemCompletedNotification;
@@ -1868,6 +1895,8 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
           host,
           editMarks: ctx.editMarks,
           modelArgument: ctx.modelArgument,
+          attachmentUploader: ctx.attachmentUploader,
+          heldCompletions: makeHeldCompletions(emit),
           asyncQuestions: new Map(),
           seenAsyncQuestionItems: new Set(),
           windowDurations: createWindowDurations(),

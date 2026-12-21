@@ -47,6 +47,7 @@ import type { LoginCommand, LoginCompletion } from "../login";
 import { isExecutableNotFound, stopChild } from "../process";
 import { keepStderrTail, STDERR_WAIT } from "../stderr-tail";
 import type { CheckedFramedChild, Run } from "../process";
+import { readRegularFile } from "../regular-file";
 import { describeFileFailure, isMissingPath } from "../session-files";
 import { truncateFact } from "../text";
 import {
@@ -56,7 +57,6 @@ import {
   TOKEN_FILE_LIMIT,
   listGuardedHomePaths,
   readLoginFile,
-  readRegularFile,
   resetOwnedHomePaths,
   writeLoginFile,
 } from "./harness-home";

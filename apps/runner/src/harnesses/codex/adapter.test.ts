@@ -47,7 +47,14 @@ import {
   MAX_PENDING_BYTES,
   MAX_PENDING_THREADS,
 } from "./threads";
-import { NO_USER_MATERIAL, PNG_BYTES, writeTestImage } from "../testing";
+import { SESSION_STOPPED, type AttachmentUploader } from "../../attachments";
+import {
+  createHoldingUploader,
+  createScratchHome,
+  NO_USER_MATERIAL,
+  PNG_BYTES,
+  writeTestImage,
+} from "../testing";
 import type { ResolvedSkillReference } from "../../skills/references";
 import {
   computeSubagentAfter,
@@ -4297,6 +4304,108 @@ describe("the bytes of a generated image", () => {
     expect(completed.map((event) => event.kind)).toContain("image_generation");
     // Everything else in the item stays in `raw`.
     expect(JSON.stringify(completed[0]?.raw)).toContain("a cat");
+  });
+});
+
+describe("an image view", () => {
+  const startViewingSession = async (attachmentUploader: AttachmentUploader) => {
+    const run = createDriving();
+    await Effect.runPromise(
+      run.adapter.startSession(SESSION, SPEC, { ...run.ctx, attachmentUploader }),
+    );
+    return { ...run, server: run.spawns[0]! };
+  };
+
+  const listViews = (run: { readonly seen: ReadonlyArray<HarnessEvent> }) =>
+    filterByTag(run.seen, "item.completed").filter((event) => event.kind === "file_read");
+
+  /** Pushes the completion of a view of `path`: Codex sends the path and never the image. */
+  const pushView = (server: Spawn, path: string): void =>
+    server.push({
+      method: "item/completed",
+      params: {
+        threadId: THREAD,
+        turnId: TURN,
+        item: { type: "imageView", id: "view-1", path },
+        completedAtMs: 1,
+      },
+    });
+
+  it("completes with the image of the file a link leads to, after its turn ended when the upload is slow", async () => {
+    const holding = createHoldingUploader();
+    const run = await startViewingSession(holding.uploader);
+    const folder = createScratchHome("viewed");
+    writeFileSync(join(folder, "shot.png"), PNG_BYTES);
+    const link = join(folder, "latest.png");
+    symlinkSync(join(folder, "shot.png"), link);
+    await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "look at the screenshot" }));
+    run.server.push({
+      method: "turn/started",
+      params: {
+        threadId: THREAD,
+        turn: { id: TURN, items: [], itemsView: "full", status: "inProgress" },
+      },
+    });
+
+    pushView(run.server, link);
+    await waitUntil("started the upload", () => holding.uploads.length === 1);
+    run.server.push({
+      method: "turn/completed",
+      params: {
+        threadId: THREAD,
+        turn: { id: TURN, items: [], itemsView: "full", status: "completed" },
+      },
+    });
+    await waitUntil("ended the turn", () => filterByTag(run.seen, "turn.completed").length === 1);
+    expect(listViews(run)).toEqual([]);
+
+    holding.release();
+    await waitUntil("completed the view", () => listViews(run).length === 1);
+    expect(listViews(run)[0]).toMatchObject({
+      itemId: "view-1",
+      detail: { path: link, content: [holding.reference] },
+    });
+    expect(holding.uploads).toEqual([PNG_BYTES]);
+  });
+
+  it("completes with the reason the image is missing when its file cannot be read", async () => {
+    const folder = createScratchHome("viewed");
+    const text = join(folder, "notes.png");
+    writeFileSync(text, "private notes");
+    const holding = createHoldingUploader();
+    const cases = [
+      ["a file that is no image", text, "not an image"],
+      ["a deleted file", join(folder, "gone.png"), "no such file"],
+      ["a folder", folder, "not a regular file"],
+      // It would be looked up in the runner's own folder.
+      ["a relative path", "shot.png", "not absolute"],
+    ] as const;
+    for (const [label, path, reason] of cases) {
+      const run = await startViewingSession(holding.uploader);
+      pushView(run.server, path);
+      await waitUntil(`completed the view of ${label}`, () => listViews(run).length === 1);
+      expect(listViews(run)[0]?.detail, label).toEqual({
+        path,
+        content: [{ type: "image", unavailable: expect.stringContaining(reason) as string }],
+      });
+    }
+    expect(holding.uploads).toEqual([]);
+  });
+
+  it("completes without the image before the session's exit when the session stops during the upload", async () => {
+    const holding = createHoldingUploader();
+    const run = await startViewingSession(holding.uploader);
+    const path = join(createScratchHome("viewed"), "shot.png");
+    writeFileSync(path, PNG_BYTES);
+    pushView(run.server, path);
+    await waitUntil("started the upload", () => holding.uploads.length === 1);
+
+    await Effect.runPromise(run.adapter.stopSession(SESSION, "stopped"));
+
+    expect(listViews(run).map((event) => event.detail)).toEqual([
+      { path, content: [{ type: "image", unavailable: SESSION_STOPPED }] },
+    ]);
+    expect(run.seen.at(-1)?._tag).toBe("session.exited");
   });
 });
 

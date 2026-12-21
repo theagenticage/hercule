@@ -33,10 +33,11 @@ import {
   type ToolResultImage,
 } from "@hercule/protocol";
 import { IMAGE_TOO_LARGE, SESSION_STOPPED, type AttachmentUploader } from "../../attachments";
+import { readRegularFileBytes } from "../regular-file";
 import { describeFileFailure, UUID_PATTERN } from "../session-files";
 import { truncateFact } from "../text";
 import type { AgyStep, AgyStepMedia } from "./agy-files";
-import { APP_DATA_DIR, readRegularFileBytes } from "./harness-home";
+import { APP_DATA_DIR } from "./harness-home";
 
 /** How long an image read's completion waits for the step, the file read and the upload together. */
 export const IMAGE_WAIT = Duration.seconds(5);

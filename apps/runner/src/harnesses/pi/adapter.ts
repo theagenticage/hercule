@@ -91,6 +91,10 @@ import {
   removeSessionFiles,
 } from "../session-files";
 import { truncateFact, truncateMessage } from "../text";
+import { buildUnavailableReferences, findImages, uploadImages } from "../tool-result-images";
+import { readToolResult, replaceToolResultImages, showsImages } from "./tool-result-images";
+import { makeHeldCompletions, type HeldCompletions, type ItemCompleted } from "../held-completions";
+import { SESSION_STOPPED } from "../../attachments";
 import { captureIgnoredMessageReporter, captureUnknownItemReporter } from "../message-reporting";
 import { SESSION_MARKS_DIR_VARIABLE } from "../../edit-marks";
 import { now } from "../../report";
@@ -457,6 +461,8 @@ interface Held {
   subagentProcesses: number;
   /** The approvals the session's agents are parked on, by request id. */
   readonly parks: Map<string, Park>;
+  /** The completed steps of all the session's agents that wait for the upload of their images. */
+  readonly heldCompletions: HeldCompletions;
   /**
    * The model and thinking level the session runs on now. An input can change
    * them, and a subagent starts on whatever the session uses at that moment.
@@ -1416,6 +1422,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     )) {
       emit(event);
     }
+    held.heldCompletions.releaseAll();
     emit({
       _tag: "session.exited",
       eventId: crypto.randomUUID(),
@@ -1485,6 +1492,36 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     (!isSubagent(agent) || held.subagents.get(agent.subagentId) === agent);
 
   /**
+   * Emits a step's completion with no image bytes in it. One whose tool
+   * showed images is held back until they are uploaded, and then shows them. An
+   * image the tool only gave as structured output or printed as text is not
+   * shown in the step, so its bytes are dropped and nothing waits.
+   */
+  const emitCompletion = (held: Held, event: ItemCompleted): void => {
+    const images = new Set<string>();
+    findImages(readToolResult(event), images);
+    if (images.size === 0) {
+      emit(event);
+      return;
+    }
+    const withoutImages = (reason: string): ItemCompleted =>
+      replaceToolResultImages(event, buildUnavailableReferences(images, reason));
+    const unshown = withoutImages("Hercule keeps only the images a step shows.");
+    if (!showsImages(unshown)) {
+      emit(unshown);
+      return;
+    }
+    held.heldCompletions.hold(
+      (signal) =>
+        Effect.map(
+          uploadImages(held.ctx.attachmentUploader, held.binding.sessionId, images, signal),
+          (references) => replaceToolResultImages(event, references),
+        ),
+      () => withoutImages(SESSION_STOPPED),
+    );
+  };
+
+  /**
    * Handles one line of an agent's pi stdout that is not a response to a
    * command. A dialog is handled here. Anything else goes to the normalizer,
    * which turns it into the session's events.
@@ -1533,7 +1570,8 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
         cancelParksOf(held, agent);
         endSubagentsStartedBy(held, agent);
       }
-      emit(event);
+      if (event._tag === "item.completed") emitCompletion(held, event);
+      else emit(event);
     }
     if (completed !== undefined && isSubagent(agent)) {
       endSubagent(
@@ -2194,6 +2232,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           modelFiles,
           subagentProcesses: 0,
           parks: new Map(),
+          heldCompletions: makeHeldCompletions(emit),
           modelSelection: spec.modelSelection,
           stopping: false,
           startup: { _tag: "checking" },

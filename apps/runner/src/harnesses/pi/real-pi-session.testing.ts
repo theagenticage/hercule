@@ -18,7 +18,8 @@ import { MCP_GATEWAY_ENTRY_NAME } from "@hercule/protocol";
 import type { ApprovalDecision, HarnessEvent, SessionSpec } from "@hercule/protocol";
 import { SESSION_TOKEN_VARIABLE } from "../../credentials/helper";
 import { killProcessesHolding, runProcess, spawnPi } from "../process";
-import { createScratchHome } from "../testing";
+import type { AttachmentUploader } from "../../attachments";
+import { createScratchHome, NO_CONTROLLER_UPLOADER } from "../testing";
 import { makePiAdapter } from "./adapter";
 import { buildPiTestPath } from "./pi-binary.testing";
 import { buildContext, filterByTag, SPEC, waitUntil } from "./testing";
@@ -73,6 +74,8 @@ export const startRealPiSession = async (options: {
   readonly sessionToken: string;
   readonly model: FakeModelServer;
   readonly accessMode: SessionSpec["accessMode"];
+  /** Keeps the images the session's tools return. By default none is kept. */
+  readonly attachmentUploader?: AttachmentUploader;
 }): Promise<RealPiSession> => {
   const folders = {
     home: createScratchHome("pi-mcp"),
@@ -117,6 +120,7 @@ export const startRealPiSession = async (options: {
       {
         ...buildContext(folders.home, folders.cwd),
         binary: options.binary,
+        attachmentUploader: options.attachmentUploader ?? NO_CONTROLLER_UPLOADER,
         mcpServers: [{ name: MCP_GATEWAY_ENTRY_NAME, url: options.mcpUrl }],
         env: {
           PATH: buildPiTestPath(options.binary),

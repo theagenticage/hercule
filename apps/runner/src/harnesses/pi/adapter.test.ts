@@ -20,7 +20,8 @@ import { TestClock } from "effect/testing";
 import { AnswerNotDelivered, MCP_GATEWAY_ENTRY_NAME } from "@hercule/protocol";
 import type { OutputSchema, SessionSpec } from "@hercule/protocol";
 import type { UserMaterial } from "../index";
-import { NO_USER_MATERIAL, PNG_BYTES, writeTestImage } from "../testing";
+import { SESSION_STOPPED } from "../../attachments";
+import { createHoldingUploader, NO_USER_MATERIAL, PNG_BYTES, writeTestImage } from "../testing";
 import { STDERR_WAIT } from "../stderr-tail";
 import { makePiAdapter, REPROMPT } from "./adapter";
 import { RPC_DEADLINE } from "./rpc";
@@ -1735,5 +1736,147 @@ describe("the result of a pi turn with an output schema", () => {
     expect("structuredResult" in filterByTag(run.seen, "turn.completed")[0]!).toBe(false);
     await settle();
     expect(listSentCommands(run.sent, "prompt")).toHaveLength(1);
+  });
+});
+
+describe("a tool call that returns an image", () => {
+  const IMAGE = PNG_BYTES.toString("base64");
+
+  /** Returns a result as pi 1.8.0 sends it: its content is repeated in `structuredContent`. */
+  const buildResult = (content: ReadonlyArray<Record<string, unknown>>) => ({
+    content,
+    structuredContent: { content },
+  });
+
+  /** Pushes a whole `read` call that returns `result`. */
+  const pushRead = (
+    child: Spawn,
+    id: string,
+    path: string,
+    result: Readonly<Record<string, unknown>>,
+  ): void => {
+    child.push({ type: "tool_execution_start", toolCallId: id, toolName: "read", args: { path } });
+    child.push({
+      type: "tool_execution_end",
+      toolCallId: id,
+      toolName: "read",
+      result,
+      isError: false,
+    });
+  };
+
+  const pushImageRead = (child: Spawn): void =>
+    pushRead(
+      child,
+      "call-image",
+      "/work/shot.png",
+      buildResult([
+        { type: "text", text: "Read image file [image/png]" },
+        { type: "image", data: IMAGE, mimeType: "image/png" },
+      ]),
+    );
+
+  const listCompletedCalls = (run: { readonly seen: Parameters<typeof filterByTag>[0] }) =>
+    filterByTag(run.seen, "item.completed").filter((event) => event.kind === "file_read");
+
+  it("completes with a reference to the kept image, and holds back no other step meanwhile", async () => {
+    const holding = createHoldingUploader();
+    const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
+
+    pushImageRead(run.child);
+    pushRead(
+      run.child,
+      "call-text",
+      "/work/notes.md",
+      buildResult([{ type: "text", text: "notes" }]),
+    );
+    await waitUntil("completed the later read", () => listCompletedCalls(run).length === 1);
+    expect(listCompletedCalls(run)[0]?.detail).toEqual({ name: "read", path: "/work/notes.md" });
+
+    holding.release();
+    await waitUntil("completed the image read", () => listCompletedCalls(run).length === 2);
+
+    expect(listCompletedCalls(run)[1]).toMatchObject({
+      status: "completed",
+      detail: { path: "/work/shot.png", content: [holding.reference] },
+    });
+    expect(holding.uploads).toEqual([PNG_BYTES]);
+    // An image's bytes in `raw` would be stored with the event.
+    expect(JSON.stringify(run.seen)).not.toContain(IMAGE);
+  });
+
+  it("keeps the step's own id and path when the result's text holds an image whose characters they share", async () => {
+    const holding = createHoldingUploader();
+    holding.release();
+    const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
+
+    pushRead(
+      run.child,
+      "call-abcd",
+      "/work/abcd/shot.png",
+      buildResult([
+        { type: "text", text: "data:image/png;base64,abcd" },
+        { type: "image", data: IMAGE, mimeType: "image/png" },
+      ]),
+    );
+    await waitUntil("completed the image read", () => listCompletedCalls(run).length === 1);
+
+    expect(listCompletedCalls(run)[0]).toMatchObject({
+      itemId: filterByTag(run.seen, "item.started").at(-1)?.itemId,
+      detail: { path: "/work/abcd/shot.png", content: [holding.reference] },
+    });
+    expect(listCompletedCalls(run)[0]?.itemId).toContain("abcd");
+  });
+
+  it("completes at once, without the image's bytes, when the step shows no image", async () => {
+    const cases = [
+      [
+        "an image printed as text",
+        { content: [{ type: "text", text: `<img src="data:image/png;base64,${IMAGE}">` }] },
+      ],
+      [
+        "an image only in structured output",
+        {
+          content: [{ type: "text", text: "Took a screenshot" }],
+          structuredContent: { screenshot: { type: "image", data: IMAGE, mimeType: "image/png" } },
+        },
+      ],
+    ] as const;
+    for (const [label, result] of cases) {
+      const holding = createHoldingUploader();
+      const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
+
+      pushRead(run.child, "call-page", "/work/page.html", result);
+      await waitUntil(`completed ${label}`, () => listCompletedCalls(run).length === 1);
+
+      expect(listCompletedCalls(run)[0]?.detail, label).toEqual({
+        name: "read",
+        path: "/work/page.html",
+      });
+      expect(holding.uploads, label).toEqual([]);
+      expect(JSON.stringify(run.seen), label).not.toContain(IMAGE);
+    }
+  });
+
+  it("completes without the image, once and before the session's exit, when the session stops during the upload", async () => {
+    const holding = createHoldingUploader();
+    const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
+    pushImageRead(run.child);
+    await waitUntil("started the upload", () => holding.uploads.length === 1);
+
+    await Effect.runPromise(run.adapter.stopSession(SESSION, "stopped"));
+    holding.release();
+    await settle();
+
+    expect(listCompletedCalls(run).map((event) => event.detail)).toEqual([
+      {
+        name: "read",
+        path: "/work/shot.png",
+        content: [{ type: "image", unavailable: SESSION_STOPPED }],
+      },
+    ]);
+    // No event may follow a session's exit.
+    expect(run.seen.at(-1)?._tag).toBe("session.exited");
+    expect(JSON.stringify(run.seen)).not.toContain(IMAGE);
   });
 });
