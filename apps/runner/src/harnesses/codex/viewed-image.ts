@@ -10,7 +10,7 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import * as Effect from "effect/Effect";
-import { MAX_ATTACHMENT_BYTES, type ToolResultImage } from "@hercule/protocol";
+import { detectImageMimeType, MAX_ATTACHMENT_BYTES, type ToolResultImage } from "@hercule/protocol";
 import { IMAGE_TOO_LARGE, type AttachmentUploader } from "../../attachments";
 import { readRegularFileBytes } from "../regular-file";
 import { describeFileFailure } from "../session-files";
@@ -39,6 +39,9 @@ const readImageFile = async (path: string): Promise<Uint8Array> => {
     MAX_ATTACHMENT_BYTES,
   );
   if (isTruncated) throw new Error(IMAGE_TOO_LARGE);
+  // The file may have been replaced since the agent looked, by one that is not
+  // an image and that nobody meant to send to the controller.
+  if (detectImageMimeType(bytes) === undefined) throw new Error("it is not an image");
   return bytes;
 };
 

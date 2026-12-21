@@ -20,7 +20,6 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
-import type * as Schema from "effect/Schema";
 import type {
   ApprovalDecision,
   DisallowedTool,
@@ -92,13 +91,8 @@ import {
   removeSessionFiles,
 } from "../session-files";
 import { truncateFact, truncateMessage } from "../text";
-import {
-  buildUnavailableReferences,
-  findImages,
-  replaceImages,
-  uploadImages,
-  type ImageReferences,
-} from "../tool-result-images";
+import { buildUnavailableReferences, findImages, uploadImages } from "../tool-result-images";
+import { readToolResult, replaceToolResultImages, showsImages } from "./tool-result-images";
 import { makeHeldCompletions, type HeldCompletions, type ItemCompleted } from "../held-completions";
 import { SESSION_STOPPED } from "../../attachments";
 import { captureIgnoredMessageReporter, captureUnknownItemReporter } from "../message-reporting";
@@ -438,15 +432,6 @@ const confirmStartedModel = (
       message: `${PI_NAME} started on ${actual} instead of ${provider}/${model}, so nothing was run on it. ${PI_NAME} does not list ${provider}/${model} and picked a similar model. The model may have left the provider's catalog: refresh the account's models and choose another model.`,
     });
   });
-
-/** The detail of a completed pi step. `content` holds the images its tool returned. */
-type PiCompletedDetail = Readonly<Record<string, Schema.Json>>;
-
-/** The `raw` of a completed tool call: pi's `tool_execution_end` line. */
-interface PiToolEndRaw {
-  readonly source: string;
-  readonly payload: Readonly<Record<string, Schema.Json>>;
-}
 
 /** A session this adapter hosts, and the adapter's state for its pi processes. */
 interface Held {
@@ -1507,41 +1492,32 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     (!isSubagent(agent) || held.subagents.get(agent.subagentId) === agent);
 
   /**
-   * Emits a step's completion. One whose tool returned images is held back
-   * until they are uploaded, and then holds a reference to each in place of
-   * its bytes, in `raw` too. A tool that only printed an image as text is not
-   * held back: its step shows no image.
+   * Emits a step's completion with no image bytes in it. One whose tool
+   * showed images is held back until they are uploaded, and then shows them. An
+   * image the tool only gave as structured output or printed as text is not
+   * shown in the step, so its bytes are dropped and nothing waits.
    */
   const emitCompletion = (held: Held, event: ItemCompleted): void => {
     const images = new Set<string>();
-    const detail = event.detail as PiCompletedDetail | undefined;
-    findImages(detail?.content, images);
-    if (detail === undefined || images.size === 0) {
+    findImages(readToolResult(event), images);
+    if (images.size === 0) {
       emit(event);
       return;
     }
-    const raw = event.raw as PiToolEndRaw;
-    findImages(raw.payload.result, images);
-    // Only what the tool returned is searched and replaced. A short data URL in
-    // its text can hold characters that an id or a path of the event has too.
-    const withReferences = (references: ImageReferences): ItemCompleted => ({
-      ...event,
-      detail: { ...detail, content: replaceImages(detail.content, references) as Schema.Json },
-      raw: {
-        ...raw,
-        payload: {
-          ...raw.payload,
-          result: replaceImages(raw.payload.result, references) as Schema.Json,
-        },
-      },
-    });
+    const withoutImages = (reason: string): ItemCompleted =>
+      replaceToolResultImages(event, buildUnavailableReferences(images, reason));
+    const unshown = withoutImages("Hercule keeps only the images a step shows.");
+    if (!showsImages(unshown)) {
+      emit(unshown);
+      return;
+    }
     held.heldCompletions.hold(
       (signal) =>
         Effect.map(
           uploadImages(held.ctx.attachmentUploader, held.binding.sessionId, images, signal),
-          withReferences,
+          (references) => replaceToolResultImages(event, references),
         ),
-      () => withReferences(buildUnavailableReferences(images, SESSION_STOPPED)),
+      () => withoutImages(SESSION_STOPPED),
     );
   };
 

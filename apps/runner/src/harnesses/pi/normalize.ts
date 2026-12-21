@@ -26,7 +26,7 @@ import type {
   UnknownItemDetail,
   Usage,
 } from "@hercule/protocol";
-import { clampCount, buildEnvelope, buildRaw, toJson, type Envelope } from "../normalize";
+import { clampCount, buildEnvelope, buildRaw, type Envelope } from "../normalize";
 import { ensureId } from "../events";
 import { judgeAnswer } from "../structured-result";
 import { buildEditedPathFields } from "../edited-paths";
@@ -57,15 +57,9 @@ interface PiMessage {
   readonly errorMessage?: unknown;
 }
 
-/** One content block of a tool's result: text, or an image as `{ type: "image", data, mimeType }`. */
-interface PiToolResultBlock {
-  readonly type?: string;
-  readonly text?: string;
-}
-
 /** A tool call's output so far, in the shape pi's tools return it. */
 interface PiToolResult {
-  readonly content?: ReadonlyArray<PiToolResultBlock>;
+  readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
 }
 
 interface PiEvent {
@@ -573,20 +567,6 @@ const buildToolDetail = (
   return path === undefined ? { name: truncateFact(toolName) } : { path };
 };
 
-/**
- * Returns the image blocks of a finished call's result, as pi sent them: with
- * the image's bytes. The adapter replaces each by a reference before the event
- * is emitted.
- */
-const readResultImages = (event: PiEvent): ReadonlyArray<PiToolResultBlock> => {
-  const content = isRecord(event.result) ? event.result["content"] : undefined;
-  return Array.isArray(content)
-    ? content.filter(
-        (block): block is PiToolResultBlock => isRecord(block) && block["type"] === "image",
-      )
-    : [];
-};
-
 /** Returns a tool's output so far as one string. */
 const readToolOutput = (result: PiToolResult | undefined): string =>
   (result?.content ?? []).map((part) => part.text ?? "").join("");
@@ -719,30 +699,20 @@ const onToolEnd = (state: Normalizing, event: PiEvent): ReadonlyArray<HarnessEve
       itemId: item.itemId,
       kind: item.kind,
       status: refused ? "declined" : event.isError === true ? "failed" : "completed",
-      ...buildCompletedDetail(item, readResultImages(event)),
+      ...buildCompletedDetail(item),
     },
   ];
 };
 
 /**
  * Returns the detail an item's `item.completed` carries: its own detail, plus
- * the subagent it started when it is a `subagent` call that started one, and
- * the images its tool returned, if any, as `content`.
+ * the subagent it started when it is a `subagent` call that started one.
  */
-const buildCompletedDetail = (
-  item: Running & { readonly subagentId?: SubagentId },
-  images: ReadonlyArray<PiToolResultBlock> = [],
-) => {
-  if (item.subagentId === undefined && images.length === 0)
+const buildCompletedDetail = (item: Running & { readonly subagentId?: SubagentId }) => {
+  if (item.subagentId === undefined)
     return item.detail === undefined ? {} : { detail: item.detail };
   const detail = typeof item.detail === "object" && item.detail !== null ? item.detail : {};
-  return {
-    detail: {
-      ...detail,
-      ...(item.subagentId === undefined ? {} : { subagentIds: [item.subagentId] }),
-      ...(images.length === 0 ? {} : { content: toJson(images) }),
-    },
-  };
+  return { detail: { ...detail, subagentIds: [item.subagentId] } };
 };
 
 /**

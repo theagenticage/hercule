@@ -52,6 +52,8 @@ export const makeHeldCompletions = (emit: (event: HarnessEvent) => void): HeldCo
           // `releaseAll` may have emitted it already.
           if (held.delete(buildWithoutImages)) emit(completed);
         }),
+        // Ends the builds that wait for their turn too, so none starts after the session ended.
+        { signal: uploads.signal },
       );
     },
     releaseAll: () => {

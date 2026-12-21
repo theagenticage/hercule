@@ -1742,28 +1742,39 @@ describe("the result of a pi turn with an output schema", () => {
 describe("a tool call that returns an image", () => {
   const IMAGE = PNG_BYTES.toString("base64");
 
-  /** Pushes a whole `read` call. pi 1.8.0 repeats the result's content in `structuredContent`. */
+  /** Returns a result as pi 1.8.0 sends it: its content is repeated in `structuredContent`. */
+  const buildResult = (content: ReadonlyArray<Record<string, unknown>>) => ({
+    content,
+    structuredContent: { content },
+  });
+
+  /** Pushes a whole `read` call that returns `result`. */
   const pushRead = (
     child: Spawn,
     id: string,
     path: string,
-    content: ReadonlyArray<Record<string, unknown>>,
+    result: Readonly<Record<string, unknown>>,
   ): void => {
     child.push({ type: "tool_execution_start", toolCallId: id, toolName: "read", args: { path } });
     child.push({
       type: "tool_execution_end",
       toolCallId: id,
       toolName: "read",
-      result: { content, structuredContent: { content } },
+      result,
       isError: false,
     });
   };
 
   const pushImageRead = (child: Spawn): void =>
-    pushRead(child, "call-image", "/work/shot.png", [
-      { type: "text", text: "Read image file [image/png]" },
-      { type: "image", data: IMAGE, mimeType: "image/png" },
-    ]);
+    pushRead(
+      child,
+      "call-image",
+      "/work/shot.png",
+      buildResult([
+        { type: "text", text: "Read image file [image/png]" },
+        { type: "image", data: IMAGE, mimeType: "image/png" },
+      ]),
+    );
 
   const listCompletedCalls = (run: { readonly seen: Parameters<typeof filterByTag>[0] }) =>
     filterByTag(run.seen, "item.completed").filter((event) => event.kind === "file_read");
@@ -1773,7 +1784,12 @@ describe("a tool call that returns an image", () => {
     const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
 
     pushImageRead(run.child);
-    pushRead(run.child, "call-text", "/work/notes.md", [{ type: "text", text: "notes" }]);
+    pushRead(
+      run.child,
+      "call-text",
+      "/work/notes.md",
+      buildResult([{ type: "text", text: "notes" }]),
+    );
     await waitUntil("completed the later read", () => listCompletedCalls(run).length === 1);
     expect(listCompletedCalls(run)[0]?.detail).toEqual({ name: "read", path: "/work/notes.md" });
 
@@ -1794,10 +1810,15 @@ describe("a tool call that returns an image", () => {
     holding.release();
     const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
 
-    pushRead(run.child, "call-abcd", "/work/abcd/shot.png", [
-      { type: "text", text: "data:image/png;base64,abcd" },
-      { type: "image", data: IMAGE, mimeType: "image/png" },
-    ]);
+    pushRead(
+      run.child,
+      "call-abcd",
+      "/work/abcd/shot.png",
+      buildResult([
+        { type: "text", text: "data:image/png;base64,abcd" },
+        { type: "image", data: IMAGE, mimeType: "image/png" },
+      ]),
+    );
     await waitUntil("completed the image read", () => listCompletedCalls(run).length === 1);
 
     expect(listCompletedCalls(run)[0]).toMatchObject({
@@ -1807,16 +1828,34 @@ describe("a tool call that returns an image", () => {
     expect(listCompletedCalls(run)[0]?.itemId).toContain("abcd");
   });
 
-  it("completes at once when the result holds an image only as text", async () => {
-    const holding = createHoldingUploader();
-    const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
+  it("completes at once, without the image's bytes, when the step shows no image", async () => {
+    const cases = [
+      [
+        "an image printed as text",
+        { content: [{ type: "text", text: `<img src="data:image/png;base64,${IMAGE}">` }] },
+      ],
+      [
+        "an image only in structured output",
+        {
+          content: [{ type: "text", text: "Took a screenshot" }],
+          structuredContent: { screenshot: { type: "image", data: IMAGE, mimeType: "image/png" } },
+        },
+      ],
+    ] as const;
+    for (const [label, result] of cases) {
+      const holding = createHoldingUploader();
+      const run = await startBusySession({}, SPEC, {}, { attachmentUploader: holding.uploader });
 
-    pushRead(run.child, "call-page", "/work/page.html", [
-      { type: "text", text: `<img src="data:image/png;base64,${IMAGE}">` },
-    ]);
-    await waitUntil("completed the read", () => listCompletedCalls(run).length === 1);
+      pushRead(run.child, "call-page", "/work/page.html", result);
+      await waitUntil(`completed ${label}`, () => listCompletedCalls(run).length === 1);
 
-    expect(holding.uploads).toEqual([]);
+      expect(listCompletedCalls(run)[0]?.detail, label).toEqual({
+        name: "read",
+        path: "/work/page.html",
+      });
+      expect(holding.uploads, label).toEqual([]);
+      expect(JSON.stringify(run.seen), label).not.toContain(IMAGE);
+    }
   });
 
   it("completes without the image, once and before the session's exit, when the session stops during the upload", async () => {

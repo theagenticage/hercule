@@ -51,7 +51,6 @@ import { SESSION_STOPPED, type AttachmentUploader } from "../../attachments";
 import {
   createHoldingUploader,
   createScratchHome,
-  NO_CONTROLLER_UPLOADER,
   NO_USER_MATERIAL,
   PNG_BYTES,
   writeTestImage,
@@ -4371,14 +4370,18 @@ describe("an image view", () => {
 
   it("completes with the reason the image is missing when its file cannot be read", async () => {
     const folder = createScratchHome("viewed");
+    const text = join(folder, "notes.png");
+    writeFileSync(text, "private notes");
+    const holding = createHoldingUploader();
     const cases = [
+      ["a file that is no image", text, "not an image"],
       ["a deleted file", join(folder, "gone.png"), "no such file"],
       ["a folder", folder, "not a regular file"],
       // It would be looked up in the runner's own folder.
       ["a relative path", "shot.png", "not absolute"],
     ] as const;
     for (const [label, path, reason] of cases) {
-      const run = await startViewingSession(NO_CONTROLLER_UPLOADER);
+      const run = await startViewingSession(holding.uploader);
       pushView(run.server, path);
       await waitUntil(`completed the view of ${label}`, () => listViews(run).length === 1);
       expect(listViews(run)[0]?.detail, label).toEqual({
@@ -4386,6 +4389,7 @@ describe("an image view", () => {
         content: [{ type: "image", unavailable: expect.stringContaining(reason) as string }],
       });
     }
+    expect(holding.uploads).toEqual([]);
   });
 
   it("completes without the image before the session's exit when the session stops during the upload", async () => {
