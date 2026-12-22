@@ -90,17 +90,15 @@ export interface CoreAction {
 
 /**
  * When a core notification is held back: when one of the same kind was
- * created about every subject in `about`, either
- *
- * - after `since`, such as the instant a lasting condition began, or
- * - `within` this long before now: a quiet period, for a condition that comes
- *   back again and again.
+ * created about every subject in `about` `within` this long before now. It is
+ * a quiet period, for a condition that comes back again and again.
  *
  * `about` is every subject of the new notification when left out.
  */
-export type UnlessRaised = ({ readonly since: string } | { readonly within: Duration.Duration }) & {
+export interface UnlessRaised {
+  readonly within: Duration.Duration;
   readonly about?: ReadonlyArray<NotificationSubject>;
-};
+}
 
 /** A notification the core raises about itself. With actions it is a decision. */
 export interface CoreNotification {
@@ -410,9 +408,9 @@ const make = Effect.gen(function* () {
      * With `unlessRaised`, it creates nothing when a notification of the
      * same kind was already created about every subject in `about`, which is
      * every subject of this notification when left out, recently enough (see
-     * `UnlessRaised`). A condition that lasts, such as a runner that stays
-     * away, is checked again and again; the option lets the caller report it
-     * once each time it occurs rather than on every check. `about` names
+     * `UnlessRaised`). A condition can come back again and again, such as a
+     * trigger that fails on every event it matches; the option lets the
+     * caller report it once per quiet period. `about` names
      * fewer subjects when each notification also names something of its own,
      * such as the run in a failed run's notification.
      *
@@ -446,9 +444,7 @@ const make = Effect.gen(function* () {
             (yield* notifications.hasNotificationAboutSince(
               notification.kind,
               unlessRaised.about ?? notification.subject,
-              "since" in unlessRaised
-                ? unlessRaised.since
-                : new Date(Date.parse(now) - Duration.toMillis(unlessRaised.within)).toISOString(),
+              new Date(Date.parse(now) - Duration.toMillis(unlessRaised.within)).toISOString(),
             ))
           ) {
             return;

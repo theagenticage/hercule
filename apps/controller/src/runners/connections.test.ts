@@ -40,7 +40,6 @@ import { AfterCommit, nowIso, uuidFromString, type Change } from "../db";
 import { inTransaction, TestDatabase } from "../db/testing";
 import { AuditLogLayer } from "../events";
 import { ControllerIdentity } from "../identity";
-import { NotifierLayer } from "../notifications";
 import { PromotionState, PromotionStateLayer } from "../promotion";
 import { ServingPromotionStateLayer } from "../promotion/testing";
 import { readEventsOfKind } from "../events/testing";
@@ -59,7 +58,6 @@ import { runnerRepository, type RunnerHelloRecord } from "./repository";
 const layer = RunnerConnectionsLayer.pipe(
   Layer.provideMerge(RunnerMetricsServiceLayer),
   Layer.provideMerge(SettingsLayer),
-  Layer.provideMerge(NotifierLayer),
   Layer.provideMerge(ServingPromotionStateLayer),
   Layer.provideMerge(AuditLogLayer),
   Layer.provideMerge(TestDatabase),
@@ -140,192 +138,6 @@ describe("the fleet a stopped controller left behind", () => {
       { actor: "system", state: "unreachable" },
       { actor: "system", state: "unreachable" },
     ]);
-  });
-});
-
-describe("reportUnreachableRunners", () => {
-  it("raises one notification per runner unreachable since before the cutoff, and one more after it came back", async () => {
-    // The notifications are stamped with the test clock, pinned at `start`,
-    // and a runner last seen after a notification was raised about it has
-    // come back since.
-    const start = Date.parse("2026-09-01T12:00:00.000Z");
-    const atMinute = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
-    const titles = await Effect.runPromise(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(start);
-        const sql = yield* SqlClient.SqlClient;
-        const connections = yield* RunnerConnections;
-        const runners = yield* runnerRepository;
-        const [early, late, offline, retired] = yield* insertFleet([
-          { connectivity: "unreachable" },
-          { connectivity: "unreachable" },
-          { connectivity: "offline" },
-          { connectivity: "unreachable", lifecycle: "retired" },
-        ]);
-        yield* inTransaction(runners.touch(early!.id, atMinute(-30)));
-        yield* inTransaction(runners.touch(late!.id, atMinute(-25)));
-        yield* inTransaction(runners.touch(offline!.id, atMinute(-60)));
-        yield* inTransaction(runners.touch(retired!.id, atMinute(-60)));
-        const listTitles = Effect.map(
-          sql<{ readonly title: string }>`SELECT title FROM notifications ORDER BY created_at, id`,
-          (rows) => rows.map((row) => row.title),
-        );
-
-        yield* connections.reportUnreachableRunners(atMinute(-28));
-        const first = yield* listTitles;
-        yield* connections.reportUnreachableRunners(atMinute(-20));
-        const second = yield* listTitles;
-        // The early runner came back, and was lost again.
-        yield* inTransaction(runners.touch(early!.id, atMinute(1)));
-        yield* connections.reportUnreachableRunners(atMinute(2));
-        const third = yield* listTitles;
-        return { first, second, third };
-      }).pipe(Effect.provide(layer), Effect.provide(TestClock.layer()), Effect.orDie),
-    );
-
-    expect(titles).toEqual({
-      first: ["Runner runner-0 is unreachable"],
-      second: ["Runner runner-0 is unreachable", "Runner runner-1 is unreachable"],
-      third: [
-        "Runner runner-0 is unreachable",
-        "Runner runner-1 is unreachable",
-        "Runner runner-0 is unreachable",
-      ],
-    });
-  });
-});
-
-/** How long the controller's sweep waits before it tells the user about an unreachable runner. */
-const GRACE_MS = 2 * 60_000;
-
-/**
- * Drives one runner through connections and outages on the test clock, and
- * counts what the sweep raised. Each minute away runs the sweep once, as the
- * controller's runs it every 30 seconds with two minutes of grace.
- */
-const flappingRunner = Effect.gen(function* () {
-  yield* TestClock.setTime(Date.parse("2026-09-01T12:00:00.000Z"));
-  const sql = yield* SqlClient.SqlClient;
-  const connections = yield* RunnerConnections;
-  const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-  const id = runner!.id;
-  const sweep = Effect.flatMap(nowIso, (now) =>
-    connections.reportUnreachableRunners(new Date(Date.parse(now) - GRACE_MS).toISOString()),
-  );
-  return {
-    id,
-    /** Connects, answers a ping every minute for `minutes`, then ends with `departure`. */
-    connectedFor: (minutes: number, departure: Departure = "unreachable") =>
-      Effect.gen(function* () {
-        const connection = mintConnection();
-        yield* connections.greeted(id, connection, HELD, HELLO);
-        for (let minute = 0; minute < minutes; minute++) {
-          yield* TestClock.adjust(Duration.minutes(1));
-          yield* connections.answered(id);
-        }
-        yield* connections.ended(id, connection, departure);
-      }),
-    /** Stays away for `minutes`, sweeping once a minute. */
-    awayFor: (minutes: number) =>
-      Effect.gen(function* () {
-        for (let minute = 0; minute < minutes; minute++) {
-          yield* TestClock.adjust(Duration.minutes(1));
-          yield* sweep;
-        }
-      }),
-    raised: Effect.map(
-      sql<{ readonly count: number }>`
-        SELECT count(*) AS count FROM notifications WHERE kind = 'core.runner-unreachable'
-      `,
-      (rows) => rows[0]!.count,
-    ),
-  };
-});
-
-const runFlapping = <A>(
-  scenario: Effect.Effect<A, unknown, RunnerConnections | SqlClient.SqlClient>,
-) =>
-  Effect.runPromise(
-    scenario.pipe(Effect.provide(layer), Effect.provide(TestClock.layer()), Effect.orDie),
-  );
-
-describe("reportUnreachableRunners while a runner's connection flaps", () => {
-  it("raises one notification for an outage that outlives short reconnections, while every change stays on the record", async () => {
-    const result = await runFlapping(
-      Effect.gen(function* () {
-        const runner = yield* flappingRunner;
-        for (let cycle = 0; cycle < 5; cycle++) {
-          yield* runner.connectedFor(10);
-          yield* runner.awayFor(5);
-        }
-        return { raised: yield* runner.raised, ...(yield* readConnectivity(runner.id)) };
-      }),
-    );
-
-    expect(result).toEqual({
-      raised: 1,
-      now: "unreachable",
-      changes: Array.from({ length: 5 }, () => ["online", "unreachable"]).flat(),
-    });
-  });
-
-  it("raises again only after a connection that lasted 30 minutes", async () => {
-    const raised = await runFlapping(
-      Effect.gen(function* () {
-        const runner = yield* flappingRunner;
-        const counts: Array<number> = [];
-        yield* runner.connectedFor(40);
-        yield* runner.awayFor(5);
-        counts.push(yield* runner.raised);
-        yield* runner.connectedFor(29);
-        yield* runner.awayFor(5);
-        counts.push(yield* runner.raised);
-        yield* runner.connectedFor(30);
-        yield* runner.awayFor(5);
-        counts.push(yield* runner.raised);
-        return counts;
-      }),
-    );
-
-    expect(raised).toEqual([1, 1, 2]);
-  });
-
-  it("raises nothing for a drop within the grace after a recovery, and once for a long outage soon after it", async () => {
-    const raised = await runFlapping(
-      Effect.gen(function* () {
-        const runner = yield* flappingRunner;
-        const counts: Array<number> = [];
-        yield* runner.connectedFor(40);
-        yield* runner.awayFor(5);
-        counts.push(yield* runner.raised);
-        yield* runner.connectedFor(40);
-        yield* runner.awayFor(1);
-        counts.push(yield* runner.raised);
-        yield* runner.connectedFor(10);
-        yield* runner.awayFor(5);
-        counts.push(yield* runner.raised);
-        return counts;
-      }),
-    );
-
-    expect(raised).toEqual([1, 1, 2]);
-  });
-
-  it("does not end a spell on a goodbye", async () => {
-    const raised = await runFlapping(
-      Effect.gen(function* () {
-        const runner = yield* flappingRunner;
-        yield* runner.connectedFor(40);
-        yield* runner.awayFor(5);
-        yield* runner.connectedFor(10, "offline");
-        yield* runner.awayFor(60);
-        yield* runner.connectedFor(10);
-        yield* runner.awayFor(5);
-        return yield* runner.raised;
-      }),
-    );
-
-    expect(raised).toBe(1);
   });
 });
 
@@ -1164,7 +976,6 @@ describe("sendFrameCarryingInput", () => {
 const promotableLayer = RunnerConnectionsLayer.pipe(
   Layer.provideMerge(RunnerMetricsServiceLayer),
   Layer.provideMerge(SettingsLayer),
-  Layer.provideMerge(NotifierLayer),
   Layer.provideMerge(
     PromotionStateLayer.pipe(
       Layer.provide(

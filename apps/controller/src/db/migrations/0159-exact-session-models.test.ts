@@ -11,8 +11,8 @@ import { TestDatabaseWriter } from "../testing";
 import { runMigrations } from "../migrate";
 import { migrations } from "./index";
 
-const BEFORE = migrations.filter(([id]) => id < 158);
-const UP_TO_EXACT_MODELS = migrations.filter(([id]) => id <= 158);
+const BEFORE = migrations.filter(([id]) => id < 159);
+const UP_TO_EXACT_MODELS = migrations.filter(([id]) => id <= 159);
 
 const OPUS_4 = "claude-opus-4-8";
 const OPUS_5 = "claude-opus-5-5";

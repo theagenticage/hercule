@@ -15,7 +15,6 @@ import type { RunnerDetail, RunnerLifecycle } from "@hercule/contract";
 import { CurrentActor, type Actor } from "../actor";
 import { nowIso, withTransaction } from "../db";
 import { AuditLogLayer } from "../events";
-import { NotifierLayer } from "../notifications";
 import { ServingPromotionStateLayer } from "../promotion/testing";
 import { readEventsOfKind } from "../events/testing";
 import { buildAnnouncementRecorder, TestDatabase } from "../db/testing";
@@ -34,7 +33,6 @@ const layer = RunnerServiceLayer.pipe(
   Layer.provideMerge(RunnerConnectionsLayer),
   Layer.provideMerge(RunnerMetricsServiceLayer),
   Layer.provideMerge(SettingsLayer),
-  Layer.provideMerge(NotifierLayer),
   Layer.provideMerge(ServingPromotionStateLayer),
   Layer.provideMerge(AuditLogLayer),
   Layer.provideMerge(TestDatabase),

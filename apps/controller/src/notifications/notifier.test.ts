@@ -173,23 +173,17 @@ describe("createCoreNotification with unlessRaised", () => {
   /** The notification raised first in every case: about a run and a runner. */
   const RAISED: CoreNotification = {
     ...CORE,
-    kind: "core.runner-unreachable",
+    kind: "core.trigger-error",
     subject: [RUN, RUNNER],
   };
 
-  /** Returns `iso` moved by `ms` milliseconds, as an ISO timestamp. */
-  const shiftIso = (iso: string, ms: number): string =>
-    new Date(new Date(iso).getTime() + ms).toISOString();
-
   /**
    * Raises `RAISED` on a fresh database, then asks to create `candidate`
-   * unless a matching notification was raised since `offsetMs` milliseconds
-   * from the moment `RAISED` was created. Returns whether `candidate` was
-   * created.
+   * unless a matching notification was raised within the last hour. Returns
+   * whether `candidate` was created.
    */
   const checkCreated = (
     candidate: CoreNotification,
-    offsetMs: number,
     about?: ReadonlyArray<NotificationSubject>,
   ): Promise<boolean> =>
     run(
@@ -197,44 +191,38 @@ describe("createCoreNotification with unlessRaised", () => {
         const notifications = yield* NotificationService;
         const notifier = yield* Notifier;
         yield* notifier.createCoreNotification(RAISED);
-        const [raised] = (yield* actAs(USER, notifications.query({}))).items;
         yield* notifier.createCoreNotification(candidate, {
-          unlessRaised: {
-            since: shiftIso(raised!.createdAt, offsetMs),
-            ...(about === undefined ? {} : { about }),
-          },
+          unlessRaised: { within: Duration.hours(1), ...(about === undefined ? {} : { about }) },
         });
         return (yield* actAs(USER, notifications.query({}))).items.length === 2;
       }),
     );
 
-  it("creates nothing when one of that kind about every subject was raised after the instant, and creates it otherwise", async () => {
+  it("creates nothing when one of that kind about every subject was raised within the quiet period, and creates it otherwise", async () => {
     const aboutRunner: CoreNotification = { ...RAISED, subject: [RUNNER] };
 
     const created = {
       // The runner is listed second in `RAISED`, so this also checks that
       // every subject of the stored notification is searched.
-      sameKindAndSubject: await checkCreated(aboutRunner, -1),
-      everySubjectInAnotherOrder: await checkCreated({ ...RAISED, subject: [RUNNER, RUN] }, -1),
-      raisedAtTheInstant: await checkCreated(aboutRunner, 0),
-      otherKind: await checkCreated({ ...aboutRunner, kind: "core.run-failed" }, -1),
-      otherSubject: await checkCreated(
-        { ...RAISED, subject: [{ kind: "runner", id: UNKNOWN_ID }] },
-        -1,
-      ),
-      sameIdOtherKindOfSubject: await checkCreated(
-        { ...RAISED, subject: [{ kind: "session", id: RUNNER_ID }] },
-        -1,
-      ),
-      oneSubjectNotRaisedAbout: await checkCreated(
-        { ...RAISED, subject: [RUNNER, { kind: "runner", id: UNKNOWN_ID }] },
-        -1,
-      ),
+      sameKindAndSubject: await checkCreated(aboutRunner),
+      everySubjectInAnotherOrder: await checkCreated({ ...RAISED, subject: [RUNNER, RUN] }),
+      otherKind: await checkCreated({ ...aboutRunner, kind: "core.run-failed" }),
+      otherSubject: await checkCreated({
+        ...RAISED,
+        subject: [{ kind: "runner", id: UNKNOWN_ID }],
+      }),
+      sameIdOtherKindOfSubject: await checkCreated({
+        ...RAISED,
+        subject: [{ kind: "session", id: RUNNER_ID }],
+      }),
+      oneSubjectNotRaisedAbout: await checkCreated({
+        ...RAISED,
+        subject: [RUNNER, { kind: "runner", id: UNKNOWN_ID }],
+      }),
       // A subject of its own is left out of the search when `about` names
       // only the shared one.
       ownSubjectLeftOutOfTheSearch: await checkCreated(
         { ...RAISED, subject: [RUNNER, { kind: "runner", id: UNKNOWN_ID }] },
-        -1,
         [RUNNER],
       ),
     };
@@ -242,8 +230,6 @@ describe("createCoreNotification with unlessRaised", () => {
     expect(created).toEqual({
       sameKindAndSubject: false,
       everySubjectInAnotherOrder: false,
-      // The instant itself is excluded: only a notification raised after it counts.
-      raisedAtTheInstant: true,
       otherKind: true,
       otherSubject: true,
       sameIdOtherKindOfSubject: true,

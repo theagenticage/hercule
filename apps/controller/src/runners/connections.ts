@@ -30,8 +30,6 @@
  *   with every other frame, so a write that waited would hold up the pongs,
  *   and the socket would close the connection as silent.
  * - The boot's correction of stranded rows is skipped on a sealed controller.
- * - The unreachable-runner notifications are admitted by the sweep that
- *   raises them.
  */
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -109,7 +107,6 @@ import { SYSTEM_ACTOR } from "../actor";
 import { hashToken } from "../credentials";
 import { announce, nowIso, withTransaction } from "../db";
 import { AuditLog } from "../events";
-import { Notifier } from "../notifications";
 import { PromotionState } from "../promotion";
 import { RunnerMetricsService } from "../runner-metrics";
 import { announceProviderRunnerChange } from "./announce-provider-change";
@@ -325,13 +322,6 @@ const hasHarnessSetChanged = (before: RunnerFacts | null, after: RunnerFacts): b
  */
 const ARRIVALS_REPLAY = 16;
 
-/**
- * How long one connection must last for the runner to count as recovered,
- * which ends its spell of lost connections. While a spell is open, the runner
- * raises one unreachable notification however often it drops and returns.
- */
-export const STABLE_CONNECTION: Duration.Duration = Duration.minutes(30);
-
 interface FactsReported {
   readonly _tag: "factsReported";
 }
@@ -360,8 +350,6 @@ export interface Connected {
 interface Reachable extends Connected {
   readonly connection: Connection;
   readonly capabilities: ReadonlyArray<string>;
-  /** When the hello of this connection was recorded, in epoch milliseconds. */
-  readonly greetedAt: number;
   /**
    * The callers waiting for an answer, keyed by request id. It is kept per
    * connection, so closing the connection ends every wait on it, and an answer
@@ -382,7 +370,6 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const runners = yield* runnerRepository;
   const audit = yield* AuditLog;
-  const notifier = yield* Notifier;
   const promotion = yield* PromotionState;
   const runnerMetrics = yield* RunnerMetricsService;
 
@@ -747,7 +734,7 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<void, SqlError> =>
       membership.withPermit(
         Effect.gen(function* () {
-          const greetedAt = yield* withTransaction(
+          yield* withTransaction(
             sql,
             Effect.gen(function* () {
               const at = yield* nowIso;
@@ -768,7 +755,6 @@ const make = Effect.gen(function* () {
               heldFolderProblems.delete(id);
               // And a facts report: the hello recorded the new connection's facts.
               heldFacts.delete(id);
-              return Date.parse(at);
             }),
           );
           const previous = reachable.get(id);
@@ -776,7 +762,6 @@ const make = Effect.gen(function* () {
             connection,
             ...connected,
             capabilities: hello.negotiatedCapabilities,
-            greetedAt,
             pending: new Map(),
             reported: false,
           });
@@ -1084,10 +1069,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Records a pong as the runner's last-seen time. A pong on a replaced
-     * connection still counts, because it still shows the runner is up. Once
-     * the current connection has lasted `STABLE_CONNECTION`, the pong also
-     * ends the runner's spell of lost connections. A pong comes every few
-     * seconds, so this needs no timer of its own.
+     * connection still counts, because it still shows the runner is up.
      *
      * Skipped while a promotion freezes the controller, and once it is
      * sealed. The socket keeps its own silence clock in memory, so a skipped
@@ -1098,13 +1080,7 @@ const make = Effect.gen(function* () {
       promotion.runIfServing(
         withTransaction(
           sql,
-          Effect.flatMap(nowIso, (at) => {
-            const current = reachable.get(id);
-            const stable =
-              current !== undefined &&
-              Date.parse(at) - current.greetedAt >= Duration.toMillis(STABLE_CONNECTION);
-            return runners.touch(id, at, stable);
-          }),
+          Effect.flatMap(nowIso, (at) => runners.touch(id, at)),
         ),
       ),
 
@@ -1261,37 +1237,6 @@ const make = Effect.gen(function* () {
     recordHeldDepartures,
 
     /**
-     * Raises one `core.runner-unreachable` notification for each runner that
-     * is unreachable and was last seen at or before `cutoff`, unless one was
-     * already raised about it since its spell of lost connections began. A
-     * runner that drops and comes back within the grace the caller's cutoff
-     * allows raises nothing. One that stays away raises one notification
-     * however long it stays away. One whose connection flaps raises one for
-     * the whole spell, and one more only the next time it is lost after a
-     * connection that lasted `STABLE_CONNECTION`.
-     *
-     * A runner with no spell recorded, unreachable since before the spell
-     * was stored, counts from when it was last seen, as before.
-     */
-    reportUnreachableRunners: (cutoff: string): Effect.Effect<void, SqlError> =>
-      withTransaction(
-        sql,
-        Effect.gen(function* () {
-          for (const runner of yield* runners.listUnreachableSeenBefore(cutoff)) {
-            yield* notifier.createCoreNotification(
-              {
-                kind: "core.runner-unreachable",
-                title: `Runner ${runner.name} is unreachable`,
-                body: "Its connection dropped without a goodbye, and it has not reconnected. Work placed on it waits until it does.",
-                subject: [{ kind: "runner", id: runner.id }],
-              },
-              { unlessRaised: { since: runner.unstableSince ?? runner.lastSeenAt } },
-            );
-          }
-        }),
-      ),
-
-    /**
      * Marks every runner still `online` as `unreachable`, at boot. No
      * connection survives the process that held it, and only a connection
      * moves its runner off `online`. Without this, a controller that was
@@ -1321,5 +1266,5 @@ export class RunnerConnections extends Context.Service<
 export const RunnerConnectionsLayer: Layer.Layer<
   RunnerConnections,
   never,
-  SqlClient.SqlClient | AuditLog | Notifier | PromotionState | RunnerMetricsService
+  SqlClient.SqlClient | AuditLog | PromotionState | RunnerMetricsService
 > = Layer.effect(RunnerConnections)(make);
