@@ -179,6 +179,8 @@ private fun FrameError(message: String, onAskToFix: (() -> Unit)?) {
  * message again.
  */
 private const val RELAY = """
+// The shared frame hides overflow because its hosts resize it to fit. The WebView stays screen-sized.
+document.body.style.overflowY = "auto";
 addEventListener("message", function connect(event) {
   const port = event.ports[0];
   if (!port) return;
