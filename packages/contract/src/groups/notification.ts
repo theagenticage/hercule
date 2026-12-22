@@ -142,7 +142,6 @@ export const CORE_NOTIFICATION_KINDS = [
   "core.run-failed",
   "core.plugin-error",
   "core.connection-error",
-  "core.runner-unreachable",
   "core.subscription-condition-error",
   "core.trigger-error",
   "core.signal-build-failed",
