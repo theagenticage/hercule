@@ -158,6 +158,7 @@ const FACTS: RunnerFacts = {
 const MODELS: ReadonlyArray<ModelDescriptor> = [
   {
     slug: "fast",
+    aliases: ["quick"],
     name: "Fast",
     imageInput: { maxBytes: null },
     options: [
@@ -3352,6 +3353,16 @@ describe("session.update", () => {
       expect((await readSession(arranged, session.id)).modelSelection).toEqual({
         model: "fast",
         options: { effort: "low" },
+      });
+    });
+  });
+
+  it("stores the exact model when the call names an alias", async () => {
+    await withFleet(async (arranged) => {
+      const session = await startSession(arranged, "hello");
+      expect(await patchSessionOrFail(arranged, session.id, { model: "quick" })).toEqual({
+        model: "fast",
+        options: {},
       });
     });
   });

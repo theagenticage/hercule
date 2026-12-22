@@ -45,6 +45,7 @@ import { PluginHost, type RegisteredProvider } from "../plugins";
 import { PromotionState } from "../promotion";
 import { runnerRepository } from "../runners";
 import { ProviderAccountRunners, type AccountRunners } from "./account-runners";
+import { findAliasReplacements } from "./model-aliases";
 import { modelCatalogRepository, type StoredModelCatalog } from "./model-catalog-repository";
 import { ModelProfileMembership, type DefaultSelection } from "./model-profile-membership";
 import type { ProbePair, ReadStamp } from "./probes";
@@ -240,8 +241,9 @@ const make = Effect.gen(function* () {
    * - A probed result that found the account signed in replaces the models,
    *   sets `readAt` to now, and gives every Model Profile section of the
    *   account that waits for its first catalog the account's Default
-   *   Selection (`ModelProfileMembership`). It clears the error unless a read
-   *   sent later has failed since.
+   *   Selection (`ModelProfileMembership`). A profile entry that holds an
+   *   alias changes to the exact model (`findAliasReplacements`). It clears
+   *   the error unless a read sent later has failed since.
    * - A listed outcome does the same. It never changes whether the account's
    *   credential counts as accepted or refused: some providers list their
    *   public models for any key, so a list proves nothing about the key.
@@ -251,7 +253,11 @@ const make = Effect.gen(function* () {
    * and so is a failure sent before the newest read the catalog holds.
    */
   const storeRead = (
-    account: { readonly id: string; readonly providerId: string },
+    account: {
+      readonly id: string;
+      readonly providerId: string;
+      readonly defaultHarnessId: string;
+    },
     outcome: CatalogReadOutcome,
     sentAt: string,
   ): Effect.Effect<boolean, SqlError | Schema.SchemaError> =>
@@ -267,8 +273,15 @@ const make = Effect.gen(function* () {
         );
       }
       const models = outcome._tag === "listed" ? outcome.models : outcome.result.models;
+      const before = yield* catalogs.readOne(account.id);
       const stored = yield* catalogs.recordSuccess(account.id, models, yield* nowIso, sentAt);
       const provider = (yield* host.providers()).find((one) => one.id === account.providerId);
+      if (stored && Option.isSome(before)) {
+        const replacements = findAliasReplacements(before.value.models, models);
+        if (replacements.size > 0) {
+          yield* membership.replaceModels(account.id, account.defaultHarnessId, replacements);
+        }
+      }
       if (stored && provider !== undefined) {
         yield* membership.fillPendingSelections(
           account.id,

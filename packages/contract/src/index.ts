@@ -149,7 +149,7 @@ export {
   formatAccessMode,
 } from "./access-modes";
 
-export { findSnapshotModel, isModelMissingFromHarness } from "./harness-models";
+export { findModelById, findSnapshotModel, isModelMissingFromHarness } from "./harness-models";
 
 export { decideAccountKindHarnessSupport } from "./harness-account-kinds";
 

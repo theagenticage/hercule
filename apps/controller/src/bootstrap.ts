@@ -372,7 +372,7 @@ export const bootWith = <A, E>(
           PlatformEventsLayer,
           // Provider Accounts declares this port and cannot import the Model
           // Profiles that implement it.
-          ModelProfileMembershipLayer,
+          ModelProfileMembershipLayer.pipe(Layer.provide(AuditLogLayer)),
           // Projects declares this port as well, to check that a profile exists.
           ModelProfileLookupLayer,
           JoinTokensLayer,

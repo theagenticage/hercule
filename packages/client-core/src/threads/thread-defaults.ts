@@ -32,6 +32,7 @@ import type {
   Runner,
   SettingsState,
 } from "@hercule/contract";
+import { findSnapshotModel } from "@hercule/contract";
 import {
   buildProfileEntryKey,
   findAccountDefaultEntry,
@@ -121,6 +122,9 @@ const chooseProjectStartingEntry = (
  *   belonged to no account that exists. When there is no such entry, the
  *   first account that is ready, with no model.
  *
+ * A stored model that is an alias, such as `opus`, becomes the exact model it
+ * names, because a thread keeps the model it was started with.
+ *
  * A stored model that no profile holds is still the user's choice. It stays
  * picked and the menu shows it is not offered, rather than silently replacing
  * it with another model.
@@ -140,10 +144,14 @@ const chooseStartingEntry = (
   if (storedAccount !== undefined) {
     const storedModel = settingsUser["thread.model"];
     if (storedModel !== undefined) {
+      const harnessId = resolveThreadHarnessId(
+        storedAccount,
+        settingsUser["thread.harnessId"] ?? null,
+      );
       return {
         account: storedAccount,
         harnessId: settingsUser["thread.harnessId"] ?? null,
-        model: storedModel,
+        model: findSnapshotModel(storedAccount, harnessId, storedModel)?.slug ?? storedModel,
       };
     }
     const entry =

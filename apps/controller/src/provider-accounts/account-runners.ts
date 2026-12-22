@@ -10,7 +10,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
-import type { ProviderAccountReadiness, ProviderAccountReadinessState } from "@hercule/contract";
+import {
+  findModelById,
+  type ProviderAccountReadiness,
+  type ProviderAccountReadinessState,
+} from "@hercule/contract";
 import type { ModelDescriptor, RunnerFacts } from "@hercule/protocol";
 import { buildVersionKey, harnessRepository } from "../harnesses";
 import {
@@ -103,6 +107,14 @@ export const findModels = (
   );
   return newest?.models ?? [];
 };
+
+/**
+ * Returns the exact model id a session stores for `model`: the slug of the
+ * model that has it as an alias, else `model` itself. A harness can run models
+ * it does not list, so an id the list does not hold is not an error.
+ */
+export const resolveExactModel = (models: ReadonlyArray<ModelDescriptor>, model: string): string =>
+  findModelById(models, model)?.slug ?? model;
 
 /** One account and one harness: the pair whose runners a caller asks for. */
 export interface AccountHarnessPair {

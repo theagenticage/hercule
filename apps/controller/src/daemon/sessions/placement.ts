@@ -69,6 +69,7 @@ import { PromotionState } from "../../promotion";
 import {
   findRunnerRefusal,
   findModels,
+  resolveExactModel,
   ProviderAccountRunners,
   providerAccountRepository,
   resolveProviderAccountHarness,
@@ -558,8 +559,8 @@ const make = Effect.gen(function* () {
    *    the harness supports;
    * 3. the model: the one requested, or else the default model of the
    *    account in that harness, with the requested options checked against
-   *    it. The model list is the chosen runner's, else the newest any runner
-   *    reported (`findModels`).
+   *    it. An alias becomes the exact model it names. The model list is the
+   *    chosen runner's, else the newest any runner reported (`findModels`).
    *
    * Returns the harness id, the runner id, the access mode and the model
    * selection. Fails with `InvalidState` when no runner can take the session,
@@ -617,7 +618,12 @@ const make = Effect.gen(function* () {
         yield* providerAccounts.listHarnessSnapshots(request.providerAccountId, harnessId),
         hostingRunnerId,
       );
-      const model = request.model ?? (models.find((one) => one.isDefault) ?? models[0])?.slug;
+      // The session stores the exact model, not the alias an Agent or a caller
+      // may have named, so a later release never moves it to another model.
+      const model =
+        request.model === undefined
+          ? (models.find((one) => one.isDefault) ?? models[0])?.slug
+          : resolveExactModel(models, request.model);
       if (model === undefined) {
         return yield* Effect.fail(
           createInvalidStateError(
@@ -1935,6 +1941,13 @@ const make = Effect.gen(function* () {
           // comes after the resume check, which refuses a deleted account
           // with its own message.
           yield* resolveHarnessChoice(parent.providerAccountId, parent.harnessId);
+          const models = findModels(
+            yield* providerAccounts.listHarnessSnapshots(
+              parent.providerAccountId,
+              parent.harnessId,
+            ),
+            parent.runnerId,
+          );
 
           return {
             permissionProfileId: parent.permissionProfileId,
@@ -1953,7 +1966,10 @@ const make = Effect.gen(function* () {
             spec: buildContinuingSpec(
               yield* sessions.readSpec(parent.id),
               yield* settings.all(),
-              parent.modelSelection,
+              {
+                ...parent.modelSelection,
+                model: resolveExactModel(models, parent.modelSelection.model),
+              },
               // A continuation is a new session with no subagent records, so
               // it names no subagents, whatever its mode.
               { nativeSessionId, mode },

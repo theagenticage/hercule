@@ -32,11 +32,12 @@ export interface DefaultHarnessClash {
  * What the provider-accounts domain needs from Model Profiles: to take an
  * account out of every profile when the account is deleted, to fill the
  * profile sections that wait for the account's first catalog read, and to
- * learn whether a new default harness would break a profile.
+ * learn whether a new default harness would break a profile. It also replaces
+ * the aliases the profiles hold with exact models.
  *
  * Profiles are kept in another domain that depends on this one, so this
  * domain cannot import it. It declares what it needs as this service, and the
- * model-profiles domain provides it over the profile table. All three methods
+ * model-profiles domain provides it over the profile table. All its methods
  * run in the caller's transaction, so the profiles and the account change
  * together.
  */
@@ -63,6 +64,20 @@ export class ModelProfileMembership extends Context.Service<
       providerAccountId: string,
       selection: DefaultSelection,
     ) => Effect.Effect<boolean, MembershipError>;
+    /**
+     * Replaces models of the account in every profile: in its entries, the
+     * default entry and the dismissed models. `replacements` maps a stored
+     * model id to its new one. An entry that becomes the same model in the
+     * same harness as an earlier one is dropped; `defaultHarnessId` is the
+     * account's, which an entry that names no harness runs in. Raises the
+     * revision of each profile it changed and records the change as the
+     * system's.
+     */
+    readonly replaceModels: (
+      providerAccountId: string,
+      defaultHarnessId: string,
+      replacements: ReadonlyMap<string, string>,
+    ) => Effect.Effect<void, MembershipError>;
     /**
      * Lists the models that would appear twice in one section if the account's
      * default harness became `defaultHarnessId`. An entry that follows the

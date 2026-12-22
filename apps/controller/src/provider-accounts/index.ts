@@ -11,6 +11,7 @@
 export {
   findRunnerRefusal,
   findModels,
+  resolveExactModel,
   ProviderAccountRunners,
   ProviderAccountRunnersLayer,
   type AccountHarnessPair,

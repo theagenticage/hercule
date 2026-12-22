@@ -263,6 +263,44 @@ describe("probing Claude Code", () => {
     expect(fable[0]?.isLegacy ?? false).toBe(false);
   });
 
+  it("lists each exact model once, with the CLI's own names for it as aliases", async () => {
+    const row = (value: string, displayName: string, resolvedModel: string) => ({
+      value,
+      displayName,
+      description: "",
+      resolvedModel,
+    });
+    const probed = await probeWith({
+      supportedModels: () =>
+        Promise.resolve([
+          row("default", "Default (recommended)", "claude-opus-5-6"),
+          row("opus", "Opus 5.6", "claude-opus-5-6"),
+          row("sonnet", "Sonnet 5.6", "claude-sonnet-5-6"),
+          row("claude-opus-5-5", "Opus 5.5", "claude-opus-5-5"),
+        ]),
+    }).result;
+
+    expect(
+      probed.models
+        .filter((model) => model.isLegacy !== true)
+        .map(({ slug, name, aliases, isDefault }) => ({ slug, name, aliases, isDefault })),
+    ).toEqual([
+      {
+        slug: "claude-opus-5-6",
+        name: "Opus 5.6",
+        aliases: ["default", "opus"],
+        isDefault: true,
+      },
+      {
+        slug: "claude-sonnet-5-6",
+        name: "Sonnet 5.6",
+        aliases: ["sonnet"],
+        isDefault: undefined,
+      },
+      { slug: "claude-opus-5-5", name: "Opus 5.5", aliases: undefined, isDefault: undefined },
+    ]);
+  });
+
   it("classifies unauthenticated and environment-credential account states", async () => {
     const unauth = await probeWith({ accountInfo: () => Promise.resolve(UNAUTHENTICATED) }).result;
     expect(unauth.auth.status, "unauthenticated").toBe("unauthenticated");

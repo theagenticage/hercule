@@ -863,7 +863,7 @@ describe("resolving entries", () => {
         const leftId = yield* addReadyKeyAccount("left", [SECOND]);
         const leftEntry = yield* putEntry(leftId, "current");
 
-        // Model left catalog, but a probe still lists it -> named by the probe.
+        // The catalog came from another machine, and this one still lists the model.
         yield* addSnapshot(leftId, ALPHA_HARNESS_ID, runner, {
           harnessVersion: "1.2.3",
           usage: null,
@@ -894,7 +894,7 @@ describe("resolving entries", () => {
       message: expect.stringMatching(/^.* no longer lists current\.$/) as unknown,
     });
     expect(outcome.leftEntry.name).toBe("current");
-    expect(outcome.leftWithProbe.problem).toMatchObject({ reason: "model-left-catalog" });
+    expect(outcome.leftWithProbe.problem).toBeNull();
     expect(outcome.leftWithProbe.name).toBe("Model current");
     expect(outcome.lacksEntry.problem).toEqual({
       reason: "harness-lacks-model",
@@ -1489,6 +1489,27 @@ describe("announcing new models", () => {
       ],
     }).plugin,
   ];
+
+  it("does not announce a model the catalog already held under an alias", async () => {
+    const newModels = await runWithProfiles(
+      Effect.gen(function* () {
+        const accountId = yield* addReadyKeyAccount("work", [CURRENT, buildModel("opus")]);
+        yield* holdInTwoProfiles(accountId, ["current"]);
+        yield* storeCatalog(
+          accountId,
+          [
+            CURRENT,
+            { ...buildModel("opus"), slug: "claude-opus-5-5" },
+            { ...buildModel("claude-opus-5-6"), aliases: ["opus"] },
+          ],
+          SECOND_READ,
+        );
+        return yield* readNewModels;
+      }),
+    );
+
+    expect(newModels).toEqual({ Main: ["claude-opus-5-6"], Review: ["claude-opus-5-6"] });
+  });
 
   it("announces post-first-read non-legacy models in Default Selection order, including promoted legacy and first non-empty read", async () => {
     const outcome = await runWithProfiles(
