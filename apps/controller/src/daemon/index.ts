@@ -149,7 +149,6 @@ export {
   RetirementLayer,
   RunnerMetricsPruneInterval,
   runRunnerMetricsPruneLoop,
-  sweepUnreachableRunners,
 } from "./runners";
 export {
   RunExecutorLayer,

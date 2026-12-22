@@ -161,6 +161,10 @@
  * the older Thread as `leadSessionId` for the first Task and no lead for the
  * second.
  *
+ * Migration 158 deletes the notifications that a runner was unreachable. When
+ * the edge database has not run it yet, the fixture writes one of those and one
+ * about a failed run. After the upgrade only the second is listed, as it was.
+ *
  * It is not a matrix of session states or harness behaviour.
  *
  * A live session needs a logged-in harness, which CI does not have and which
@@ -240,6 +244,21 @@ const RETIRED_ABSOLUTE_TIMEOUT_MINUTES = 600;
 
 /** The migration that deletes `RETIRED_ABSOLUTE_TIMEOUT_KEY`. */
 const RETIRED_ABSOLUTE_TIMEOUT_MIGRATION = 156;
+
+/** The migration that deletes the `core.runner-unreachable` notifications. */
+const RUNNER_UNREACHABLE_MIGRATION = 158;
+
+/** The notifications the fixture writes: one the migration deletes, and one it keeps. */
+const RUNNER_UNREACHABLE_NOTIFICATION = {
+  id: "0199e0e7-0000-7000-8000-000000000e01",
+  kind: "core.runner-unreachable",
+  title: "Runner upgrade-fixture is unreachable",
+};
+const KEPT_NOTIFICATION = {
+  id: "0199e0e7-0000-7000-8000-000000000e02",
+  kind: "core.run-failed",
+  title: "Run of upgrade-fixture failed",
+};
 
 /**
  * The migration that indexes transcripts for search and fills each session's
@@ -2709,6 +2728,45 @@ function persistRetiredAbsoluteTimeout(home: string): boolean {
 }
 
 /**
+ * Stores `RUNNER_UNREACHABLE_NOTIFICATION` and `KEPT_NOTIFICATION` in the
+ * database the edge binary created, when that database predates the migration
+ * that deletes the first. Returns whether it stored them. Written straight
+ * into the database because only the core raises a `core.` notification.
+ */
+function persistCoreNotifications(home: string): boolean {
+  if (readMigrationVersion(home) >= RUNNER_UNREACHABLE_MIGRATION) return false;
+  const database = new Database(join(home, "data", "hercule.db"));
+  try {
+    const insert = database.query(
+      `INSERT INTO notifications (id, kind, title, producer, subject, actions, status, created_at)
+       VALUES (?, ?, ?, '{"type":"core"}', '[]', '[]', 'resolved', ?)`,
+    );
+    for (const { id, kind, title } of [RUNNER_UNREACHABLE_NOTIFICATION, KEPT_NOTIFICATION]) {
+      insert.run(uuidBlob(id), kind, title, new Date().toISOString());
+    }
+    return true;
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * Lists the notifications `persistCoreNotifications` wrote that `client` still
+ * reads. Others are left out, because the controller may raise
+ * its own.
+ */
+async function listSeededNotifications(client: Parameters<typeof runCli>[1]) {
+  const { items } = expectJson<{
+    items: ReadonlyArray<{ id: string; kind: string; title: string }>;
+  }>(await runCli(["notification", "list", "--json"], client));
+  return [RUNNER_UNREACHABLE_NOTIFICATION, KEPT_NOTIFICATION].flatMap((seeded) =>
+    items
+      .filter((item) => item.id === seeded.id)
+      .map(({ id, kind, title }) => ({ id, kind, title })),
+  );
+}
+
+/**
  * Stores one open signal of a plugin kind with `SEEDED_SIGNAL_MATCH` in the
  * database the edge binary created, when that database predates the
  * migration that sorts a signal's match values. Returns whether it stored it.
@@ -3443,6 +3501,7 @@ describe("upgrading from the previous edge release", () => {
       const linkedTaskRowsSeeded = persistLinkedTaskRows(home);
       const openPullRequestSeeded = persistOpenPullRequestRows(home);
       const checkoutBranchListsSeeded = persistCheckoutBranchLists(home);
+      const coreNotificationsSeeded = persistCoreNotifications(home);
       const edgeVersion = readMigrationVersion(home);
 
       controller = await startOnPort({ home, binary: edgeBinary, port });
@@ -3457,6 +3516,17 @@ describe("upgrading from the previous edge release", () => {
       } else {
         console.log(
           `Skipping the retired absolute timeout fixture: the edge database already ran migration ${String(RETIRED_ABSOLUTE_TIMEOUT_MIGRATION)}.`,
+        );
+      }
+
+      if (coreNotificationsSeeded) {
+        expect(await listSeededNotifications(edge)).toEqual([
+          RUNNER_UNREACHABLE_NOTIFICATION,
+          KEPT_NOTIFICATION,
+        ]);
+      } else {
+        console.log(
+          `Skipping the core notifications fixture: the edge database already ran migration ${String(RUNNER_UNREACHABLE_MIGRATION)}.`,
         );
       }
 
@@ -3716,6 +3786,9 @@ describe("upgrading from the previous edge release", () => {
         const upgradedLog = readFileSync(controllerLog).subarray(upgradedLogStart).toString("utf8");
         expect(upgradedLog).toContain("Hercule is listening on");
         expect(upgradedLog).not.toContain("Ignoring the controller setting");
+      }
+      if (coreNotificationsSeeded) {
+        expect(await listSeededNotifications(upgraded)).toEqual([KEPT_NOTIFICATION]);
       }
       if (retiredSettingsSeeded) {
         for (const key of Object.keys(RETIRED_SETTINGS)) {

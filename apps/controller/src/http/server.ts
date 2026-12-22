@@ -130,7 +130,6 @@ import {
   runScheduler,
   runTaskSummaryLoop,
   sweepSessionsOnLostRunners,
-  sweepUnreachableRunners,
   TaskRunsLayer,
   thawExpiredFreezes,
 } from "../daemon";
@@ -488,9 +487,6 @@ export const serve = (bundle: WebBundle | undefined) =>
     // not connected, and until the reset every runner the last process held
     // still reads `online`.
     yield* Effect.forkScoped(sweepSessionsOnLostRunners);
-    // Also after the reset, so a runner the last process left `online` is
-    // reported once it has been gone for the grace, like any other.
-    yield* Effect.forkScoped(sweepUnreachableRunners);
     // Forked before the listener binds, and the arrivals stream replays the
     // rest, so no runner's hello is missed. Probing also runs on a
     // timer, because logins expire and harnesses are upgraded outside Hercule.
