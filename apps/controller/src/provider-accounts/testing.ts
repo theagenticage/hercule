@@ -349,8 +349,7 @@ export const inertMembership: Layer.Layer<ModelProfileMembership> = Layer.succee
   ModelProfileMembership,
   {
     removeProviderAccount: () => Effect.void,
-    fillPendingSelections: () => Effect.succeed(false),
-    replaceModels: () => Effect.void,
+    applyCatalog: () => Effect.void,
     findDefaultHarnessClashes: () => Effect.succeed([]),
   },
 );

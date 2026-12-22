@@ -45,41 +45,29 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.catchTag("SchemaError", Effect.die)),
 
     /**
-     * Fills every section of the account that is waiting for its first
-     * catalog with `selection`. A profile with no default entry takes the
-     * selection's default model, else its first entry. Returns whether any
-     * profile changed.
+     * Replaces models of the account by the rules of `replaceModelsInBody`,
+     * then fills its waiting sections (`fillPendingSections`), and saves each
+     * changed profile once. No one asked for a replacement, so its audit
+     * entry names the system.
      */
-    fillPendingSelections: (providerAccountId, selection) =>
-      Effect.gen(function* () {
-        const at = yield* nowIso;
-        let changed = false;
-        for (const profile of yield* profiles.list()) {
-          const body = fillPendingSections(profile.body, providerAccountId, selection);
-          if (body === null) continue;
-          yield* profiles.save(profile.id, { name: profile.name, body, at });
-          changed = true;
-        }
-        return changed;
-      }).pipe(Effect.catchTag("SchemaError", Effect.die)),
-
-    /**
-     * Replaces models of the account in every profile that holds them, by the
-     * rules of `replaceModelsInBody`. No one asked for this write, so its
-     * audit entry names the system.
-     */
-    replaceModels: (providerAccountId, defaultHarnessId, replacements) =>
+    applyCatalog: (account, { replacements, selection }) =>
       Effect.gen(function* () {
         const at = yield* nowIso;
         for (const profile of yield* profiles.list()) {
-          const body = replaceModelsInBody(
+          const replaced = replaceModelsInBody(
             profile.body,
-            providerAccountId,
-            defaultHarnessId,
+            account.id,
+            account.defaultHarnessId,
             replacements,
           );
+          const filled =
+            selection === null
+              ? null
+              : fillPendingSections(replaced ?? profile.body, account.id, selection);
+          const body = filled ?? replaced;
           if (body === null) continue;
           yield* profiles.save(profile.id, { name: profile.name, body, at });
+          if (replaced === null) continue;
           yield* audit.append({
             kind: "modelProfile.updated",
             actor: SYSTEM_ACTOR,

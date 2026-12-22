@@ -45,7 +45,6 @@ import { PluginHost, type RegisteredProvider } from "../plugins";
 import { PromotionState } from "../promotion";
 import { runnerRepository } from "../runners";
 import { ProviderAccountRunners, type AccountRunners } from "./account-runners";
-import { findAliasReplacements } from "./model-aliases";
 import { modelCatalogRepository, type StoredModelCatalog } from "./model-catalog-repository";
 import { ModelProfileMembership, type DefaultSelection } from "./model-profile-membership";
 import type { ProbePair, ReadStamp } from "./probes";
@@ -273,22 +272,14 @@ const make = Effect.gen(function* () {
         );
       }
       const models = outcome._tag === "listed" ? outcome.models : outcome.result.models;
-      const before = yield* catalogs.readOne(account.id);
-      const stored = yield* catalogs.recordSuccess(account.id, models, yield* nowIso, sentAt);
+      const replacements = yield* catalogs.recordSuccess(account.id, models, yield* nowIso, sentAt);
+      if (replacements === null) return false;
       const provider = (yield* host.providers()).find((one) => one.id === account.providerId);
-      if (stored && Option.isSome(before)) {
-        const replacements = findAliasReplacements(before.value.models, models);
-        if (replacements.size > 0) {
-          yield* membership.replaceModels(account.id, account.defaultHarnessId, replacements);
-        }
-      }
-      if (stored && provider !== undefined) {
-        yield* membership.fillPendingSelections(
-          account.id,
-          computeDefaultSelection(provider, models),
-        );
-      }
-      return stored;
+      yield* membership.applyCatalog(account, {
+        replacements,
+        selection: provider === undefined ? null : computeDefaultSelection(provider, models),
+      });
+      return true;
     });
 
   return {

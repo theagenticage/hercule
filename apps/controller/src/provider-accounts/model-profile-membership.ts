@@ -53,30 +53,27 @@ export class ModelProfileMembership extends Context.Service<
       providerAccountId: string,
     ) => Effect.Effect<void, MembershipError>;
     /**
-     * Gives the account's Default Selection to every profile section of the
-     * account that has none yet. Returns whether any profile changed. It
-     * changes nothing when no section is waiting, so it is safe to call after
-     * every successful catalog read. Every selected model is added, even one
-     * the section's harness is known not to list: that entry then shows
-     * `harness-lacks-model` on read, and nothing is dropped silently.
+     * Brings every profile in line with a catalog the account has just read,
+     * and raises the revision of each profile it changed by one.
+     *
+     * - `replacements` maps a model id a profile may hold to its new one. It
+     *   applies to the account's entries, a default entry and the dismissed
+     *   models. An entry that becomes the same model in the same harness as an
+     *   earlier one is dropped; `defaultHarnessId` is the account's, which an
+     *   entry that names no harness runs in. The change is recorded as the
+     *   system's.
+     * - `selection`, the account's Default Selection, goes to every section of
+     *   the account that has none yet. Every selected model is added, even one
+     *   the section's harness is known not to list: that entry then shows
+     *   `harness-lacks-model` on read, and nothing is dropped silently. It is
+     *   `null` when this build has no such provider, and fills nothing.
      */
-    readonly fillPendingSelections: (
-      providerAccountId: string,
-      selection: DefaultSelection,
-    ) => Effect.Effect<boolean, MembershipError>;
-    /**
-     * Replaces models of the account in every profile: in its entries, the
-     * default entry and the dismissed models. `replacements` maps a stored
-     * model id to its new one. An entry that becomes the same model in the
-     * same harness as an earlier one is dropped; `defaultHarnessId` is the
-     * account's, which an entry that names no harness runs in. Raises the
-     * revision of each profile it changed and records the change as the
-     * system's.
-     */
-    readonly replaceModels: (
-      providerAccountId: string,
-      defaultHarnessId: string,
-      replacements: ReadonlyMap<string, string>,
+    readonly applyCatalog: (
+      account: { readonly id: string; readonly defaultHarnessId: string },
+      catalog: {
+        readonly replacements: ReadonlyMap<string, string>;
+        readonly selection: DefaultSelection | null;
+      },
     ) => Effect.Effect<void, MembershipError>;
     /**
      * Lists the models that would appear twice in one section if the account's

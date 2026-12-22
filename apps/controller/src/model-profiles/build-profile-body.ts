@@ -19,6 +19,7 @@ import { decideProviderAccountHarness } from "../plugins";
 import {
   computeDefaultSelection,
   describeProviderAccount,
+  resolveExactModel,
   type DefaultSelection,
 } from "../provider-accounts";
 import { describeHarnessLacksModel } from "./harness-evidence";
@@ -56,6 +57,29 @@ const collectHeldEntryKeys = (
     }
   }
   return held;
+};
+
+/** Returns the payload with each alias replaced by the exact model it names in its account's catalog. */
+const replaceAliases = (
+  input: ModelProfileUpdateInput,
+  world: ResolutionWorld,
+): ModelProfileUpdateInput => {
+  const toExact = <Row extends { readonly providerAccountId: string; readonly model: string }>(
+    row: Row,
+  ): Row => {
+    const catalog = world.catalogs.find((one) => one.providerAccountId === row.providerAccountId);
+    return { ...row, model: resolveExactModel(catalog?.models ?? [], row.model) };
+  };
+  return {
+    ...input,
+    accounts: input.accounts.map((section) =>
+      section.entries === undefined
+        ? section
+        : { ...section, entries: section.entries.map(toExact) },
+    ),
+    defaultEntry: input.defaultEntry === null ? null : toExact(input.defaultEntry),
+    dismissedNewModels: input.dismissedNewModels.map(toExact),
+  };
 };
 
 /** The outcome of building a body: the body, or what is wrong with the payload. */
@@ -276,12 +300,16 @@ const dropUnannounceableDismissals = (
  * account in that harness exists, and the probe lacks the model. An entry the
  * profile `current`ly holds in the same harness is not checked again, so a
  * profile that already holds such an entry can still be edited.
+ *
+ * A model sent as an alias is stored as the exact model the catalog lists it
+ * for, so a profile never holds an alias whose meaning can move.
  */
 export const buildProfileBody = (
-  input: ModelProfileUpdateInput,
+  sent: ModelProfileUpdateInput,
   current: StoredProfileBody,
   world: ResolutionWorld,
 ): BuiltProfileBody => {
+  const input = replaceAliases(sent, world);
   const issues: Array<Issue> = [];
   const sections: Array<StoredSection> = [];
   const normalizedSections: Array<SectionEntries> = [];

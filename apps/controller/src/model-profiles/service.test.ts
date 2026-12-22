@@ -108,6 +108,28 @@ const addReadyKeyAccount = (label: string, models = [CURRENT, SECOND, OLD]) =>
   });
 
 describe("modelProfile.update", () => {
+  it("stores the exact model for one sent as an alias", async () => {
+    const outcome = await runWithProfiles(
+      Effect.gen(function* () {
+        const accountId = yield* addReadyKeyAccount("work", [
+          { ...CURRENT, aliases: ["opus"] },
+          { ...SECOND, aliases: ["sonnet"] },
+        ]);
+        const written = yield* update(yield* readMain, {
+          accounts: [
+            { providerAccountId: accountId, harnessId: null, entries: [entry(accountId, "opus")] },
+          ],
+          defaultEntry: entry(accountId, "opus"),
+          dismissedNewModels: [{ providerAccountId: accountId, model: "later" }],
+        });
+        return { accountId, written };
+      }),
+    );
+
+    expect(outcome.written.accounts[0]?.entries.map((one) => one.model)).toEqual(["current"]);
+    expect(outcome.written.defaultEntry).toEqual(entry(outcome.accountId, "current"));
+  });
+
   it("replaces the whole profile, raises the revision, audits the write, and refuses stale revision, missing id, and duplicate name", async () => {
     const outcome = await runWithProfiles(
       Effect.gen(function* () {
@@ -553,9 +575,15 @@ describe("modelProfile.update", () => {
           const sql = yield* SqlClient.SqlClient;
           const membership = yield* ModelProfileMembership;
           const fill = (id: string, models: ReadonlyArray<string>, defaultModel: string | null) =>
-            withTransaction(sql, membership.fillPendingSelections(id, { models, defaultModel }));
-          const filled = yield* fill(account.id, ["second", "current"], "current");
-          const refilled = yield* fill(account.id, ["other"], null);
+            withTransaction(
+              sql,
+              membership.applyCatalog(
+                { id, defaultHarnessId: ALPHA_HARNESS_ID },
+                { replacements: new Map(), selection: { models, defaultModel } },
+              ),
+            );
+          yield* fill(account.id, ["second", "current"], "current");
+          yield* fill(account.id, ["other"], null);
           const afterFill = yield* readMain;
 
           // A second pending account that already has a probe missing "current" keeps every selected model and marks it.
@@ -579,8 +607,6 @@ describe("modelProfile.update", () => {
             account,
             pending,
             stillPending,
-            filled,
-            refilled,
             afterFill,
             afterProbedFill,
           };
@@ -590,7 +616,6 @@ describe("modelProfile.update", () => {
       expect(outcome.pending.accounts[0]).toMatchObject({ selectionPending: true, entries: [] });
       expect(outcome.pending.defaultEntry).toBeNull();
       expect(outcome.stillPending.accounts[0]?.selectionPending).toBe(true);
-      expect(outcome.filled).toBe(true);
       expect(outcome.afterFill.revision).toBe(outcome.stillPending.revision + 1);
       expect(outcome.afterFill.accounts[0]?.selectionPending).toBe(false);
       expect(outcome.afterFill.accounts[0]?.entries.map((one) => one.model)).toEqual([
@@ -599,7 +624,6 @@ describe("modelProfile.update", () => {
       ]);
       expect(outcome.afterFill.defaultEntry).toEqual(entry(outcome.account.id, "current"));
       // Once filled, a section is not filled again.
-      expect(outcome.refilled).toBe(false);
       expect(
         outcome.afterProbedFill.accounts[0]?.entries.map((one) => [one.model, one.problem?.reason]),
       ).toEqual([

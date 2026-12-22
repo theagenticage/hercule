@@ -18,7 +18,7 @@ import {
   reportTurnCompleted,
   spawnThreadWithGrants,
 } from "../../../sessions/testing";
-import { withTransaction } from "../../../db";
+import { uuidFromString, withTransaction } from "../../../db";
 import { post, send } from "../../../http/testing";
 import {
   emitManualEvent,
@@ -131,6 +131,15 @@ describe("the delivery of a queued input", () => {
       const ended = await readSession(arranged, agent.session.id);
       expect(ended.status).toBe("exited");
       expect(ended.resumable).toBe(true);
+      // The session stored an alias, from before runners reported exact models.
+      const { sql } = arranged.harness;
+      await runEffect(
+        withTransaction(
+          sql,
+          sql`UPDATE sessions SET model_selection = '{"model":"quick","options":{}}'
+              WHERE id = ${uuidFromString(agent.session.id)}`,
+        ),
+      );
 
       await emitManualEvent(arranged, [REF], "wake up");
 
@@ -138,6 +147,8 @@ describe("the delivery of a queued input", () => {
       // session, and the start carries the row, which opens the first turn.
       const starts = await waitForStartFrames(arranged, agent.session.id, 2);
       expect(starts[1]!.spec.continue).toMatchObject({ mode: "resume" });
+      expect(starts[1]!.spec.modelSelection.model).toBe("fast");
+      expect((await readSession(arranged, agent.session.id)).modelSelection.model).toBe("fast");
       await waitForMatchedInputRows(arranged.harness, subscriptionId, (found) => found.length >= 1);
       const row = (await listInputs(arranged, agent.session.id)).find((one) =>
         one.text.includes("wake up"),

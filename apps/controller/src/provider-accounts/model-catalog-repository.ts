@@ -198,8 +198,10 @@ const make = Effect.gen(function* () {
      * announced as new when its exact id first appears.
      * `stamp` is when the controller sent the probe.
      *
-     * Returns whether it stored: `false` when the catalog already holds models
-     * from a probe sent at or after `stamp`, or the account does not exist.
+     * Returns the exact slug for each alias the models carry
+     * (`findAliasReplacements`), or `null` when it stored nothing: the catalog
+     * already holds models from a probe sent at or after `stamp`, or the
+     * account does not exist.
      *
      * The error is cleared only when no later-sent read has ended since. A
      * failure sent after this probe stays the newest word on the error, but
@@ -210,10 +212,10 @@ const make = Effect.gen(function* () {
       models: ReadonlyArray<CatalogModel>,
       readAt: string,
       stamp: string,
-    ): Effect.Effect<boolean, SqlError | Schema.SchemaError> =>
+    ): Effect.Effect<ReadonlyMap<string, string> | null, SqlError | Schema.SchemaError> =>
       Effect.gen(function* () {
         const found = yield* readOne(providerAccountId);
-        if (Option.isNone(found) || !isLater(stamp, found.value.modelsStamp)) return false;
+        if (Option.isNone(found) || !isLater(stamp, found.value.modelsStamp)) return null;
         const firstSeen = new Map(found.value.firstSeen);
         const arrivedAt = pickArrivalTime(found.value.firstReadAt, readAt);
         const replacements = findAliasReplacements(found.value.models, models);
@@ -240,7 +242,7 @@ const make = Effect.gen(function* () {
           modelsStamp: stamp,
           attemptStamp: newestIsLater ? found.value.attemptStamp : stamp,
         });
-        return true;
+        return replacements;
       }),
 
     /**

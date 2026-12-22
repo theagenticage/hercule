@@ -104,7 +104,14 @@ export const FACTS: RunnerFacts = {
 };
 
 export const MODELS: ReadonlyArray<ModelDescriptor> = [
-  { slug: "fast", name: "Fast", imageInput: { maxBytes: null }, isDefault: true, options: [] },
+  {
+    slug: "fast",
+    aliases: ["quick"],
+    name: "Fast",
+    imageInput: { maxBytes: null },
+    isDefault: true,
+    options: [],
+  },
 ];
 
 export const buildPlugins = (): ReadonlyArray<Plugin> => [

@@ -75,10 +75,11 @@
  * - the exited Anthropic thread resumes in its home with its native session
  *   id: a stand-in `claude` records its config directory and arguments.
  *
- * Migration 158 replaces the model alias of a Claude Code session with the
- * exact model that last answered in it. The exited Anthropic thread stores
- * "sonnet" and holds one message that names its model, so after the upgrade it
- * reads with that exact model.
+ * Migration 158 names the exact model on each turn of a Claude Code session,
+ * and replaces a model alias the session stores with the model that last
+ * answered in it. The exited Anthropic thread stores "sonnet" and holds one
+ * turn with a message that names its model, so after the upgrade the thread
+ * and the turn read with that exact model.
  *
  * Migration 100 creates the Model Profile "Main" holding every account, in the
  * order the accounts were added, with each section still waiting for its
@@ -1414,7 +1415,7 @@ const RESUMABLE_NATIVE_SESSION_ID = "upgrade-fixture-resumable";
 /** The model that answered in that thread, which stores the alias "sonnet". */
 const RESUMABLE_MODEL = "claude-sonnet-4-6";
 
-/** The migration that replaces a Claude Code session's model alias with the model that answered. */
+/** The migration that gives a Claude Code session and its turns the exact model that answered. */
 const EXACT_SESSION_MODELS_MIGRATION = 158;
 
 /**
@@ -1457,6 +1458,7 @@ function persistThreadSession(options: {
     ...(options.answeredBy === undefined
       ? []
       : [
+          { _tag: "turn.started", eventId: "turn", sessionId, at, turnId: "turn-1" },
           {
             _tag: "item.started",
             eventId: "answer",
@@ -4085,6 +4087,12 @@ describe("upgrading from the previous edge release", () => {
           await runCli(["session", "read", resumableSessionId, "--json"], upgraded),
         );
         expect(resumable.modelSelection).toEqual({ model: RESUMABLE_MODEL, options: {} });
+        const transcript = expectJson<{
+          readonly items: ReadonlyArray<{ readonly event: Record<string, unknown> }>;
+        }>(await runCli(["transcript", "read", resumableSessionId, "--json"], upgraded));
+        expect(
+          transcript.items.find(({ event }) => event._tag === "turn.started")?.event.model,
+        ).toBe(RESUMABLE_MODEL);
       } else {
         console.log(
           `Skipping the exact session models fixture: the edge database already ran migration ${String(EXACT_SESSION_MODELS_MIGRATION)}.`,
