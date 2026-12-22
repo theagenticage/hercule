@@ -492,11 +492,14 @@ type Emit = Array<HarnessEvent>;
  * Opens a turn if none is open. Returns the turn id and the events to emit:
  * one `turn.started`, or none when a turn was already open.
  *
+ * `model` is the model the turn runs on, when the caller knows it.
+ *
  * Besides turns for user input, this also covers output the harness sends
  * outside any turn Hercule opened, because every item must belong to a turn.
  */
 export const openTurn = (
   state: Normalizing,
+  model?: string,
 ): { readonly turnId: string; readonly events: ReadonlyArray<HarnessEvent> } => {
   const open = state.turnId;
   if (open !== undefined) return { turnId: open, events: [] };
@@ -511,6 +514,7 @@ export const openTurn = (
         sessionId: state.sessionId,
         at: state.now(),
         turnId,
+        ...(model === undefined ? {} : { model: truncateFact(model) }),
       },
     ],
   };
@@ -534,7 +538,7 @@ const ensureAgentTurn = (
   model?: string,
 ): TurnRef => {
   if (agent === undefined) {
-    const { turnId, events } = openTurn(state);
+    const { turnId, events } = openTurn(state, model);
     out.push(...events);
     return { turnId, subagentId: undefined };
   }
@@ -959,6 +963,9 @@ interface BlockScope {
   readonly echo: boolean;
 }
 
+/** The model Claude Code names on a message it wrote itself, such as an API error. */
+const NO_MODEL = "<synthetic>";
+
 /** Opens the agent's turn if none is open, and returns it. Only a block that emits an event calls it. */
 const openBlockTurn = (scope: BlockScope): TurnRef =>
   ensureAgentTurn(scope.state, scope.agent, scope.out, scope.model);
@@ -1367,7 +1374,7 @@ const onAssistant = (
     state,
     out,
     agent,
-    model: sdk.message.model,
+    model: sdk.message.model === NO_MODEL ? undefined : sdk.message.model,
     echo: ensureAgentStream(state, agent).streamed.has(sdk.message.id),
   };
   for (const block of sdk.message.content) handleBlock(block, scope);

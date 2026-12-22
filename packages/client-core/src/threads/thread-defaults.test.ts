@@ -24,6 +24,7 @@ import {
   buildProfileEntry,
   buildProfileSection,
   buildProviderAccount,
+  buildSnapshot,
 } from "../providers.testing";
 import type { RecentModel } from "./recent";
 import { buildDraftConfig, computeThreadDefaults } from "./thread-defaults";
@@ -229,6 +230,38 @@ describe("computeThreadDefaults", () => {
         modelProfiles: [MAIN],
       }).model,
     ).toBe("claude-haiku-5");
+  });
+
+  it("shows the exact model a stored alias names", () => {
+    const listing = buildProviderAccount(
+      ANTHROPIC_IDENTITY,
+      [
+        buildSnapshot({
+          runnerId: LOCAL.id,
+          models: [
+            {
+              slug: "claude-opus-5",
+              aliases: ["opus"],
+              name: "Opus 5",
+              imageInput: null,
+              options: [],
+            },
+          ],
+        }),
+      ],
+      [{ runnerId: LOCAL.id }],
+    );
+
+    expect(
+      computeThreadDefaults({
+        settingsUser: { "thread.providerAccountId": listing.id, "thread.model": "opus" },
+        accounts: [listing],
+        runners: [LOCAL],
+        profiles: [UNRESTRICTED],
+        thisMacRunnerId: LOCAL.id,
+        modelProfiles: [MAIN],
+      }).model,
+    ).toBe("claude-opus-5");
   });
 
   it("falls back to the first ready account, with no model, when the profile has no entry", () => {

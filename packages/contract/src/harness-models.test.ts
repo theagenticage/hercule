@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Harness } from "./groups/harness";
 import type { CapabilitySnapshot, ModelDescriptor } from "./groups/provider-account";
-import { findSnapshotModel, isModelMissingFromHarness } from "./harness-models";
+import { findModelById, findSnapshotModel, isModelMissingFromHarness } from "./harness-models";
 
 const model = (slug: string, name: string): ModelDescriptor => ({
   slug,
@@ -36,6 +36,20 @@ const piRuns = (models: "all" | "own-list"): Pick<Harness, "id" | "runs"> => ({
       models,
     },
   ],
+});
+
+describe("findModelById", () => {
+  it("finds a model by its slug or an alias, and a slug wins over another model's alias", () => {
+    const models = [
+      { slug: "claude-opus-5-6", aliases: ["default", "opus"] },
+      { slug: "claude-opus-5-5" },
+      { slug: "opus" },
+    ];
+    expect(findModelById(models, "claude-opus-5-5")?.slug).toBe("claude-opus-5-5");
+    expect(findModelById(models, "default")?.slug).toBe("claude-opus-5-6");
+    expect(findModelById(models, "opus")?.slug).toBe("opus");
+    expect(findModelById(models, "sonnet")).toBeUndefined();
+  });
 });
 
 describe("findSnapshotModel", () => {

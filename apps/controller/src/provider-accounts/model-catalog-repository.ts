@@ -14,6 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { CatalogModel } from "@hercule/protocol";
 import { uuidFromString, uuidToString } from "../db";
+import { findAliasReplacements } from "./model-aliases";
 
 /** One account's catalog as stored. `firstSeen` maps a model slug to the time the model first appeared. */
 export interface StoredModelCatalog {
@@ -192,11 +193,15 @@ const make = Effect.gen(function* () {
      * the slugs the catalog has not held before to `firstSeen` at `readAt`.
      * The first successful read also sets `firstReadAt` to `readAt`. A slug
      * first seen in a later read is dated at `readAt`, or one millisecond
-     * after `firstReadAt` if `readAt` is not later than that.
+     * after `firstReadAt` if `readAt` is not later than that. A model the
+     * catalog held under an alias keeps the alias's date, so it is not
+     * announced as new when its exact id first appears.
      * `stamp` is when the controller sent the probe.
      *
-     * Returns whether it stored: `false` when the catalog already holds models
-     * from a probe sent at or after `stamp`, or the account does not exist.
+     * Returns the exact slug for each alias the models carry
+     * (`findAliasReplacements`), or `null` when it stored nothing: the catalog
+     * already holds models from a probe sent at or after `stamp`, or the
+     * account does not exist.
      *
      * The error is cleared only when no later-sent read has ended since. A
      * failure sent after this probe stays the newest word on the error, but
@@ -207,12 +212,21 @@ const make = Effect.gen(function* () {
       models: ReadonlyArray<CatalogModel>,
       readAt: string,
       stamp: string,
-    ): Effect.Effect<boolean, SqlError | Schema.SchemaError> =>
+    ): Effect.Effect<ReadonlyMap<string, string> | null, SqlError | Schema.SchemaError> =>
       Effect.gen(function* () {
         const found = yield* readOne(providerAccountId);
-        if (Option.isNone(found) || !isLater(stamp, found.value.modelsStamp)) return false;
+        if (Option.isNone(found) || !isLater(stamp, found.value.modelsStamp)) return null;
         const firstSeen = new Map(found.value.firstSeen);
         const arrivedAt = pickArrivalTime(found.value.firstReadAt, readAt);
+        const replacements = findAliasReplacements(found.value.models, models);
+        for (const old of found.value.models) {
+          const slug = replacements.get(old.slug);
+          const seenAt = firstSeen.get(old.slug);
+          const isSameModel = models.some((one) => one.slug === slug && one.name === old.name);
+          if (slug !== undefined && seenAt !== undefined && isSameModel && !firstSeen.has(slug)) {
+            firstSeen.set(slug, seenAt);
+          }
+        }
         for (const model of models) {
           if (!firstSeen.has(model.slug)) firstSeen.set(model.slug, arrivedAt);
         }
@@ -228,7 +242,7 @@ const make = Effect.gen(function* () {
           modelsStamp: stamp,
           attemptStamp: newestIsLater ? found.value.attemptStamp : stamp,
         });
-        return true;
+        return replacements;
       }),
 
     /**

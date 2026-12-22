@@ -273,7 +273,7 @@ const buildServices = (
         AuditLogLayer,
         PlatformEventsLayer,
         // As in the real boot: Provider Accounts declares this port.
-        ModelProfileMembershipLayer,
+        ModelProfileMembershipLayer.pipe(Layer.provide(AuditLogLayer)),
         // Projects declares this port as well, to check that a profile exists.
         ModelProfileLookupLayer,
         controllerIdentityLayer,

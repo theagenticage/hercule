@@ -194,7 +194,7 @@ const MODELS: ReadonlyArray<ModelDescriptor> = [
       },
     ],
   },
-  { slug: "swift", name: "Swift", imageInput: { maxBytes: null }, options: [] },
+  { slug: "swift", aliases: ["quick"], name: "Swift", imageInput: { maxBytes: null }, options: [] },
 ];
 
 vi.setConfig({ testTimeout: WAIT_DEADLINE_MS * 2 + 10_000 });
@@ -545,6 +545,18 @@ describe("placeSession from an Agent", () => {
       });
       expect(overridden.requestedAccessMode).toBe("full-access");
       expect(overridden.modelSelection).toEqual({ model: "swift", options: {} });
+
+      // An agent may name an alias. Its session stores and starts on the exact model.
+      const withAlias = await createAssessor(arranged, { model: "quick" });
+      const aliased = await spawnSessionOrFail(arranged, {
+        agentId: withAlias.id,
+        prompt: "assess this",
+      });
+      expect(aliased.modelSelection).toEqual({ model: "swift", options: {} });
+      expect((await readStartedSpec(arranged, aliased.id))["modelSelection"]).toEqual({
+        model: "swift",
+        options: {},
+      });
 
       // Valid outputSchema is sent on the start frame unchanged.
       const withSchema = await spawnSessionOrFail(arranged, {
@@ -1446,6 +1458,38 @@ const readNeedsRefinement = async (
   );
   return row?.needs_refinement;
 };
+
+describe("a Thread that stored a model alias", () => {
+  it("runs on the exact model, with its options, when it is forked and when it is resumed", async () => {
+    await withFleet(async (arranged) => {
+      const parent = await spawnAndEnd(arranged, { prompt: "hello", model: "swift" });
+      const stored = JSON.stringify({ model: "quick", options: { kept: "yes" } });
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            arranged.harness.sql,
+            arranged.harness.sql`
+              UPDATE sessions SET model_selection = ${stored} WHERE id = ${uuidFromString(parent.id)}`,
+          ),
+        ),
+      );
+      const exact = { model: "swift", options: { kept: "yes" } };
+
+      const forked = await fork(arranged, parent.id, "go on");
+      expect(forked.status, await forked.clone().text()).toBe(200);
+      expect(((await forked.json()) as Session).modelSelection).toEqual(exact);
+
+      const resumed = await post(
+        arranged.harness.base,
+        `/api/v1/sessions/${parent.id}/input`,
+        { text: "carry on", steer: false },
+        arranged.token,
+      );
+      expect(resumed.status, await resumed.clone().text()).toBe(200);
+      expect((await readSession(arranged, parent.id)).modelSelection).toEqual(exact);
+    });
+  });
+});
 
 describe("placeSession generates a Thread title", () => {
   /** Runs `body` with the fake runner answering every text generation with `answer`, or never answering when it is undefined. */

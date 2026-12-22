@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { HarnessDefinition } from "@hercule/plugin-host";
 import type { CatalogModel, ModelDescriptor, ProbeResult } from "@hercule/protocol";
 import { nowIso, withTransaction } from "../db";
+import { readEventsOfKind } from "../events/testing";
 import { ModelProfileService } from "../model-profiles";
 import { runWithProfiles } from "../model-profiles/testing";
 import {
@@ -298,6 +299,107 @@ describe("a catalog read", () => {
     expect(outcome.afterLaterFailure.models).toEqual(outcome.returned.models);
     expect(outcome.afterLaterFailure.readAt).toBe(outcome.returned.readAt);
     expect(outcome.afterLaterFailure.error).toBe("Sign in on a machine first.");
+  });
+
+  it("replaces the aliases a profile holds with exact models, by the name the user saw where it is still listed", async () => {
+    const outcome = await runWithProfiles(
+      Effect.gen(function* () {
+        const account = yield* addKeyAccount();
+        const runner = yield* addRunner("laptop");
+        yield* joinMain(account.id);
+        yield* recordRead(
+          runner,
+          account.id,
+          signedInWith(
+            model("default", { name: "Default (recommended)", isDefault: true }),
+            model("opus", { name: "Opus 5.5" }),
+            model("sonnet", { name: "Sonnet 5" }),
+            model("haiku", { name: "Haiku 5" }),
+          ),
+          1,
+        );
+        const before = yield* readMain;
+        // A newer harness reports exact ids. Its `opus` has moved to Opus 5.6,
+        // and it lists no model under the old Haiku's name, so that entry takes
+        // the Haiku the alias stands for now.
+        yield* recordRead(
+          runner,
+          account.id,
+          signedInWith(
+            model("claude-opus-5-6", {
+              name: "Opus 5.6",
+              aliases: ["default", "opus"],
+              isDefault: true,
+            }),
+            model("claude-opus-5-5", { name: "Opus 5.5" }),
+            model("claude-sonnet-5", { name: "Sonnet 5", aliases: ["sonnet"] }),
+            model("claude-haiku-5-5", { name: "Haiku 5.5", aliases: ["haiku"] }),
+          ),
+          2,
+        );
+        return { before, after: yield* readMain };
+      }),
+    );
+
+    expect(outcome.before.accounts[0]?.entries.map((one) => one.model)).toEqual([
+      "default",
+      "opus",
+      "sonnet",
+      "haiku",
+    ]);
+    expect(outcome.after.accounts[0]?.entries.map((one) => one.model)).toEqual([
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+      "claude-sonnet-5",
+      "claude-haiku-5-5",
+    ]);
+    expect(outcome.after.defaultEntry?.model).toBe("claude-opus-5-6");
+  });
+
+  it("keeps one entry when two aliases become the same model in one harness, moves the default to it, and records the change as the system's", async () => {
+    const outcome = await runWithProfiles(
+      Effect.gen(function* () {
+        const account = yield* addKeyAccount();
+        const runner = yield* addRunner("laptop");
+        yield* recordRead(runner, account.id, signedInWith(model("default"), model("opus")), 1);
+        const profiles = yield* ModelProfileService;
+        const main = yield* readMain;
+        // One entry follows the account's default harness, the other names it.
+        const followed = { providerAccountId: account.id, model: "default", harnessId: null };
+        const named = { providerAccountId: account.id, model: "opus", harnessId: ALPHA_HARNESS_ID };
+        const held = yield* profiles.update({
+          id: main.id,
+          expectedRevision: main.revision,
+          name: main.name,
+          accounts: [
+            { providerAccountId: account.id, harnessId: null, entries: [followed, named] },
+          ],
+          defaultEntry: named,
+          dismissedNewModels: [],
+        });
+        yield* recordRead(
+          runner,
+          account.id,
+          signedInWith(model("claude-opus-5-6", { aliases: ["default", "opus"] })),
+          2,
+        );
+        return {
+          held,
+          after: yield* readMain,
+          audits: yield* readEventsOfKind("modelProfile.updated"),
+          kept: { ...followed, model: "claude-opus-5-6" },
+        };
+      }),
+    );
+
+    expect(outcome.after.accounts[0]?.entries).toHaveLength(1);
+    expect(outcome.after.accounts[0]?.entries[0]).toMatchObject(outcome.kept);
+    expect(outcome.after.defaultEntry).toMatchObject(outcome.kept);
+    expect(outcome.after.revision).toBe(outcome.held.revision + 1);
+    expect(outcome.audits.at(-1)).toMatchObject({
+      actor: "system",
+      payload: { modelProfileId: outcome.after.id, revision: outcome.after.revision },
+    });
   });
 
   it("fills the account's section of Main on the first successful read, once: entries, default and revision", async () => {

@@ -1,29 +1,33 @@
 /**
  * The Model Profiles side of the `ModelProfileMembership` port that Provider
  * Accounts declares: what a profile does when an account is deleted and when
- * an account's first Model Catalog read lands.
+ * a Model Catalog read of the account lands.
  *
  * It works on the rows alone. It does not use the Model Profile service, so
  * Provider Accounts can depend on it without a cycle between the two layers.
- * All three methods run inside the caller's transaction. The two that change
+ * Every method runs inside the caller's transaction. Those that change
  * profiles raise the revision of each profile they change by one, so a client
  * holding the old revision is refused `conflict` and reads the profile again.
- * The third only reads.
+ * `findDefaultHarnessClashes` only reads.
  */
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import { SYSTEM_ACTOR } from "../actor";
 import { nowIso } from "../db";
+import { AuditLog } from "../events";
 import { ModelProfileMembership, type DefaultHarnessClash } from "../provider-accounts";
 import {
   fillPendingSections,
   findModelsClashingOnDefaultHarness,
   removeAccountFromBody,
+  replaceModelsInBody,
 } from "./profile-body";
 import { modelProfileRepository } from "./repository";
 
 const make = Effect.gen(function* () {
   const profiles = yield* modelProfileRepository;
+  const audit = yield* AuditLog;
 
   return ModelProfileMembership.of({
     /**
@@ -41,22 +45,41 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.catchTag("SchemaError", Effect.die)),
 
     /**
-     * Fills every section of the account that is waiting for its first
-     * catalog with `selection`. A profile with no default entry takes the
-     * selection's default model, else its first entry. Returns whether any
-     * profile changed.
+     * Replaces models of the account by the rules of `replaceModelsInBody`,
+     * then fills its waiting sections (`fillPendingSections`), and saves each
+     * changed profile once. No one asked for a replacement, so its audit
+     * entry names the system.
      */
-    fillPendingSelections: (providerAccountId, selection) =>
+    applyCatalog: (account, { replacements, selection }) =>
       Effect.gen(function* () {
         const at = yield* nowIso;
-        let changed = false;
         for (const profile of yield* profiles.list()) {
-          const body = fillPendingSections(profile.body, providerAccountId, selection);
+          const replaced = replaceModelsInBody(
+            profile.body,
+            account.id,
+            account.defaultHarnessId,
+            replacements,
+          );
+          const filled =
+            selection === null
+              ? null
+              : fillPendingSections(replaced ?? profile.body, account.id, selection);
+          const body = filled ?? replaced;
           if (body === null) continue;
           yield* profiles.save(profile.id, { name: profile.name, body, at });
-          changed = true;
+          if (replaced === null) continue;
+          yield* audit.append({
+            kind: "modelProfile.updated",
+            actor: SYSTEM_ACTOR,
+            payload: {
+              modelProfileId: profile.id,
+              revision: profile.revision + 1,
+              name: profile.name,
+            },
+            record: { topic: "provider", id: profile.id },
+            at,
+          });
         }
-        return changed;
       }).pipe(Effect.catchTag("SchemaError", Effect.die)),
 
     /**
@@ -83,5 +106,5 @@ const make = Effect.gen(function* () {
 export const ModelProfileMembershipLayer: Layer.Layer<
   ModelProfileMembership,
   never,
-  SqlClient.SqlClient
+  SqlClient.SqlClient | AuditLog
 > = Layer.effect(ModelProfileMembership)(make);

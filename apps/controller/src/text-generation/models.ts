@@ -37,7 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
-import type { ModelCatalog } from "@hercule/contract";
+import { findModelById, type ModelCatalog } from "@hercule/contract";
 import { TEXT_GENERATION_CAPABILITY } from "@hercule/protocol";
 import { decideTextGenerationHarness, PluginHost, type RegisteredProvider } from "../plugins";
 import {
@@ -133,7 +133,7 @@ const explainAutomaticSkip = (
       ? `${name} has no model list yet`
       : `${name} has no model list yet (${error.replace(/\.$/, "")})`;
   }
-  if (!catalog.models.some((one) => one.slug === model)) {
+  if (findModelById(catalog.models, model) === undefined) {
     return `${name}'s model list doesn't include ${model}`;
   }
   if (capableRunnerIds.length === 0) {

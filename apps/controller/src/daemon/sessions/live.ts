@@ -74,6 +74,7 @@ import { PluginHost, type RegisteredHarness } from "../../plugins";
 import { PromotionState } from "../../promotion";
 import {
   findModels,
+  resolveExactModel,
   ProviderAccountRunners,
   providerAccountRepository,
 } from "../../provider-accounts";
@@ -289,26 +290,28 @@ const make = Effect.gen(function* () {
    * a validation error if the runner's catalog does not offer an option.
    *
    * The model list is the session's runner's, else the newest any runner
-   * reported (`findModels`). It is read only when options are given. Without
-   * options there is nothing to validate, and a plain turn should not wait on
-   * a lookup. The read is a few snapshot rows, so it can stay inside the
-   * caller's transaction.
+   * reported (`findModels`). An alias becomes the exact model it names there,
+   * also one the session stored before a runner reported exact models. The
+   * read is a few snapshot rows, so it can stay inside the caller's
+   * transaction.
    */
   const resolveModelSelection = (
     session: StoredSession,
     given: SessionSelection,
   ): Effect.Effect<ModelSelection, Validation | SqlError | Schema.SchemaError> =>
     Effect.gen(function* () {
-      const model = given.model ?? session.modelSelection.model;
+      const requested = given.model ?? session.modelSelection.model;
       const picks = given.options ?? {};
-      if (Object.keys(picks).length > 0) {
-        const snapshots = yield* providerAccounts.listHarnessSnapshots(
-          session.providerAccountId,
-          session.harnessId,
-        );
-        yield* validateOptions(findModels(snapshots, session.runnerId), model, picks);
-      }
-      const carried = model === session.modelSelection.model ? session.modelSelection.options : {};
+      const snapshots = yield* providerAccounts.listHarnessSnapshots(
+        session.providerAccountId,
+        session.harnessId,
+      );
+      const models = findModels(snapshots, session.runnerId);
+      const model = resolveExactModel(models, requested);
+      if (Object.keys(picks).length > 0) yield* validateOptions(models, model, picks);
+      const keepsModel =
+        requested === session.modelSelection.model || model === session.modelSelection.model;
+      const carried = keepsModel ? session.modelSelection.options : {};
       return { model, options: { ...carried, ...picks } };
     });
 
@@ -475,6 +478,23 @@ const make = Effect.gen(function* () {
     }));
 
   /**
+   * Returns the model selection the session resumes with. A session that
+   * still stores an alias, from before a runner reported exact models, gets
+   * the exact model here, in the caller's transaction, so every later turn
+   * and resume keeps that model.
+   */
+  const storeExactModel = (
+    session: StoredSession,
+  ): Effect.Effect<ModelSelection, Validation | SqlError | Schema.SchemaError> =>
+    Effect.gen(function* () {
+      const selection = yield* resolveModelSelection(session, {});
+      if (selection.model !== session.modelSelection.model) {
+        yield* sessions.setSelection(session.id, selection);
+      }
+      return selection;
+    });
+
+  /**
    * Builds the spec a session is queued with when it resumes its own
    * transcript, and returns it as JSON. The spec is built from the stored spec
    * rather than from scratch, so the resumed session runs under exactly what
@@ -482,14 +502,13 @@ const make = Effect.gen(function* () {
    */
   const buildResumeSpec = (
     session: StoredSession,
-    modelSelection: ModelSelection,
     nativeSessionId: string,
-  ): Effect.Effect<string, NotFound | SqlError | SettingError | Schema.SchemaError> =>
+  ): Effect.Effect<string, NotFound | Validation | SqlError | SettingError | Schema.SchemaError> =>
     Effect.gen(function* () {
       const spec = buildContinuingSpec(
         yield* sessions.readSpec(session.id),
         yield* settings.all(),
-        modelSelection,
+        yield* storeExactModel(session),
         yield* buildResumeContinuation(session.id, nativeSessionId),
         session,
       );
@@ -547,7 +566,7 @@ const make = Effect.gen(function* () {
       const spec = buildContinuingSpec(
         yield* sessions.readSpec(session.id),
         yield* settings.all(),
-        session.modelSelection,
+        yield* storeExactModel(session),
         yield* buildResumeContinuation(session.id, nativeSessionId),
         session,
       );
@@ -739,7 +758,7 @@ const make = Effect.gen(function* () {
               sessionId,
               (now) =>
                 now.conversationId === null
-                  ? buildResumeSpec(now, now.modelSelection, nativeSessionId)
+                  ? buildResumeSpec(now, nativeSessionId)
                   : buildConversationResumeSpec(now, nativeSessionId),
               at,
               true,
@@ -859,7 +878,7 @@ const make = Effect.gen(function* () {
             buildResumeSpec:
               nativeSessionId === undefined
                 ? undefined
-                : (now: StoredSession) => buildResumeSpec(now, modelSelection, nativeSessionId),
+                : (now: StoredSession) => buildResumeSpec(now, nativeSessionId),
             text,
             ...carried,
             attachments: attachments ?? [],
@@ -1321,7 +1340,7 @@ const make = Effect.gen(function* () {
           buildResumeSpec:
             nativeSessionId === undefined
               ? undefined
-              : (now: StoredSession) => buildResumeSpec(now, now.modelSelection, nativeSessionId),
+              : (now: StoredSession) => buildResumeSpec(now, nativeSessionId),
           text,
           attachments: [],
           at: yield* nowIso,

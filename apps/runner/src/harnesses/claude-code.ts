@@ -243,6 +243,8 @@ interface Account {
 
 interface Model {
   readonly value: string;
+  /** The exact model id `value` stands for, such as `claude-opus-5-6` for `opus`. */
+  readonly resolvedModel?: string;
   readonly displayName: string;
   readonly supportsEffort?: boolean;
   readonly supportedEffortLevels?: ReadonlyArray<string>;
@@ -303,9 +305,14 @@ const LEGACY_MODELS: ReadonlyArray<ModelDescriptor> = [
   },
 ];
 
+/** The row of the CLI's list that stands for the model it uses when none is chosen. */
+const DEFAULT_ROW = "default";
+
 /**
- * Converts a model from the CLI's list into a model descriptor. Adaptive
- * thinking is a property of the model, not a choice, so it is not an option.
+ * Converts a model from the CLI's list into a model descriptor. The slug is
+ * the exact model id, and the CLI's own name for the row becomes an alias when
+ * it is another id. Adaptive thinking is a property of the model, not a
+ * choice, so it is not an option.
  */
 const buildModelDescriptor = (model: Model): ModelDescriptor => {
   const options: Array<ModelOption> = [];
@@ -315,15 +322,45 @@ const buildModelDescriptor = (model: Model): ModelDescriptor => {
     options.push(buildEffortOption([first, ...rest]));
   }
   if (model.supportsFastMode === true) options.push(FAST_MODE);
+  const alias = truncateFact(model.value);
+  const slug = truncateFact(model.resolvedModel || model.value);
   return {
-    slug: truncateFact(model.value),
+    slug,
+    ...(slug === alias ? {} : { aliases: [alias] }),
     name: truncateFact(model.displayName),
-    ...(model.value === "default" ? { isDefault: true } : {}),
+    ...(model.value === DEFAULT_ROW ? { isDefault: true } : {}),
     // The CLI's model list has no field for input types, and every Claude
     // model takes images.
     imageInput: { maxBytes: null },
     options,
   };
+};
+
+/**
+ * Returns the descriptors with each slug once. The CLI can list one model in
+ * several rows, such as `default` and `opus`. The merged descriptor holds the
+ * aliases of all of them and is the default when any of them is. Its name and
+ * options come from the first row that is not the `default` row, because that
+ * row's name, "Default (recommended)", does not say which model it is.
+ */
+const mergeSameModels = (
+  models: ReadonlyArray<ModelDescriptor>,
+): ReadonlyArray<ModelDescriptor> => {
+  const merged = new Map<string, ModelDescriptor>();
+  for (const model of models) {
+    const earlier = merged.get(model.slug);
+    if (earlier === undefined) {
+      merged.set(model.slug, model);
+      continue;
+    }
+    const aliases = [...(earlier.aliases ?? []), ...(model.aliases ?? [])];
+    merged.set(model.slug, {
+      ...(earlier.isDefault === true ? model : earlier),
+      ...(aliases.length === 0 ? {} : { aliases }),
+      ...(earlier.isDefault === true || model.isDefault === true ? { isDefault: true } : {}),
+    });
+  }
+  return [...merged.values()];
 };
 
 /**
@@ -333,9 +370,11 @@ const buildModelDescriptor = (model: Model): ModelDescriptor => {
  */
 const buildCatalog = (models: ReadonlyArray<Model>): ReadonlyArray<ModelDescriptor> => {
   // The protocol does not accept an empty slug or name.
-  const probed = models
-    .filter((model) => model.value !== "" && model.displayName !== "")
-    .map(buildModelDescriptor);
+  const probed = mergeSameModels(
+    models
+      .filter((model) => model.value !== "" && model.displayName !== "")
+      .map(buildModelDescriptor),
+  );
   const listed = new Set(probed.map((model) => model.slug));
   return [...probed, ...LEGACY_MODELS.filter((model) => !listed.has(model.slug))];
 };
@@ -1513,7 +1552,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
       // here if none is open yet. A subagent's park never opens it: the
       // session's own agent is not working just because a subagent asks.
       if (subagentId === undefined) {
-        for (const event of openTurn(held.state).events) emit(event);
+        for (const event of openTurn(held.state, held.model).events) emit(event);
       }
       const persists = redirectRulesToSession(options.suggestions);
       const request = buildToolCallRequest(
@@ -1958,7 +1997,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
             new SteerRefused({ message: buildSkillSteerRefusedMessage(CLAUDE_CODE_NAME) }),
           );
         }
-        const { turnId, events } = openTurn(held.state);
+        const { turnId, events } = openTurn(held.state, held.model);
         for (const event of events) emit(event);
         // Steering is implicit: if `openTurn` did not open a new turn, a turn
         // is already running, and the input joins it. Decide from what

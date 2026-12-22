@@ -115,6 +115,53 @@ export const fillPendingSections = (
 };
 
 /**
+ * Returns the body with models of the account replaced, in its entries, the
+ * default entry and the dismissed models. `replacements` maps a stored model
+ * id to its new one, and `defaultHarnessId` is the harness an entry runs in
+ * when neither it nor its section names one. Of two entries that become the
+ * same model in the same harness only the first is kept, because a profile
+ * that lists a model twice cannot be saved. A default entry that was dropped
+ * moves to the one kept. Returns `null` when the body holds none of the
+ * models, so a caller can tell nothing changed.
+ */
+export const replaceModelsInBody = (
+  body: StoredProfileBody,
+  providerAccountId: string,
+  defaultHarnessId: string,
+  replacements: ReadonlyMap<string, string>,
+): StoredProfileBody | null => {
+  let changed = false;
+  const replace = <Row extends { readonly providerAccountId: string; readonly model: string }>(
+    row: Row,
+  ): Row => {
+    const model =
+      row.providerAccountId === providerAccountId ? replacements.get(row.model) : undefined;
+    if (model === undefined) return row;
+    changed = true;
+    return { ...row, model };
+  };
+  let defaultEntry = body.defaultEntry === null ? null : replace(body.defaultEntry);
+  const accounts = body.accounts.map((section) => {
+    if (section.entries === null || section.providerAccountId !== providerAccountId) {
+      return section;
+    }
+    const runsSame = (left: ModelProfileEntry, right: ModelProfileEntry): boolean =>
+      left.model === right.model &&
+      (findNamedHarnessId(left, section) ?? defaultHarnessId) ===
+        (findNamedHarnessId(right, section) ?? defaultHarnessId);
+    const kept: Array<ModelProfileEntry> = [];
+    for (const entry of section.entries.map(replace)) {
+      const earlier = kept.find((one) => runsSame(one, entry));
+      if (earlier === undefined) kept.push(entry);
+      else if (defaultEntry !== null && isSameEntry(defaultEntry, entry)) defaultEntry = earlier;
+    }
+    return { ...section, entries: kept };
+  });
+  const dismissedNewModels = body.dismissedNewModels.map(replace);
+  return changed ? { accounts, defaultEntry, dismissedNewModels } : null;
+};
+
+/**
  * Returns the models of the section that would appear twice if the account's
  * default harness became `defaultHarnessId`. An entry follows the account's
  * default harness only when neither it nor its section names a harness, and

@@ -7,6 +7,7 @@
  * never queries.
  */
 import {
+  findModelById,
   findSnapshotModel,
   isModelMissingFromHarness,
   type EntryProblem,
@@ -142,7 +143,7 @@ const resolveEntry = (
   const account = findStoredAccount(world, entry.providerAccountId);
   const resolvedHarnessId = findNamedHarnessId(entry, section) ?? account.defaultHarnessId;
   const catalog = world.catalogs.find((one) => one.providerAccountId === account.id);
-  const catalogItem = catalog?.models.find((one) => one.slug === entry.model);
+  const catalogItem = findModelById(catalog?.models ?? [], entry.model);
   const snapshotModel = findSnapshotModel(account, resolvedHarnessId, entry.model);
   // The options and the image input are those the harness runs the model with,
   // which for a model the harness does not list is the catalog's declaration.
@@ -170,6 +171,8 @@ const resolveEntry = (
  * these that holds:
  *
  * 1. `model-left-catalog`: the account's catalog was read and lacks the model.
+ *    A catalog that a harness lists comes from one machine, so the model has
+ *    not left it while that harness lists it on any connected machine.
  * 2. The account's kind cannot use the harness: `harness-missing` when this
  *    build carries no such harness, otherwise `harness-not-allowed`.
  * 3. A problem with the account on every connected runner: `no-runner` when
@@ -190,10 +193,20 @@ const findEntryProblem = (
   const harness = world.harnesses.find((one) => one.id === harnessId);
   const harnessName = harness?.displayName ?? harnessId;
 
+  const connectedIds = new Set(world.connectedRunners.map((runner) => runner.id));
+  const source = world.providers.find((one) => one.id === account.providerId)?.catalogSource;
   if (
     catalog !== undefined &&
     catalog.readAt !== null &&
-    !catalog.models.some((one) => one.slug === entry.model)
+    findModelById(catalog.models, entry.model) === undefined &&
+    !(
+      source?.kind === "harness-probe" &&
+      findSnapshotModel(
+        { snapshots: account.snapshots.filter((one) => connectedIds.has(one.runnerId)) },
+        source.harnessId,
+        entry.model,
+      ) !== undefined
+    )
   ) {
     return {
       reason: "model-left-catalog",
@@ -219,7 +232,6 @@ const findEntryProblem = (
       message: `No machine is connected, so ${accountName} cannot run now. Start a runner.`,
     };
   }
-  const connectedIds = new Set(world.connectedRunners.map((runner) => runner.id));
   const rows = account.readiness.filter(
     (row) => row.harnessId === harnessId && connectedIds.has(row.runnerId),
   );

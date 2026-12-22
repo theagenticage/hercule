@@ -381,7 +381,7 @@ describe("normalizing SDK messages one at a time", () => {
       name: "streams a text block as one assistant_message item",
       messages: [MESSAGE_START, TEXT_START, TEXT_DELTA, TEXT_STOP],
       events: [
-        "turn.started",
+        "turn.started claude-haiku-4-5-20251001",
         `item.started assistant_message ${MESSAGE}#1`,
         'content.delta assistant_text "ready"',
         `item.completed assistant_message ${MESSAGE}#1 completed`,
@@ -391,7 +391,7 @@ describe("normalizing SDK messages one at a time", () => {
       name: "streams a thinking block as reasoning, and does not emit its signature as text",
       messages: [MESSAGE_START, THINKING_START, THINKING_DELTA, SIGNATURE_DELTA, THINKING_STOP],
       events: [
-        "turn.started",
+        "turn.started claude-haiku-4-5-20251001",
         `item.started reasoning ${MESSAGE}#0`,
         'content.delta reasoning_text "The user wants an echo."',
         `item.completed reasoning ${MESSAGE}#0 completed`,
@@ -481,7 +481,7 @@ describe("normalizing SDK messages one at a time", () => {
       name: "does not repeat a streamed block when the complete message arrives",
       messages: [MESSAGE_START, THINKING_START, THINKING_DELTA, THINKING_STOP, ASSISTANT_THINKING],
       events: [
-        "turn.started",
+        "turn.started claude-haiku-4-5-20251001",
         `item.started reasoning ${MESSAGE}#0`,
         'content.delta reasoning_text "The user wants an echo."',
         `item.completed reasoning ${MESSAGE}#0 completed`,
@@ -501,7 +501,7 @@ describe("normalizing SDK messages one at a time", () => {
         ASSISTANT_TEXT,
       ],
       events: [
-        "turn.started",
+        "turn.started claude-haiku-4-5-20251001",
         `item.started assistant_message ${MESSAGE}#1`,
         'content.delta assistant_text "ready"',
         `item.completed assistant_message ${MESSAGE}#1 completed`,
@@ -588,7 +588,7 @@ const TURN = [
 describe("normalizing turns, warnings, and protocol encoding", () => {
   it("normalizes a full turn in order with raw payloads, usage snapshot, and subsequent turn opening", () => {
     expect(normalizeMessages(TURN), "turn event order").toEqual([
-      "turn.started",
+      "turn.started claude-haiku-4-5-20251001",
       `item.started reasoning ${MESSAGE}#0`,
       'content.delta reasoning_text "The user wants an echo."',
       `item.completed reasoning ${MESSAGE}#0 completed`,
@@ -1815,7 +1815,7 @@ describe("subagents", () => {
       ]),
       "opens turn at first assistant message with brief",
     ).toEqual([
-      "turn.started",
+      "turn.started claude-sonnet-4-5",
       `item.started subagent ${AGENT_CALL}`,
       `subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`,
       `turn.started ${SUBAGENT_MODEL} @${SUBAGENT}`,
@@ -1963,7 +1963,7 @@ describe("subagents", () => {
       "concurrent streaming",
     ).toEqual([
       `subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`,
-      "turn.started",
+      "turn.started claude-haiku-4-5-20251001",
       "item.started assistant_message msg_main#0",
       `turn.started claude-haiku-4-5-20251001 @${SUBAGENT}`,
       `item.started user_message id-7 @${SUBAGENT}`,

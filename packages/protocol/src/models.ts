@@ -38,7 +38,15 @@ export type ImageInputCapability = Schema.Schema.Type<typeof ImageInputCapabilit
 
 /** One model a harness offers, and the per-model choices that come with it. */
 export const ModelDescriptor = Schema.Struct({
+  /** The exact model id. It names the same model on every machine and never moves to a newer one. */
   slug: Fact,
+  /**
+   * Other ids the harness takes for this model today, such as `opus` for
+   * `claude-opus-5-6`. An alias can name another model on a machine with an
+   * older harness, and moves when the vendor releases a model, so a session
+   * stores the slug. Absent when the model has none.
+   */
+  aliases: Schema.optionalKey(Schema.Array(Fact).check(Schema.isMaxLength(MAX_FACT_ITEMS))),
   name: Fact,
   isDefault: Schema.optionalKey(Schema.Boolean),
   /** A model the harness no longer lists but still forwards to the API. */

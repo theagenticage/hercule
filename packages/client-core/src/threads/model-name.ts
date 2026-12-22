@@ -3,7 +3,7 @@
  * it. The sidebar's second line and an agent message's meta line both use
  * these functions, so the two never disagree.
  */
-import type { Provider, ProviderAccount } from "@hercule/contract";
+import { findModelById, type Provider, type ProviderAccount } from "@hercule/contract";
 import { buildProviderAccountName } from "../provider-accounts";
 
 /**
@@ -19,7 +19,7 @@ export const findModelName = (
 ): string => {
   for (const snapshot of account?.snapshots ?? []) {
     if (snapshot.harnessId !== harnessId) continue;
-    const model = snapshot.models.find((each) => each.slug === slug);
+    const model = findModelById(snapshot.models, slug);
     if (model !== undefined) return model.name;
   }
   return slug;

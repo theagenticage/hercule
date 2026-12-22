@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
-import { createValidationError, type Validation } from "@hercule/contract";
+import { createValidationError, findModelById, type Validation } from "@hercule/contract";
 import { ATTACHMENTS_CAPABILITY, type ModelDescriptor } from "@hercule/protocol";
 import { PluginHost } from "../plugins";
 import {
@@ -148,8 +148,8 @@ export const findAttachmentRefusal = (
     const modelDescriptor = findRunDescriptor(
       (yield* host.providers()).find((one) => one.id === account?.providerId),
       (yield* host.harnesses()).find((one) => one.id === turn.harnessId),
-      findModels(snapshots, turn.runnerId).find((one) => one.slug === turn.model),
-      Option.getOrUndefined(catalog)?.models.find((one) => one.slug === turn.model),
+      findModelById(findModels(snapshots, turn.runnerId), turn.model),
+      findModelById(Option.getOrUndefined(catalog)?.models ?? [], turn.model),
     );
     return describeAttachmentRefusal(
       {

@@ -75,6 +75,12 @@
  * - the exited Anthropic thread resumes in its home with its native session
  *   id: a stand-in `claude` records its config directory and arguments.
  *
+ * Migration 159 names the exact model on each turn of a Claude Code session,
+ * and replaces a model alias the session stores with the model that last
+ * answered in it. The exited Anthropic thread stores "sonnet" and holds one
+ * turn with a message that names its model, so after the upgrade the thread
+ * and the turn read with that exact model.
+ *
  * Migration 100 creates the Model Profile "Main" holding every account, in the
  * order the accounts were added, with each section still waiting for its
  * account's first Model Catalog read. The stand-in harnesses wait for a gate
@@ -986,6 +992,7 @@ interface SeededSession {
 
 /** A session as the upgraded binary prints it: on a Provider Account, in a harness. */
 interface UpgradedSession extends SeededSession {
+  readonly modelSelection: { readonly model: string };
   readonly providerAccountId: string;
   readonly harnessId: string;
 }
@@ -1424,6 +1431,12 @@ const PROBED_PLAN_LABEL = WORK_IDENTITY.planLabel.toLowerCase();
 /** The native session id of the exited Claude Code thread that the upgraded binary resumes. */
 const RESUMABLE_NATIVE_SESSION_ID = "upgrade-fixture-resumable";
 
+/** The model that answered in that thread, which stores the alias "sonnet". */
+const RESUMABLE_MODEL = "claude-sonnet-4-6";
+
+/** The migration that gives a Claude Code session and its turns the exact model that answered. */
+const EXACT_SESSION_MODELS_MIGRATION = 159;
+
 /**
  * Writes one exited Thread (a session with no Agent and no conversation) on
  * the Provider Account `providerAccountId`, in `harnessId`, into the database
@@ -1439,6 +1452,8 @@ function persistThreadSession(options: {
   readonly permissionProfileId: string;
   readonly title: string;
   readonly nativeSessionId: string | null;
+  /** The exact model Claude Code named on the message it answered with, when it answered. */
+  readonly answeredBy?: string;
 }): string {
   const sessionId = Bun.randomUUIDv7();
   const at = new Date().toISOString();
@@ -1459,6 +1474,25 @@ function persistThreadSession(options: {
         ? {}
         : { harnessRefs: { nativeSessionId: options.nativeSessionId } }),
     },
+    ...(options.answeredBy === undefined
+      ? []
+      : [
+          { _tag: "turn.started", eventId: "turn", sessionId, at, turnId: "turn-1" },
+          {
+            _tag: "item.started",
+            eventId: "answer",
+            sessionId,
+            at,
+            turnId: "turn-1",
+            itemId: "answer",
+            kind: "assistant_message",
+            detail: {},
+            raw: {
+              source: "claude.sdk.message",
+              payload: { type: "assistant", message: { model: options.answeredBy } },
+            },
+          },
+        ]),
     { _tag: "session.exited", eventId: "e-exit", sessionId, at, reason: "stopped" },
   ];
   const database = new Database(join(options.home, "data", "hercule.db"));
@@ -3460,6 +3494,7 @@ describe("upgrading from the previous edge release", () => {
         permissionProfileId: unrestricted.id,
         title: "Claude Code thread to resume",
         nativeSessionId: RESUMABLE_NATIVE_SESSION_ID,
+        answeredBy: RESUMABLE_MODEL,
       });
 
       persistRunnerWithEdgeFacts(home, SEEDED_RUNNER_FACTS);
@@ -4117,6 +4152,24 @@ describe("upgrading from the previous edge release", () => {
           expectJson<UpgradedSession>(await runCli(["session", "read", id, "--json"], upgraded)),
           `session ${id}`,
         ).toMatchObject({ providerAccountId, harnessId, status: "exited" });
+      }
+      // When the edge binary already has migration 159, the fixture's alias
+      // was inserted directly, so nothing replaced it.
+      if (edgeVersion < EXACT_SESSION_MODELS_MIGRATION) {
+        const resumable = expectJson<UpgradedSession>(
+          await runCli(["session", "read", resumableSessionId, "--json"], upgraded),
+        );
+        expect(resumable.modelSelection).toEqual({ model: RESUMABLE_MODEL, options: {} });
+        const transcript = expectJson<{
+          readonly items: ReadonlyArray<{ readonly event: Record<string, unknown> }>;
+        }>(await runCli(["transcript", "read", resumableSessionId, "--json"], upgraded));
+        expect(
+          transcript.items.find(({ event }) => event._tag === "turn.started")?.event.model,
+        ).toBe(RESUMABLE_MODEL);
+      } else {
+        console.log(
+          `Skipping the exact session models fixture: the edge database already ran migration ${String(EXACT_SESSION_MODELS_MIGRATION)}.`,
+        );
       }
       // When the edge binary already has migration 67, the fixture's rows
       // were inserted directly, so nothing counted them.

@@ -11,7 +11,7 @@
  */
 import * as Effect from "effect/Effect";
 import type { ModelDescriptor, ModelSelection, SessionSpec } from "@hercule/protocol";
-import { createValidationError, type Validation } from "@hercule/contract";
+import { createValidationError, findModelById, type Validation } from "@hercule/contract";
 import type { ScopeSettings } from "../settings";
 import type { StoredSession } from "./repository";
 
@@ -32,7 +32,7 @@ export const validateOptions = (
   model: string,
   given: ModelOptions,
 ): Effect.Effect<void, Validation> => {
-  const described = models.find((one) => one.slug === model);
+  const described = findModelById(models, model);
   const issues = Object.entries(given).flatMap(([id, value]) => {
     const at = { path: ["options", id] };
     if (described === undefined) {
