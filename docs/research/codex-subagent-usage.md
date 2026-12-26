@@ -53,10 +53,11 @@ Explicit `thread/resume` on a known child succeeds in both V1 and V2. It replays
 
 A child that has never reported usage emits no replay. The adapter therefore cannot wait indefinitely for a usage notification. A subsequent metadata-only `thread/read` acts as the end of replay: the pinned protocol serializes both requests on the same thread, and the resume handler sends its replay before returning. See [request serialization declarations](https://github.com/openai/codex/blob/rust-v0.154.0/codex-rs/app-server-protocol/src/protocol/common.rs), [resume implementation](https://github.com/openai/codex/blob/rust-v0.154.0/codex-rs/app-server/src/request_processors/thread_processor.rs) and [replay attribution](https://github.com/openai/codex/blob/rust-v0.154.0/codex-rs/app-server/src/request_processors/token_usage_replay.rs).
 
-Two cheaper alternatives do not work:
+**Rechecked 2026-12-26 with Codex 0.171.0 and 0.177.1.** On paginated resumes, `excludeTurns: true` preserves the replay when one is available and avoids the full-history deprecation notice. The adapter checks `historyMode` with a metadata-only read before each resume. On legacy resumes and on forks, excluding turns suppresses restored usage. The adapter keeps turns in those cases, so a paginated fork can still produce the notice.
 
-- `excludeTurns: true` deliberately suppresses restored usage replay.
-- `thread/unsubscribe` after replay removes child notifications from the observing connection. A later parent `followup_task` still starts the child model request, but the adapter no longer receives the child's turn events.
+If a paginated child has no baseline after the post-resume read, the adapter asks `thread/turns/list` for one turn with no items. An empty page establishes zero previous usage. A nonempty page means earlier calls may have been missed. The list request does not serialize with the resume, so the post-resume read still closes the replay.
+
+`thread/unsubscribe` after replay removes child notifications from the observing connection. A later parent `followup_task` still starts the child model request, but the adapter no longer receives the child's turn events.
 
 This fallback loads the historical child. One small V2 child with one turn took 5 ms to attach, increased loaded threads from one to two, and increased app-server RSS from 75,472 KiB to 79,760 KiB. This is an illustrative single-child measurement, not a large-history benchmark. Saving native reports avoids this extra attachment on ordinary later resumes.
 

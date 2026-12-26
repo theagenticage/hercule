@@ -29,7 +29,19 @@ import type {
   ThreadReadParams,
   ThreadReadResponse,
   ThreadResumeParams,
+  ThreadTurnsListParams,
+  ThreadTurnsListResponse,
 } from "./types";
+
+/**
+ * Checks the persisted history mode before resuming. Omitting turns on a
+ * legacy resume or any fork also loses the restored token counts.
+ */
+export const usesPaginatedHistory = (rpc: Rpc, threadId: string) =>
+  Effect.map(
+    rpc.request("thread/read", { threadId, includeTurns: false } satisfies ThreadReadParams),
+    (reply) => (reply as ThreadReadResponse | undefined)?.thread?.historyMode === "paginated",
+  );
 
 /** Bounds discovery work, not the number of subagents a session can run. */
 export const METADATA_DEADLINE = Duration.seconds(5);
@@ -184,6 +196,7 @@ export const makeCodexThreads = (options: {
     };
     if (root) thread.state.model = options.spec.modelSelection.model;
     thread.state.hasMcpGateway = options.hasMcpGateway;
+    thread.state.refreshesMcpTools = options.config?.["features.mcp_tool_list_changed"] === true;
     // A turn is on its way from the moment Codex is asked for it, before its
     // `turn/started` arrives. Only the root takes inputs.
     thread.state.isTurnPending = () =>
@@ -662,9 +675,11 @@ export const makeCodexThreads = (options: {
               discoveries.get(threadId) ??
               (pending.size < MAX_PENDING_THREADS ? createDiscovery(threadId) : undefined);
             if (discovery === undefined) return;
+            const excludeTurns = yield* usesPaginatedHistory(options.rpc, threadId);
+            if (preparation !== work || phase !== "live") return;
             const resumed = yield* options.rpc.request("thread/resume", {
               threadId,
-              excludeTurns: false,
+              excludeTurns,
               ...(options.config === undefined ? {} : { config: options.config }),
             } satisfies ThreadResumeParams);
             if (preparation !== work || phase !== "live") return;
@@ -678,8 +693,20 @@ export const makeCodexThreads = (options: {
             } satisfies ThreadReadParams);
             if (preparation !== work || phase !== "live") return;
             if ((barrier as ThreadReadResponse | undefined)?.thread?.id !== threadId) return;
-            const threadHasTurns = ((resumed as ThreadReadResponse).thread.turns?.length ?? 0) > 0;
-            if (!initializeUsageBaseline(discovery.thread.state, threadHasTurns)) return;
+            const { state } = discovery.thread;
+            // An omitted history cannot distinguish an unused child from one
+            // whose earlier usage Codex failed to replay.
+            let turns: unknown = (resumed as ThreadReadResponse).thread.turns;
+            if (excludeTurns && state.previousTotal === undefined && !state.usageBaselineRequired) {
+              const page = yield* options.rpc.request("thread/turns/list", {
+                threadId,
+                limit: 1,
+                itemsView: "notLoaded",
+              } satisfies ThreadTurnsListParams);
+              if (preparation !== work || phase !== "live") return;
+              turns = (page as ThreadTurnsListResponse | null)?.data;
+            }
+            if (!initializeUsageBaseline(state, !Array.isArray(turns) || turns.length > 0)) return;
             restoreIds.delete(threadId);
           }),
         ),

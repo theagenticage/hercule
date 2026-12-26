@@ -51,8 +51,8 @@ const createDelayedMetadataSession = async () => {
   const repliesByHost: Array<Array<Answered>> = [];
   const adapter = makeCodexAdapter({
     ...scripted.seam,
-    appServer: (command, env) => {
-      const child = scripted.seam.appServer(command, env);
+    appServer: (...args) => {
+      const child = scripted.seam.appServer(...args);
       const replies: Array<Answered> = [];
       repliesByHost.push(replies);
       return {

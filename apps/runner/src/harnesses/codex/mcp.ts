@@ -6,13 +6,12 @@
  * message.
  */
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+import type { ConfigLayer } from "./project";
 import { MCP_GATEWAY_ENTRY_NAME, type AccessMode } from "@hercule/protocol";
 import { SESSION_TOKEN_VARIABLE } from "../../credentials/helper";
 import type { ResolvedMcpServer } from "../index";
-import type { Rpc } from "./rpc";
-import type { ConfigReadParams, JsonValue } from "./types";
+import type { RpcError } from "./rpc";
+import type { JsonValue } from "./types";
 
 /**
  * How Codex asks about a call to a tool of an MCP server, for each Access
@@ -35,33 +34,6 @@ const MCP_TOOL_APPROVAL_MODES: Readonly<Record<AccessMode, "prompt" | "approve">
   auto: "prompt",
   "full-access": "approve",
 };
-
-/**
- * What Hercule reads of a `config/read` reply: every layer of Codex's
- * configuration, with its source and its own settings. `layers` is `null`
- * when Codex was not asked for layers. A layer Codex found but does not use
- * yet, such as a project's `.codex/config.toml` that is not trusted, is
- * listed with its settings all the same.
- *
- * `layers` is never empty in a real reply: Codex 0.171 lists at least its
- * session flags, the user's `config.toml` (with empty settings when the file
- * does not exist) and the system one. An empty list is therefore not "no layer
- * sets anything" but a reply Hercule does not understand.
- */
-const ConfigReadReply = Schema.Struct({
-  layers: Schema.NonEmptyArray(
-    Schema.Struct({
-      name: Schema.Struct({
-        type: Schema.String,
-        file: Schema.optional(Schema.String),
-        dotCodexFolder: Schema.optional(Schema.String),
-      }),
-      config: Schema.Record(Schema.String, Schema.Unknown),
-    }),
-  ),
-});
-
-type ConfigLayer = (typeof ConfigReadReply.Type)["layers"][number];
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -180,8 +152,7 @@ interface McpConfigDecision {
  * Never fails.
  */
 export const decideMcpConfig = (input: {
-  readonly rpc: Rpc;
-  readonly cwd: string | null;
+  readonly readLayers: Effect.Effect<ReadonlyArray<ConfigLayer>, RpcError>;
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
   readonly accessMode: AccessMode;
 }): Effect.Effect<McpConfigDecision> => {
@@ -193,30 +164,21 @@ export const decideMcpConfig = (input: {
   if (input.servers.length === 0) {
     return Effect.succeed({ config: undefined, hasMcpGateway: false, warnings: [] });
   }
-  return Effect.match(
-    input.rpc.request("config/read", {
-      cwd: input.cwd,
-      includeLayers: true,
-    } satisfies ConfigReadParams),
-    {
-      onFailure: (error) => unread(error.message),
-      onSuccess: (reply): McpConfigDecision => {
-        const decoded = Schema.decodeUnknownOption(ConfigReadReply)(reply);
-        if (Option.isNone(decoded)) return unread("its reply to config/read was not understood");
-        const { layers } = decoded.value;
-        const warnings: Array<string> = [];
-        const free: Array<ResolvedMcpServer> = [];
-        for (const server of input.servers) {
-          const taking = findLayerSettingServer(layers, server.name);
-          if (taking === undefined) free.push(server);
-          else warnings.push(buildMcpNameTakenWarning(server.name, taking));
-        }
-        return {
-          config: free.length === 0 ? undefined : buildMcpServerConfig(free, input.accessMode),
-          hasMcpGateway: free.some((server) => server.name === MCP_GATEWAY_ENTRY_NAME),
-          warnings,
-        };
-      },
+  return Effect.match(input.readLayers, {
+    onFailure: (error) => unread(error.message),
+    onSuccess: (layers): McpConfigDecision => {
+      const warnings: Array<string> = [];
+      const free: Array<ResolvedMcpServer> = [];
+      for (const server of input.servers) {
+        const taking = findLayerSettingServer(layers, server.name);
+        if (taking === undefined) free.push(server);
+        else warnings.push(buildMcpNameTakenWarning(server.name, taking));
+      }
+      return {
+        config: free.length === 0 ? undefined : buildMcpServerConfig(free, input.accessMode),
+        hasMcpGateway: free.some((server) => server.name === MCP_GATEWAY_ENTRY_NAME),
+        warnings,
+      };
     },
-  );
+  });
 };

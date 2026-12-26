@@ -145,6 +145,7 @@ export interface Normalizing {
    * sets it; until then it is false.
    */
   hasMcpGateway: boolean;
+  refreshesMcpTools: boolean;
   /** The turn whose oversized plan was already warned about, so a plan that stays too long warns once. */
   oversizedPlanTurnId: string | undefined;
   readonly reasoning: Map<string, ReasoningStream>;
@@ -198,6 +199,7 @@ export const buildNormalizingState = (
   reports,
   isTurnPending: () => false,
   hasMcpGateway: false,
+  refreshesMcpTools: false,
   oversizedPlanTurnId: undefined,
   reasoning: new Map(),
   streamedMessages: new Set(),
@@ -1301,7 +1303,23 @@ const NOTIFICATION_DECISIONS = {
       readRunningTurnId(state, params.turnId),
     ),
   ],
-  warning: buildThreadWarning,
+  warning: (state, params) => {
+    // Codex combines every unstable feature in one warning. A second
+    // feature belongs to the project or the user and must stay visible.
+    if (
+      state.refreshesMcpTools &&
+      /^Under-development features enabled: mcp_tool_list_changed\. Under-development features are incomplete and may behave unpredictably\. To suppress this warning, set `suppress_unstable_features_warning = true` in .+\/config\.toml\.$/u.test(
+        params.message,
+      )
+    ) {
+      state.reports.reportIgnoredMessage(
+        "mcp_tool_list_changed",
+        "Codex reports that mcp_tool_list_changed is under development. The adapter enables it for live MCP tool updates.",
+      );
+      return [];
+    }
+    return buildThreadWarning(state, params);
+  },
   guardianWarning: buildThreadWarning,
   configWarning: (state, params) => [
     buildRuntimeMessage(state, "runtime.warning", buildSummaryText(params), params),

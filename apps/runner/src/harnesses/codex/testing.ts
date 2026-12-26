@@ -41,7 +41,11 @@ export const buildContext = (home: string, cwd: string | null = null): SessionSt
   // The runner resolves this once, at start. A test that depends on it sets
   // its own value.
   herculeTool: { orientation: "", skill: "", claudePluginDir: join(home, "claude-plugin") },
-  recordedFolders: unrecordedFolders,
+  // A scripted app-server may stay open at the end of a test.
+  recordedFolders: {
+    ...unrecordedFolders,
+    make: () => createScratchHome("codex-process"),
+  },
 });
 
 export const SESSION = "0199e0e7-0000-7000-8000-0000000000ff";
@@ -137,6 +141,7 @@ export const MODELS = {
 
 /** One app-server the adapter started, and the command and env it was started with. */
 export interface Spawn {
+  readonly cwd: string;
   readonly command: ReadonlyArray<string>;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly kills: () => number;
@@ -210,6 +215,10 @@ const DEFAULT_ANSWERS: Answers = {
     ],
   }),
   "thread/start": () => ({ thread: { id: THREAD } }),
+  "thread/read": (params) => ({
+    thread: { id: (params as { threadId: string }).threadId, historyMode: "paginated" },
+  }),
+  "thread/turns/list": () => ({ data: [], nextCursor: null, backwardsCursor: null }),
   "thread/resume": () => ({ thread: { id: RESUMED } }),
   "thread/fork": () => ({ thread: { id: FORKED } }),
   "turn/start": () => ({ turn: { id: TURN, items: [], itemsView: "full", status: "inProgress" } }),
@@ -241,7 +250,7 @@ export const buildScriptedSeam = (
   const answered: Array<Answered> = [];
   const replies: Answers = { ...DEFAULT_ANSWERS, ...answers };
   const seam: CodexSeam = {
-    appServer: (command, env) => {
+    appServer: (command, env, cwd) => {
       const out = createLines();
       const err = createLines();
       let kills = 0;
@@ -287,6 +296,7 @@ export const buildScriptedSeam = (
         else push(returned);
       };
       spawns.push({
+        cwd,
         command,
         env,
         kills: () => kills,

@@ -1,14 +1,15 @@
 /**
  * The Codex adapter. It talks to Codex only through app-server connections,
- * and every file an app-server uses lives under the account's own Harness Home
- * directory. Using the developer's own Codex directory would mix Hercule's
+ * and keeps the login and history in the account's Harness Home. Using the
+ * developer's own Codex directory would mix Hercule's
  * sessions with the user's login, skills and memory. A session's skills come
  * from its own library skills folder and the repository skills folders staged
  * for it, never from the user's. A Thread on the
  * local runner is the one session that sees the user's own instructions, and
  * even then nothing is written into the Harness Home's Codex directory.
  */
-import { mkdirSync } from "node:fs";
+import { RecordNotRemoved } from "../../recorded-folders";
+import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -102,6 +103,7 @@ import {
 import { normalize, readApprovalPaths } from "./normalize";
 import {
   makeCodexThreads,
+  usesPaginatedHistory,
   readCodexThreadId,
   type CodexThreads,
   type Park,
@@ -117,6 +119,7 @@ import {
   STANDARD_TIER,
   type AppServer,
 } from "./probe";
+import { buildScratchOverrides, readConfigLayers, readWorktreeConfig } from "./project";
 import { decideMcpConfig } from "./mcp";
 import {
   buildUsageReadings,
@@ -517,12 +520,10 @@ const buildStartMarkHookOverrides = (ctx: HarnessRunnerContext): ReadonlyArray<s
       ];
 
 /**
- * Returns the `-c` argument that gives a Thread's shell commands the user's
- * real `HOME`, or none for any other session and for a Thread whose runner
- * has no `HOME` set.
- *
- * Every Codex process runs with an empty `HOME` of its own (see
- * `prepareEnv`), so that Codex does not find the user's `.agents/skills`.
+ * Keeps command settings and caches across app-server restarts. Only a
+ * Thread with User Material uses the runner user's home for commands.
+ * Codex itself needs a fresh HOME so that it cannot discover skills left
+ * there by a previous session.
  * `shell_environment_policy.set` changes only the environment of the
  * commands Codex runs, not the environment of Codex itself. Under the real
  * `HOME`, a Thread's commands get, as they would under the user's own Codex
@@ -545,10 +546,11 @@ const buildStartMarkHookOverrides = (ctx: HarnessRunnerContext): ReadonlyArray<s
  * `JSON.stringify`, which also escapes any quote or backslash in it.
  */
 const buildThreadHomeOverrides = (ctx: HarnessRunnerContext): ReadonlyArray<string> => {
-  const home = ctx.env["HOME"];
-  return ctx.userMaterial === undefined || home === undefined
-    ? []
-    : ["-c", `shell_environment_policy.set.HOME=${JSON.stringify(home)}`];
+  const home = ctx.userMaterial === undefined ? undefined : ctx.env["HOME"];
+  return [
+    "-c",
+    `shell_environment_policy.set.HOME=${JSON.stringify(home ?? join(ctx.home, "home"))}`,
+  ];
 };
 
 /**
@@ -764,23 +766,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     host.textGeneration?.serverExited();
   };
 
-  /**
-   * Builds the environment for a Codex process, creating the account's
-   * `codex` and `home` directories if they are missing. `CODEX_HOME` alone
-   * does not isolate a session: Codex also reads skills from `.agents/skills`
-   * in the user's home directory, so `HOME` is moved to an empty directory of
-   * the account's own. Every process gets the moved `HOME`, a Thread
-   * included: a Thread's skills come from its library skills folder (see
-   * `setSkillRoots`), and the user's `.agents/skills` would put a second skill
-   * of the same name beside them.
-   *
-   * Only the Codex process itself is isolated this way. A Thread's shell
-   * commands run in the user's real `HOME`, as a Claude Thread's do (see
-   * `buildThreadHomeOverrides`).
-   *
-   * This is done here, not in the shared session context, because a moved
-   * `HOME` breaks Claude's Keychain lookup.
-   */
+  /** Creates the account directories shared by device login and app-server processes. */
   const prepareEnv = (ctx: HarnessRunnerContext): Record<string, string | undefined> => {
     const codexHome = join(ctx.home, "codex");
     const neutral = join(ctx.home, "home");
@@ -802,13 +788,19 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
   };
 
   const startHost = (
+    cwd: string,
+    removeHome: () => void,
     env: Readonly<Record<string, string | undefined>>,
     binary: string,
     sessionId: string | undefined,
     overrides: ReadonlyArray<string>,
     textGeneration: TextGenerationWatch | undefined,
   ): Host => {
-    const child = seam.appServer(buildAppServerCommand(binary, overrides), env);
+    const child = seam.appServer(
+      buildAppServerCommand(binary, overrides),
+      { ...env, HOME: cwd },
+      cwd,
+    );
     // Kept with the lines the codec warns about, so a failed request can say
     // what the app-server complained of.
     const complaints = keepStderrTail(child.stderr);
@@ -865,6 +857,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     // (a child of its own holds it) is waited for only a short while.
     const pumped = Effect.runPromise(host.rpc.pump);
     const handleExit = (): void => {
+      removeHome();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const patience = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, OUTPUT_DRAIN_PATIENCE_MS);
@@ -896,28 +889,45 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     textGeneration?: TextGenerationWatch,
   ): Effect.Effect<Host, HarnessNotInstalled | AdapterFailed> =>
     Effect.gen(function* () {
-      const env = yield* Effect.try({
-        try: () => prepareEnv(ctx),
+      // Codex inspects the process directory before it knows the workspace.
+      // TMPDIR may be in the user's Git checkout. Use the system temporary
+      // directory on both supported platforms, even for probes.
+      const { env, cwd } = yield* Effect.try({
+        try: () => ({
+          env: prepareEnv(ctx),
+          cwd: ctx.recordedFolders.make(realpathSync("/tmp"), "hercule-codex-"),
+        }),
         catch: (error) =>
           buildAdapterFailed(
             `${CODEX_NAME} could not prepare its folders on this runner: ${describeError(error)}`,
           ),
       });
+      const removeHome = () => {
+        try {
+          ctx.recordedFolders.remove(cwd);
+        } catch (error) {
+          // Folder failures are already logged and retried by the runner.
+          if (error instanceof RecordNotRemoved) Effect.runSync(Effect.logWarning(error.message));
+        }
+      };
       return yield* Effect.try({
         try: () =>
           startHost(
+            cwd,
+            removeHome,
             env,
             binary,
             sessionId,
             [...buildApiKeyOverrides(ctx), ...overrides],
             textGeneration,
           ),
-        catch: (error) =>
-          // Codex is spawned with no working directory, so `ENOENT` means the
-          // binary is missing or its interpreter is.
-          isExecutableNotFound(error, { binary, cwd: null })
+        catch: (error) => {
+          const missing = isExecutableNotFound(error, { binary, cwd });
+          removeHome();
+          return missing
             ? buildHarnessNotInstalled(CODEX_NAME)
-            : buildHarnessNotRunnable(CODEX_NAME, describeError(error)),
+            : buildHarnessNotRunnable(CODEX_NAME, describeError(error));
+        },
       });
     });
 
@@ -997,8 +1007,12 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
         // account can read. Without it, Codex starts a login shell per command.
         "-c",
         "features.shell_snapshot=false",
+        ...(spec.workspaceId === null && ctx.cwd !== null ? buildScratchOverrides(ctx.cwd) : []),
         ...buildCompactionOverrides(spec),
         ...buildStartMarkHookOverrides(ctx),
+        // Linux checks bubblewrap before thread/start supplies its sandbox.
+        "-c",
+        `sandbox_mode=${JSON.stringify(ACCESS_MODES[spec.accessMode].sandbox)}`,
         ...buildThreadHomeOverrides(ctx),
       ];
       return Effect.flatMap(openHost(ctx, binary, sessionId, overrides), (host) =>
@@ -1732,7 +1746,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
    * account shares that directory, so a file there would reach assistant
    * sessions and workflow steps too.
    *
-   * The session's MCP servers go in `config`, in all three methods: Codex
+   * Worktree trust and MCP servers go in `config` on all three methods. Codex
    * does not save them with the thread, so a resumed or forked thread has none
    * unless they are sent again. Child threads (subagents) inherit them.
    *
@@ -1743,7 +1757,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
   const buildThreadParams = (
     spec: SessionSpec,
     ctx: SessionStartContext,
-    mcpConfig: Record<string, JsonValue> | undefined,
+    config: Record<string, JsonValue> | undefined,
   ): Pick<
     ThreadStartParams,
     | "cwd"
@@ -1766,8 +1780,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
       ),
       ...(tier === undefined ? {} : { serviceTier: tier }),
       ...ACCESS_MODES[spec.accessMode],
-      // Left out when the thread gets no MCP server.
-      ...(mcpConfig === undefined ? {} : { config: mcpConfig }),
+      ...(config === undefined ? {} : { config }),
     };
   };
 
@@ -1789,7 +1802,13 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     const watch = watchTextGeneration();
     return Effect.acquireUseRelease(
       Effect.mapError(
-        openHost(ctx, ctx.binary, undefined, TEXT_GENERATION_PROCESS_OVERRIDES, watch),
+        openHost(
+          ctx,
+          ctx.binary,
+          undefined,
+          [...TEXT_GENERATION_PROCESS_OVERRIDES, ...buildScratchOverrides(ctx.cwd)],
+          watch,
+        ),
         (error) => error.message,
       ),
       (host) =>
@@ -1847,13 +1866,24 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
             : carried.mode === "resume"
               ? "thread/resume"
               : "thread/fork";
+        const readLayers = yield* Effect.cached(readConfigLayers(host.rpc, ctx.cwd));
         const mcp = yield* decideMcpConfig({
-          rpc: host.rpc,
-          cwd: ctx.cwd,
+          readLayers,
           servers: ctx.mcpServers,
           accessMode: spec.accessMode,
         });
-        const threadParams = buildThreadParams(spec, ctx, mcp.config);
+        const project = yield* Effect.mapError(
+          readWorktreeConfig(host.rpc, readLayers, ctx.cwd, spec),
+          (error) => {
+            releaseHost(host);
+            return buildStartError(host, "Codex could not check project trust", error);
+          },
+        );
+        const threadParams = buildThreadParams(
+          spec,
+          ctx,
+          project === undefined ? mcp.config : { ...mcp.config, ...project.config },
+        );
         const opened = yield* Effect.matchEffect(
           Effect.flatMap(
             carried === undefined
@@ -1861,10 +1891,17 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
                   ...threadParams,
                   ephemeral: false,
                 } satisfies ThreadStartParams)
-              : host.rpc.request(method, {
-                  threadId: carried.nativeSessionId,
-                  ...threadParams,
-                } satisfies ThreadResumeParams & ThreadForkParams),
+              : Effect.flatMap(
+                  carried.mode === "resume"
+                    ? usesPaginatedHistory(host.rpc, carried.nativeSessionId)
+                    : Effect.succeed(false),
+                  (excludeTurns) =>
+                    host.rpc.request(method, {
+                      threadId: carried.nativeSessionId,
+                      ...threadParams,
+                      ...(excludeTurns ? { excludeTurns } : {}),
+                    } satisfies ThreadResumeParams & ThreadForkParams),
+                ),
             readThreadOpenedReply(method),
           ),
           {
@@ -1937,6 +1974,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
         // After `session.started`, so a warning sent during start-up reads as
         // coming after the session began. Nothing can arrive in between: the
         // registration above and this call run without waiting.
+        if (project?.warning !== undefined) warn(host, project.warning);
         for (const warning of mcp.warnings) warn(host, warning);
         // What the user's instructions lost, so the user knows what Codex does not see.
         for (const warning of ctx.userMaterial?.warnings ?? []) warn(host, warning);
