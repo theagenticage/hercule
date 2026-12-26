@@ -56,3 +56,6 @@ export type { GetAccountRateLimitsResponse } from "./generated/v2/GetAccountRate
 export type { AccountRateLimitsUpdatedNotification } from "./generated/v2/AccountRateLimitsUpdatedNotification";
 export type { RateLimitSnapshot } from "./generated/v2/RateLimitSnapshot";
 export type { RateLimitWindow } from "./generated/v2/RateLimitWindow";
+
+export type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
+export type { ThreadTurnsListParams } from "./generated/v2/ThreadTurnsListParams";

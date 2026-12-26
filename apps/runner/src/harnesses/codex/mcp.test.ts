@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import type { AccessMode } from "@hercule/protocol";
 import { SESSION_TOKEN_VARIABLE } from "../../credentials/helper";
+import { readConfigLayers } from "./project";
 import { decideMcpConfig } from "./mcp";
 import type { Rpc, RpcError } from "./rpc";
 
@@ -42,8 +43,7 @@ const decide = async (
   };
   const decision = await Effect.runPromise(
     decideMcpConfig({
-      rpc,
-      cwd: CWD,
+      readLayers: readConfigLayers(rpc, CWD),
       servers: options.servers ?? [GATEWAY],
       accessMode: options.accessMode ?? "approval-required",
     }),

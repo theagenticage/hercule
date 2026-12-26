@@ -112,8 +112,8 @@ const createHomeWithLogin = (): string => {
   return home;
 };
 
-const buildContext = (home: string): SessionStartContext => ({
-  cwd: createScratchDir("cwd"),
+const buildContext = (home: string, cwd = createScratchDir("cwd")): SessionStartContext => ({
+  cwd,
   attachmentsDir: null,
   mcpServers: [],
   editMarks: null,
@@ -138,7 +138,12 @@ const buildContext = (home: string): SessionStartContext => ({
  */
 const renderPrompt = async (ctx: SessionStartContext): Promise<string> => {
   const { seam, spawns, requests } = buildScriptedSeam();
-  await Effect.runPromise(makeCodexAdapter(seam).startSession(SESSION, SPEC, ctx));
+  await Effect.runPromise(
+    makeCodexAdapter(seam).startSession(SESSION, SPEC, {
+      ...ctx,
+      recordedFolders: { ...unrecordedFolders, make: () => createScratchDir("process") },
+    }),
+  );
   const { developerInstructions } = listSentParams(requests, "thread/start")[0] as {
     readonly developerInstructions: string;
   };
@@ -224,23 +229,30 @@ describe.skipIf(binary === undefined)("what a real Codex is shown of the user's 
  * last one started a `skills/list` request of the test's own. The reply is
  * taken out of the app-server's output before the adapter reads it, so the
  * adapter never sees an answer to a request it did not send. Returns the
- * names and paths of the skills the app-server lists for `cwd`.
+ * names and paths of the skills the app-server lists for `cwd`, and the
+ * effort Codex selected when it loaded the project configuration.
  */
 const makeSkillListingAdapter = () => {
   /** The id of the one request the test sends itself, apart from the adapter's ids. */
   const LIST_ID = "test-skills-list";
   let child: AppServerChild | undefined;
+  let reasoningEffort: string | null | undefined;
   let answerList: (frame: unknown) => void = () => undefined;
   const adapter = makeCodexAdapter({
     run: runProcess,
-    appServer: (command, env) => {
-      const spawned = spawnAppServer(command, env);
+    appServer: (...args) => {
+      const spawned = spawnAppServer(...args);
       child = {
         ...spawned,
         stdout: {
           async *[Symbol.asyncIterator]() {
             for await (const line of spawned.stdout) {
-              const frame = JSON.parse(line) as { readonly id?: unknown };
+              const frame = JSON.parse(line) as {
+                readonly id?: unknown;
+                readonly result?: { readonly reasoningEffort?: string | null };
+              };
+              if (frame.result?.reasoningEffort !== undefined)
+                reasoningEffort = frame.result.reasoningEffort;
               if (frame.id === LIST_ID) answerList(frame);
               else yield line;
             }
@@ -259,7 +271,12 @@ const makeSkillListingAdapter = () => {
     const reply = (await listed) as { readonly result: SkillsListResponse };
     return reply.result.data.flatMap((entry) => entry.skills);
   };
-  return { adapter, listSkills };
+  return {
+    adapter,
+    listSkills,
+    readReasoningEffort: () => reasoningEffort,
+    waitForExit: () => child!.exited,
+  };
 };
 
 /** Writes one skill named `name` into the skills directory `dir`. */
@@ -368,7 +385,7 @@ const createHomeWithoutLoginRequirement = (): string => {
   mkdirSync(join(home, "codex"));
   writeFileSync(
     join(home, "codex", "config.toml"),
-    buildFixtureProviderConfig("http://127.0.0.1:9/v1"),
+    'model_reasoning_effort = "low"\n' + buildFixtureProviderConfig("http://127.0.0.1:9/v1"),
   );
   return home;
 };
@@ -431,60 +448,187 @@ const startCommandModel = (command: string) => {
 };
 
 describe.skipIf(binary === undefined)("a real Codex Thread's HOME", () => {
-  it("runs the Thread's commands in the user's HOME, while Codex lists none of the user's skills", async () => {
+  it.each(["user", "neutral"])("isolates skills from %s HOME", async (source) => {
+    const home = createScratchDir("thread-home");
     // A path with a space, quotes and a backslash, which the override must
     // still pass to Codex as one TOML string.
     const userHome = join(createScratchDir("user"), `some "one" 'x' back\\slash`);
-    writeSkill(join(userHome, ".agents", "skills"), "user-only");
+    const commandHome = source === "user" ? userHome : join(home, "home");
+    writeSkill(join(commandHome, ".agents", "skills"), "user-only");
     // Git finds the identity only by expanding `~` in the include under the
     // user's HOME.
-    writeFileSync(join(userHome, ".gitconfig"), "[include]\n\tpath = ~/.gitconfig-identity\n");
-    writeFileSync(join(userHome, ".gitconfig-identity"), "[user]\n\tname = Real User\n");
+    writeFileSync(join(commandHome, ".gitconfig"), "[include]\n\tpath = ~/.gitconfig-identity\n");
+    writeFileSync(join(commandHome, ".gitconfig-identity"), "[user]\n\tname = Real User\n");
     const librarySkillsFolder = createScratchDir("session-skills");
     writeSkill(join(librarySkillsFolder, "skills"), "implement");
     const model = startCommandModel(
       `printf '%s\\n' "$HOME" > seen.txt; git config --global --includes user.name >> seen.txt`,
     );
-    const home = createScratchDir("thread-home");
     mkdirSync(join(home, "codex"));
     writeFileSync(join(home, "codex", "config.toml"), model.config);
-    const { adapter, listSkills } = makeSkillListingAdapter();
+    const { adapter, listSkills, waitForExit } = makeSkillListingAdapter();
     const watch = createFixtureWatch();
     watch.record(adapter.events);
     const { seen } = watch;
     const ctx = buildContext(home);
     const sessionId = "0199e0e7-0000-7000-8000-00000000ff0a";
-    try {
-      await Effect.runPromise(
+    const run = async (carried?: SessionSpec["continue"]) => {
+      const binding = await Effect.runPromise(
         adapter.startSession(
           sessionId,
           {
             ...SESSION_SPEC,
             accessMode: "full-access",
             modelSelection: { model: "gpt-5.4", options: {} },
+            ...(carried === undefined ? {} : { continue: carried }),
           },
           {
             ...ctx,
             env: { ...ctx.env, HOME: userHome, HERCULE_CODEX_FIXTURE_KEY: "dummy-local-key" },
-            userMaterial: NO_USER_MATERIAL,
+            ...(source === "user" ? { userMaterial: NO_USER_MATERIAL } : {}),
             librarySkillsFolder,
           },
         ),
       );
-
       const names = (await listSkills(ctx.cwd!)).map((skill) => skill.name);
       expect(names).toContain("implement");
       expect(names).not.toContain("user-only");
-
+      const output = join(ctx.cwd!, "seen.txt");
+      rmSync(output, { force: true });
+      const before = seen.length;
       await Effect.runPromise(adapter.sendInput(sessionId, { text: "Run the command." }));
       await watch.waitUntil("the command's turn", () =>
-        seen.some((event) => event._tag === "turn.completed"),
+        seen.slice(before).some((event) => event._tag === "turn.completed"),
       );
-      expect(readFileSync(join(ctx.cwd!, "seen.txt"), "utf8")).toBe(`${userHome}\nReal User\n`);
+      expect(readFileSync(output, "utf8")).toBe(`${commandHome}\nReal User\n`);
+      return binding.nativeSessionId;
+    };
+    try {
+      const nativeSessionId = await run();
+      if (source === "neutral") {
+        await Effect.runPromise(adapter.stopSession(sessionId, "stopped"));
+        await waitForExit();
+        await run({ mode: "resume", nativeSessionId });
+      }
     } finally {
       await Effect.runPromise(adapter.stopSession(sessionId, "stopped"));
       await model.stop();
     }
+  });
+});
+
+describe.skipIf(binary === undefined)("project trust in a real Codex app-server", () => {
+  const runGit = (cwd: string, ...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], {
+      cwd,
+      env: { PATH: process.env["PATH"], HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  };
+
+  // The chosen effort in the thread/start reply shows whether Codex actually
+  // loaded the project's config. No model request is needed.
+  const writeProjectConfig = (cwd: string) => {
+    mkdirSync(join(cwd, ".codex"));
+    writeFileSync(join(cwd, ".codex", "config.toml"), 'model_reasoning_effort = "high"');
+  };
+
+  const readEffortAtStart = async (
+    home: string,
+    cwd: string,
+    workspaceId: string | null,
+    accessMode: SessionSpec["accessMode"],
+    userHome?: string,
+  ) => {
+    const { adapter, readReasoningEffort } = makeSkillListingAdapter();
+    const ctx = buildContext(home, cwd);
+    try {
+      await Effect.runPromise(
+        adapter.startSession(
+          SESSION,
+          { ...SPEC, workspaceId, accessMode },
+          {
+            ...ctx,
+            env: { ...ctx.env, HOME: userHome, HERCULE_CODEX_FIXTURE_KEY: "dummy-local-key" },
+          },
+        ),
+      );
+      return readReasoningEffort();
+    } finally {
+      await Effect.runPromise(adapter.stopSession(SESSION, "stopped"));
+    }
+  };
+
+  it("keeps a writable worktree's project trust out of its read-only sibling", async () => {
+    const home = createHomeWithoutLoginRequirement();
+    const repo = createScratchDir("repo");
+    runGit(repo, "init", "--quiet");
+    runGit(
+      repo,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    );
+    const writable = createScratchDir("first");
+    const sibling = createScratchDir("second");
+    for (const checkout of [writable, sibling]) {
+      runGit(repo, "worktree", "add", "--detach", checkout);
+      writeProjectConfig(checkout);
+    }
+    expect(
+      await readEffortAtStart(
+        home,
+        writable,
+        "0199e0e7-0000-7000-8000-00000000000a",
+        "full-access",
+      ),
+    ).toBe("high");
+    const config = join(home, "codex", "config.toml");
+    const initial = readFileSync(config, "utf8");
+    expect(initial).not.toContain(realpathSync(repo));
+    // A previous Codex version may already have trusted the main clone.
+    const main = JSON.stringify(realpathSync(repo));
+    writeFileSync(config, initial + `\n[projects.${main}]\ntrust_level="trusted"\n`);
+    const local = join(sibling, ".codex", "config.toml");
+    writeFileSync(
+      local,
+      readFileSync(local, "utf8") +
+        `\n[projects.${JSON.stringify(realpathSync(sibling))}]\ntrust_level="trusted"\n`,
+    );
+    expect(
+      await readEffortAtStart(
+        home,
+        sibling,
+        "0199e0e7-0000-7000-8000-00000000000b",
+        "approval-required",
+      ),
+    ).toBe("low");
+    writeFileSync(config, initial + `\n[projects.${main}]\ntrust_level="untrusted"\n`);
+    expect(
+      await readEffortAtStart(
+        home,
+        writable,
+        "0199e0e7-0000-7000-8000-00000000000a",
+        "full-access",
+      ),
+    ).toBe("low");
+  });
+
+  it("keeps a session without a workspace from trusting a Git home around its scratch directory", async () => {
+    const home = createHomeWithoutLoginRequirement();
+    const userHome = realpathSync(createScratchDir("git-home"));
+    runGit(userHome, "init", "--quiet");
+    writeProjectConfig(userHome);
+    const cwd = join(userHome, "runner", "scratch", SESSION);
+    mkdirSync(cwd, { recursive: true });
+
+    expect(await readEffortAtStart(home, cwd, null, "full-access", userHome)).toBe("low");
+    expect(readFileSync(join(home, "codex", "config.toml"), "utf8")).not.toContain(userHome);
   });
 });
 
@@ -705,8 +849,8 @@ describe.skipIf(binary === undefined)(
         const nativeNicknames = new Map<string, string>();
         const adapter = makeCodexAdapter({
           run: runProcess,
-          appServer: (command, env) => {
-            const process = spawnAppServer(command, env);
+          appServer: (...args) => {
+            const process = spawnAppServer(...args);
             return {
               ...process,
               stdout: {
@@ -1000,8 +1144,8 @@ describe.skipIf(binary === undefined)("Stop against real Codex subagents", () =>
       appServer:
         target !== "discovering-subtree"
           ? spawnAppServer
-          : (command, env) => {
-              const child = spawnAppServer(command, env);
+          : (...args) => {
+              const child = spawnAppServer(...args);
               const reads = new Set<string | number>();
               let rootId: string | undefined;
               void (async () => {
@@ -1343,8 +1487,8 @@ describe.skipIf(binary === undefined)("a real Codex child's usage after process 
     // with "already has an active writer". A real restart has no old
     // process, so the test waits for each one to exit before it resumes.
     const spawned: Array<AppServerChild> = [];
-    const spawnTracked: AppServerSpawn = (command, env) => {
-      const child = spawnAppServer(command, env);
+    const spawnTracked: AppServerSpawn = (...args) => {
+      const child = spawnAppServer(...args);
       spawned.push(child);
       return child;
     };

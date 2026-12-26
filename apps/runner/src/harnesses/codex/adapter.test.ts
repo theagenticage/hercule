@@ -376,6 +376,10 @@ describe("the home directories a session's app-server gets", () => {
       "-c",
       "check_for_update_on_startup=false",
       ...SHELL_SNAPSHOT_OFF,
+      "-c",
+      'sandbox_mode="read-only"',
+      "-c",
+      `shell_environment_policy.set.HOME=${JSON.stringify(join(home, "home"))}`,
     ]);
 
     const codexHome = join(home, "codex");
@@ -383,7 +387,10 @@ describe("the home directories a session's app-server gets", () => {
     expect(spawn.env["CODEX_HOME"]).toBe(codexHome);
     // Moved, because CODEX_HOME alone does not isolate skills: Codex reads
     // them from `.agents/skills` in the user's own home directory.
-    expect(spawn.env["HOME"]).toBe(neutral);
+    expect(spawn.env["HOME"]).toBe(spawn.cwd);
+    expect(spawn.cwd).not.toBe(neutral);
+    expect(statSync(spawn.cwd).mode & 0o777).toBe(0o700);
+    expect(readdirSync(spawn.cwd)).toEqual([]);
     expect(existsSync(codexHome)).toBe(true);
     expect(existsSync(neutral)).toBe(true);
     expect(statSync(codexHome).mode & 0o777).toBe(0o700);
@@ -394,6 +401,69 @@ describe("the home directories a session's app-server gets", () => {
       expect(spawn.env[key]).toBe(value);
     }
     await started;
+  });
+
+  it("keeps a linked checkout untrusted when managed policy could narrow write access", async () => {
+    const cwd = realpathSync(createScratchHome("checkout"));
+    writeFileSync(join(cwd, ".git"), "gitdir: ../repo/.git/worktrees/checkout");
+    const run = createDriving(
+      {
+        "config/read": () => ({
+          layers: [
+            {
+              name: { type: "project", dotCodexFolder: join(cwd, ".codex") },
+              config: { projects: { [cwd]: { trust_level: "trusted" } } },
+            },
+          ],
+        }),
+        "configRequirements/read": () => ({ requirements: { allowedSandboxModes: ["read-only"] } }),
+      },
+      cwd,
+    );
+    await Effect.runPromise(
+      run.adapter.startSession(
+        SESSION,
+        {
+          ...SPEC,
+          workspaceId: PRIOR,
+          accessMode: "full-access",
+        },
+        { ...run.ctx, mcpServers: [GATEWAY_ENTRY] },
+      ),
+    );
+    expect(listSentParams(run.requests, "config/read")).toHaveLength(1);
+    expect(listSentParams(run.requests, "thread/start")[0]).toMatchObject({
+      config: {
+        projects: { [cwd]: { trust_level: "untrusted" } },
+        "features.mcp_tool_list_changed": true,
+      },
+    });
+    await waitUntil("the managed policy warning", () =>
+      filterByTag(run.seen, "runtime.warning").some(({ message }) =>
+        message.includes("managed requirements"),
+      ),
+    );
+    await Effect.runPromise(run.adapter.stopSession(SESSION, "stopped"));
+  });
+
+  it("isolates concurrent processes and removes only the exited process's home", async () => {
+    const { adapter, ctx, spawns, seen } = createDriving();
+    await Effect.runPromise(
+      adapter.startSession(SESSION, { ...SPEC, accessMode: "full-access" }, ctx),
+    );
+    await Effect.runPromise(adapter.startSession(PRIOR, { ...SPEC, accessMode: "auto" }, ctx));
+    const [first, second] = [spawns[0]!, spawns[1]!];
+    expect(first.command).toContain('sandbox_mode="danger-full-access"');
+    expect(second.command).toContain('sandbox_mode="workspace-write"');
+    expect(first.cwd).not.toBe(second.cwd);
+    first.crash();
+    await waitUntil(
+      "the first process exited",
+      () => filterByTag(seen, "session.exited").length === 1,
+    );
+    expect(existsSync(first.cwd)).toBe(false);
+    expect(existsSync(second.cwd)).toBe(true);
+    await Effect.runPromise(adapter.stopSession(PRIOR, "stopped"));
   });
 
   it("reads the key of an account through a model provider of its own, and keeps it out of the arguments and the Harness Home", async () => {
@@ -466,7 +536,7 @@ describe("the home directories a session's app-server gets", () => {
 
     // The scope matters: in the default scope Codex caps the limit at 90% of
     // the context window, so the limit alone would change nothing.
-    expect(spawns[0]?.command).toEqual([
+    expect(spawns[0]?.command.slice(0, -4)).toEqual([
       ctx.binary,
       "app-server",
       "--strict-config",
@@ -500,7 +570,7 @@ describe("the home directories a session's app-server gets", () => {
     );
     await waitUntil("spawned an app-server", () => spawns.length === 1);
 
-    expect(spawns[0]?.command).toEqual([
+    expect(spawns[0]?.command.slice(0, -4)).toEqual([
       ctx.binary,
       "app-server",
       "--strict-config",
@@ -529,7 +599,7 @@ describe("the home directories a session's app-server gets", () => {
     );
 
     const spawn = spawns[0]!;
-    const overrides = spawn.command.slice(7);
+    const overrides = spawn.command.slice(7, -4);
     expect(overrides).toHaveLength(4);
     expect(overrides[1]).toMatch(/^hooks\.PreToolUse=\[\{matcher="Bash\|apply_patch", hooks=/);
     // One trust entry, for this hook's key: the user's own hooks stay as
@@ -558,7 +628,7 @@ describe("the home directories a session's app-server gets", () => {
           editMarks,
         }),
       );
-      const overrides = spawns[0]!.command.slice(7);
+      const overrides = spawns[0]!.command.slice(7, -4);
       return {
         command: JSON.parse(/command=(".*"), timeout=10/.exec(overrides[1]!)![1]!) as string,
         trustedHash: /trusted_hash="(.*)"/.exec(overrides[3]!)![1],
@@ -619,7 +689,8 @@ describe("the home directories a session's app-server gets", () => {
     const spawn = spawns[0]!;
     // Under the real HOME, Codex would load the user's `.agents/skills` beside
     // the Skill Library's skills of the same name.
-    expect(spawn.env["HOME"]).toBe(join(home, "home"));
+    expect(spawn.env["HOME"]).toBe(spawn.cwd);
+    expect(spawn.cwd).not.toBe("/Users/someone");
     const codexHome = join(home, "codex");
     expect(spawn.env["CODEX_HOME"]).toBe(codexHome);
     // Codex reads an `AGENTS.md` in its home for every session of the
@@ -663,7 +734,9 @@ describe("the home directories a session's app-server gets", () => {
       "-c",
       'shell_environment_policy.set.HOME="/Users/some \\"one\\""',
     ]);
-    expect((await startWith(undefined)).join(" ")).not.toContain("shell_environment_policy");
+    expect((await startWith(undefined)).at(-1)).toMatch(
+      /^shell_environment_policy\.set\.HOME=".*\/home"$/,
+    );
   });
 });
 
@@ -725,6 +798,7 @@ describe("the session's skills from the Skill Library", () => {
       "initialize",
       "account/read",
       "skills/extraRoots/set",
+      "thread/read",
       "thread/resume",
     ]);
     expect(listSentParams(requests, "skills/extraRoots/set")).toEqual([
@@ -837,8 +911,10 @@ describe("a session that cannot start", () => {
   });
 
   it("fails with HarnessNotInstalled when spawning a binary that does not exist fails with ENOENT", async () => {
+    let folder = "";
     const seam: CodexSeam = {
-      appServer: () => {
+      appServer: (_command, _env, cwd) => {
+        folder = cwd;
         throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" });
       },
       run: () => Effect.die("a session must not run a command"),
@@ -851,6 +927,8 @@ describe("a session that cannot start", () => {
     );
 
     expect(refused).toBeInstanceOf(HarnessNotInstalled);
+    expect(folder).toBeTruthy();
+    expect(existsSync(folder)).toBe(false);
   });
 
   it("says Codex is installed but cannot run when ENOENT comes for a binary that exists", async () => {
@@ -981,20 +1059,23 @@ describe("the thread a session gets", () => {
     expect(filterByTag(seen, "session.started")).toHaveLength(1);
   });
 
-  it("continues a native thread by resuming it by id", async () => {
+  it("resumes a paginated thread by id without loading its turns", async () => {
     const { adapter, ctx, requests } = createDriving();
     const spec: SessionSpec = { ...SPEC, continue: { nativeSessionId: PRIOR, mode: "resume" } };
 
     const binding = await Effect.runPromise(adapter.startSession(SESSION, spec, ctx));
 
+    expect(listSentParams(requests, "thread/read")).toEqual([
+      { threadId: PRIOR, includeTurns: false },
+    ]);
     expect(listSentParams(requests, "thread/resume")).toEqual([
-      expect.objectContaining({ threadId: PRIOR }),
+      expect.objectContaining({ threadId: PRIOR, excludeTurns: true }),
     ]);
     expect(listSentParams(requests, "thread/start")).toEqual([]);
     expect(binding.nativeSessionId).toBe(RESUMED);
   });
 
-  it("counts a resumed thread's usage from the restored report Codex sends right after the reply", async () => {
+  it("counts a legacy thread's usage from the restored report Codex sends right after the reply", async () => {
     const buildUsageReport = (
       total: readonly [number, number],
       last: readonly [number, number],
@@ -1022,7 +1103,10 @@ describe("the thread a session gets", () => {
     };
     const restored = buildUsageReport([50_000, 5_000], [8_000, 1_000]);
     const run = createDriving({
-      "thread/resume": () => {
+      "thread/read": () => ({ thread: { id: PRIOR, historyMode: "legacy" } }),
+      "thread/resume": (params) => {
+        // Legacy threads only replay their counters when turns are included.
+        if ((params as { excludeTurns?: boolean }).excludeTurns) return { thread: { id: RESUMED } };
         // Codex sends the restored usage right after the reply. The waiting
         // fiber resumes inside the reply's delivery and registers the
         // session before the reader reaches the next line, so the report is
@@ -1066,6 +1150,8 @@ describe("the thread a session gets", () => {
       expect.objectContaining({ threadId: PRIOR }),
     ]);
     expect(listSentParams(requests, "thread/start")).toEqual([]);
+    // Codex skips the inherited usage report on a fork without turns.
+    expect(listSentParams(requests, "thread/fork")[0]).not.toMatchObject({ excludeTurns: true });
     // The fork is a new thread: using the original thread's id would point
     // the session at the thread it forked from.
     expect(binding.nativeSessionId).toBe(FORKED);
@@ -2466,6 +2552,7 @@ const readSubagentMetadata = (params: unknown) => {
   return {
     thread: {
       id: threadId,
+      historyMode: "paginated",
       parentThreadId: threadId === GRANDCHILD ? CHILD : THREAD,
       model: "child-model",
       agentRole: "reviewer",
@@ -2487,15 +2574,27 @@ const pushNativeTurn = (
 };
 
 /** Holds metadata replies and exposes the actual RPC ids written by the adapter. */
-const createDelayedMetadataSession = async (spec: SessionSpec = SPEC, answers: Answers = {}) => {
-  const run = buildScriptedSeam({ "thread/read": SILENT, ...answers });
+const createDelayedMetadataSession = async (
+  spec: SessionSpec = SPEC,
+  answers: Answers = {},
+  resumingChildren: string[] = [],
+) => {
+  // Reply to the history mode lookup. Hold discovery and replay barriers.
+  const pendingResume = new Set([spec.continue?.nativeSessionId, ...resumingChildren]);
+  const run = buildScriptedSeam({
+    "thread/read": (params) =>
+      pendingResume.has((params as { threadId: string }).threadId)
+        ? readSubagentMetadata(params)
+        : SILENT,
+    ...answers,
+  });
   const metadataIds = new Map<string, string | number>();
   const submittedIds = new Map<string, string | number>();
   const interruptedIds = new Map<string, string | number>();
   const adapter = makeCodexAdapter({
     ...run.seam,
-    appServer: (command, env) => {
-      const child = run.seam.appServer(command, env);
+    appServer: (...args) => {
+      const child = run.seam.appServer(...args);
       return {
         ...child,
         write: (text: string) => {
@@ -2506,7 +2605,9 @@ const createDelayedMetadataSession = async (spec: SessionSpec = SPEC, answers: A
               method: string;
               params: { threadId: string };
             };
-            if (frame.method === "thread/read") metadataIds.set(frame.params.threadId, frame.id);
+            if (frame.method === "thread/resume") pendingResume.delete(frame.params.threadId);
+            if (frame.method === "thread/read" && !pendingResume.has(frame.params.threadId))
+              metadataIds.set(frame.params.threadId, frame.id);
             if (frame.method === "turn/start") submittedIds.set(frame.method, frame.id);
             if (frame.method === "turn/interrupt")
               interruptedIds.set(frame.params.threadId, frame.id);
@@ -3093,7 +3194,10 @@ describe("Codex metadata lookup failures and Stop races", () => {
     "retains resumed ancestry with parent turn %s and stops its subtree when metadata cannot be read",
     async (hasParentTurn) => {
       const run = createDriving({
-        "thread/read": () => buildRefusal("thread metadata unavailable"),
+        "thread/read": (params) =>
+          (params as { threadId: string }).threadId === PRIOR
+            ? { thread: { id: PRIOR, historyMode: "paginated" } }
+            : buildRefusal("thread metadata unavailable"),
       });
       await Effect.runPromise(
         run.adapter.startSession(
@@ -3349,6 +3453,11 @@ const buildResumedChildSpec = (
   },
 });
 
+const createDelayedReplay = () =>
+  createDelayedMetadataSession(buildResumedChildSpec(), { "thread/resume": readSubagentMetadata }, [
+    CHILD,
+  ]);
+
 const pushChildCounterReport = (
   server: Spawn,
   report: ReturnType<typeof buildChildCounterReport>,
@@ -3402,9 +3511,7 @@ describe("restoring Codex subagent counters before continuation", () => {
   });
 
   it("keeps rejected usage replay incomplete instead of treating it as an unused child", async () => {
-    const run = await createDelayedMetadataSession(buildResumedChildSpec(), {
-      "thread/resume": readSubagentMetadata,
-    });
+    const run = await createDelayedReplay();
     const sending = Effect.runPromise(run.adapter.sendInput(SESSION, { text: "continue" }));
     await waitUntil("awaited replay barrier", () => run.metadataIds.has(CHILD));
     const invalid = buildChildCounterReport(300, 10);
@@ -3453,9 +3560,7 @@ describe("restoring Codex subagent counters before continuation", () => {
   });
 
   it("keeps a replayed baseline when the preparation deadline passes before the replay barrier", async () => {
-    const run = await createDelayedMetadataSession(buildResumedChildSpec(), {
-      "thread/resume": readSubagentMetadata,
-    });
+    const run = await createDelayedReplay();
     await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
@@ -3498,7 +3603,9 @@ describe("restoring Codex subagent counters before continuation", () => {
     );
     await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "continue" }));
     expect(listSentParams(run.requests, "thread/resume")).toHaveLength(1);
-    expect(listSentParams(run.requests, "thread/read")).toEqual([]);
+    expect(listSentParams(run.requests, "thread/read")).toEqual([
+      { threadId: THREAD, includeTurns: false },
+    ]);
     pushNativeTurn(run.spawns[0]!, CHILD, "child-turn");
     pushChildCounterReport(run.spawns[0]!, history);
     pushChildCounterReport(run.spawns[0]!, buildChildCounterReport(62000, 6000, 12000, 1000));
@@ -3519,15 +3626,13 @@ describe("restoring Codex subagent counters before continuation", () => {
   });
 
   it("waits for the same-thread read barrier to consume usage replay before root input", async () => {
-    const run = await createDelayedMetadataSession(buildResumedChildSpec(), {
-      "thread/resume": readSubagentMetadata,
-    });
+    const run = await createDelayedReplay();
     const sending = Effect.runPromise(run.adapter.sendInput(SESSION, { text: "continue" }));
     await waitUntil("requested the child replay barrier", () => run.metadataIds.has(CHILD));
     expect(listSentParams(run.requests, "turn/start")).toEqual([]);
     expect(listSentParams(run.requests, "thread/resume")[1]).toEqual({
       threadId: CHILD,
-      excludeTurns: false,
+      excludeTurns: true,
     });
     pushChildCounterReport(run.server, buildChildCounterReport(50000, 5000, 8000, 1000));
     run.releaseMetadata(CHILD);
@@ -3546,8 +3651,24 @@ describe("restoring Codex subagent counters before continuation", () => {
     });
     await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "continue again" }));
     expect(listSentParams(run.requests, "thread/resume")).toHaveLength(2);
-    expect(listSentParams(run.requests, "thread/read")).toHaveLength(1);
+    expect(listSentParams(run.requests, "thread/read")).toHaveLength(3);
     await Effect.runPromise(run.adapter.stopSession(SESSION, "stopped"));
+  });
+
+  it("keeps a legacy child's usage replay when its parent is paginated", async () => {
+    const run = createDriving({
+      "thread/read": (params) => {
+        const { thread } = readSubagentMetadata(params);
+        return thread.id === CHILD ? { thread: { ...thread, historyMode: "legacy" } } : { thread };
+      },
+      "thread/resume": readSubagentMetadata,
+    });
+    await Effect.runPromise(run.adapter.startSession(SESSION, buildResumedChildSpec(), run.ctx));
+    await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "continue" }));
+    const [parent, child] = listSentParams(run.requests, "thread/resume");
+    expect(parent).toMatchObject({ threadId: THREAD, excludeTurns: true });
+    expect(child).toMatchObject({ threadId: CHILD });
+    expect(child).not.toMatchObject({ excludeTurns: true });
   });
 
   it("baselines an unused child at zero when the completed replay contains no usage report", async () => {
@@ -3569,18 +3690,22 @@ describe("restoring Codex subagent counters before continuation", () => {
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
     });
-    expect(listSentParams(run.requests, "thread/read")).toEqual([
-      { threadId: CHILD, includeTurns: false },
+    expect(listSentParams(run.requests, "thread/turns/list")).toEqual([
+      expect.objectContaining({ threadId: CHILD, limit: 1, itemsView: "notLoaded" }),
     ]);
   });
 
-  it("does not baseline a child with turns at zero when the completed replay contains no usage report", async () => {
+  it.each([
+    [
+      "a previous turn",
+      { data: [{ id: "old-turn", status: "completed" }], nextCursor: null, backwardsCursor: null },
+    ],
+    ["an unavailable history", buildRefusal("cannot list turns")],
+  ] as const)("keeps usage incomplete after a missing replay with %s", async (_, page) => {
     const run = createDriving({
-      "thread/resume": (params) => {
-        const metadata = readSubagentMetadata(params);
-        return { thread: { ...metadata.thread, turns: [{ id: "old-turn", status: "completed" }] } };
-      },
+      "thread/resume": readSubagentMetadata,
       "thread/read": readSubagentMetadata,
+      "thread/turns/list": () => page,
     });
     await Effect.runPromise(run.adapter.startSession(SESSION, buildResumedChildSpec(), run.ctx));
     await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "continue" }));
@@ -3935,9 +4060,7 @@ describe("durable Codex Stop ownership", () => {
   });
 
   it("preempts restoration, refuses its waiting input and never retries preparation", async () => {
-    const run = await createDelayedMetadataSession(buildResumedChildSpec(), {
-      "thread/resume": readSubagentMetadata,
-    });
+    const run = await createDelayedReplay();
     const sending = Effect.runPromise(run.adapter.sendInput(SESSION, { text: "before Stop" })).then(
       () => "accepted",
       (error: unknown) => String(error),
@@ -3979,6 +4102,8 @@ describe("restoring only missing child reports", () => {
       ),
     ).toEqual([THREAD, SIBLING]);
     expect(listSentParams(run.requests, "thread/read")).toEqual([
+      { threadId: THREAD, includeTurns: false },
+      { threadId: SIBLING, includeTurns: false },
       { threadId: SIBLING, includeTurns: false },
     ]);
   });
@@ -4915,7 +5040,7 @@ describe("the MCP servers a Codex session is given", () => {
     const [root, child] = listSentParams(resumeRun.requests, "thread/resume");
     expect(child).toEqual({
       threadId: CHILD,
-      excludeTurns: false,
+      excludeTurns: true,
       config: (root as { readonly config: unknown }).config,
     });
 

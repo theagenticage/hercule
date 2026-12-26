@@ -32,6 +32,7 @@ export interface AppServerChild extends RpcChild {
 export type AppServerSpawn = (
   command: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>>,
+  cwd: string,
 ) => AppServerChild;
 
 /**

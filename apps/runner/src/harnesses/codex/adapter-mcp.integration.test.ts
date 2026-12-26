@@ -80,9 +80,9 @@ const createFixture = () => {
     carried?: SessionSpec["continue"],
   ) => {
     const spawned: Array<SpawnedAppServer> = [];
-    const appServer: AppServerSpawn = (command, env) => {
-      const child = spawnAppServer(command, env);
-      const record: SpawnedAppServer = { command, written: [], exited: child.exited };
+    const appServer: AppServerSpawn = (...args) => {
+      const child = spawnAppServer(...args);
+      const record: SpawnedAppServer = { command: args[0], written: [], exited: child.exited };
       spawned.push(record);
       return {
         ...child,
@@ -101,6 +101,7 @@ const createFixture = () => {
         SESSION,
         {
           ...SPEC,
+          workspaceId: "0199e0e7-0000-7000-8000-00000000000b",
           accessMode,
           modelSelection: { model: "gpt-5.4", options: {} },
           ...(carried === undefined ? {} : { continue: carried }),
@@ -253,11 +254,17 @@ describe.skipIf(binary === undefined)("MCP tool calls in a real Codex session", 
     });
   });
 
-  it("runs both calls without asking in full-access", async () => {
+  it("runs both calls in full-access without asking or warning about tool list updates", async () => {
     const { mcp, startRun } = createFixture();
     const run = await startRun("full-access");
     await run.callTool(SEARCH_ISSUES_TOOL);
     await run.callTool(WHOAMI_TOOL);
+    expect(
+      run.seen.filter(
+        (event) =>
+          event._tag === "runtime.warning" && event.message.includes("mcp_tool_list_changed"),
+      ),
+    ).toEqual([]);
     expect(run.listOpened()).toEqual([]);
     expect(mcp.listCalledTools()).toEqual([SEARCH_ISSUES_TOOL, WHOAMI_TOOL]);
   });
@@ -323,6 +330,16 @@ describe.skipIf(binary === undefined)("MCP tool calls in a real Codex session", 
       });
       await second.answer(opened, "allow");
 
+      if (mode === "resume") {
+        expect(
+          second.seen.filter(
+            (event) =>
+              event._tag === "runtime.warning" &&
+              (event.message.includes("Full-history hydration") ||
+                event.message.includes("mcp_tool_list_changed")),
+          ),
+        ).toEqual([]);
+      }
       const after = mcp.requests.slice(requestsBefore);
       expect(after.map((request) => request.method)).toContain("initialize");
       expect(after.every((request) => request.authorization === `Bearer ${TOKEN}`)).toBe(true);

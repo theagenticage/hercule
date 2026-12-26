@@ -6,6 +6,8 @@ Date: 2026-11-20
 
 Accepted by [MCP support (#1207)](https://github.com/theagenticage/hercule/issues/1207). Decided by Rogier in the design review of 2026-11-17, 2026-11-19 and 2026-11-20 and in the grilling of 2026-11-20. Amends [ADR 0013](./0013-agents-operate-hercule-through-the-public-api.md), which kept MCP passthrough in the session spec and carries a dated note. Keeps [ADR 0006](./0006-plugins-request-capabilities-and-register-contributions-in-code.md) (a plugin registers data in the catalog), [ADR 0010](./0010-external-accounts-are-core-owned-connections.md) (a Connection is core-owned) and [ADR 0032](./0032-threads-link-the-users-own-material.md) (the user's own harness settings are not linked). The exploration behind this decision is the [architecture page](https://github.com/theagenticage/hercule/blob/9b9b82a25/docs/design/mcp/index.html) and its research notes, kept at one commit because they are not on `main`.
 
+**Amended 2026-12-26 by Rogier.** Hercule enables Codex's `mcp_tool_list_changed` feature so the session sees changes to the gateway's tool list. When Codex warns only about that feature and Hercule enabled it for the session, the runner logs the warning once. The user has no action to take. Warnings about other features, combined warnings, guardian warnings and warnings from a session where Hercule did not enable the feature stay in the thread.
+
 ## Context
 
 Rogier asked three things when the exploration started (2026-11-17).

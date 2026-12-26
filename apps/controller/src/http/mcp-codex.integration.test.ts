@@ -283,15 +283,19 @@ const withCodexHome = async (
     // A Codex installed with npm is a script that runs `node`, so `node`'s folder
     // is on the path too. Nothing else of the developer's environment is.
     const node = Bun.which("node");
-    const child = spawnAppServer(buildAppServerCommand(codex!), {
-      PATH: [dirname(codex!), ...(node === null ? [] : [dirname(node)]), "/usr/bin", "/bin"].join(
-        ":",
-      ),
-      HOME: root,
-      CODEX_HOME: codexHome,
-      HERCULE_TOKEN: options.sessionToken,
-      HERCULE_CODEX_FIXTURE_KEY: "dummy-local-key",
-    });
+    const child = spawnAppServer(
+      buildAppServerCommand(codex!),
+      {
+        PATH: [dirname(codex!), ...(node === null ? [] : [dirname(node)]), "/usr/bin", "/bin"].join(
+          ":",
+        ),
+        HOME: root,
+        CODEX_HOME: codexHome,
+        HERCULE_TOKEN: options.sessionToken,
+        HERCULE_CODEX_FIXTURE_KEY: "dummy-local-key",
+      },
+      root,
+    );
     spawned.push(child);
     // Read to the end, so a full pipe never holds Codex up.
     void Array.fromAsync(child.stderr);
