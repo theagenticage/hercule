@@ -187,6 +187,12 @@ const quoteAssignment = (name: string, value: string): string =>
  * service manager may hold, for example from `systemctl --user
  * set-environment`, so the process reads its settings from `config.toml`
  * alone, like the unit promises.
+ *
+ * `OOMPolicy=continue` keeps the unit running when the kernel kills one of its
+ * processes because the machine is out of memory. Every session runs inside
+ * this unit, and systemd's default, `stop`, would stop the whole unit, and
+ * every session with it, for one process that is already dead. When the killed
+ * process is Hercule itself, `Restart=always` still starts the unit again.
  */
 export const renderSystemdUnit = (unit: ServiceUnit): string =>
   [
@@ -200,6 +206,7 @@ export const renderSystemdUnit = (unit: ServiceUnit): string =>
     `UnsetEnvironment=${BOOTSTRAP_ENV_VARIABLES.map((variable) => variable.name).join(" ")}`,
     "Restart=always",
     "RestartSec=10",
+    "OOMPolicy=continue",
     "StandardOutput=null",
     `StandardError=append:${escapeSpecifiers(unit.stderrLog)}`,
     "",

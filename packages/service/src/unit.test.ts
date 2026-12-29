@@ -144,6 +144,7 @@ Environment="HERCULE_HOME=/Users/ada/.hercule"
 UnsetEnvironment=HERCULE_DATA_DIR HERCULE_BIND_HOST HERCULE_BIND_PORT HERCULE_LOG_LEVEL HERCULE_TELEMETRY_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_ENDPOINT
 Restart=always
 RestartSec=10
+OOMPolicy=continue
 StandardOutput=null
 StandardError=append:/Users/ada/.hercule/logs/controller.stderr.log
 
