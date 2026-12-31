@@ -1,5 +1,5 @@
 /**
- * The records of the sidebar states specimen (sidebar-states.tsx): eighteen
+ * The records of the sidebar states specimen (sidebar-states.tsx): the
  * scenes that draw the sidebar states the Bureau book never draws, for a
  * check by eye. `node scripts/capture-sidebar-states.ts` captures each scene
  * in both themes.
@@ -261,8 +261,8 @@ const SCENE_1_THREADS: ReadonlyArray<Session> = [
 
 /**
  * payments-api's seven threads, in no workspace: three waiting, two working
- * and two that are neither. Capped, it shows the waiting and the working
- * ones, and "2 more".
+ * and two that are neither. Capped, it shows the waiting ones and the two
+ * that are neither, and "2 more".
  */
 const PAYMENTS_THREADS: ReadonlyArray<Session> = [
   buildSpecimenSession({
@@ -1003,83 +1003,89 @@ const SCENE_DEFAULTS = {
   openSnoozeChoicesOf: null,
 } as const satisfies Omit<SidebarScene, "records" | "path">;
 
+/** The grouping of scenes 1 to 13, which draw the sections of projects. The default is By state. */
+const BY_PROJECT: SidebarPreferencesChange = { "ui.sidebar.grouping": "project" };
+
 /** The scenes, in order: `?scene=1` is the first. */
 export const SIDEBAR_SCENES: ReadonlyArray<SidebarScene> = [
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords(SCENE_1_THREADS),
+    records: buildSceneRecords(SCENE_1_THREADS, BY_PROJECT),
     path: `/threads/${THREAD_IDS.applePay}`,
     unsentThreadIds: [THREAD_IDS.altText],
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords(SCENE_2_THREADS),
+    records: buildSceneRecords(SCENE_2_THREADS, BY_PROJECT),
     path: "/threads/s-playwright-flake",
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords(PAYMENTS_THREADS),
+    records: buildSceneRecords(PAYMENTS_THREADS, BY_PROJECT),
     // One of the five threads the project shows, so the "more" row still
     // counts two hidden threads.
-    path: "/threads/s-refund-webhooks",
+    path: "/threads/s-payout-report",
     pressMore: "2 more",
   },
   {
     ...SCENE_DEFAULTS,
-    records: { ...buildSceneRecords(SCENE_2_THREADS), connections: [FAILED_CONNECTION] },
+    records: {
+      ...buildSceneRecords(SCENE_2_THREADS, BY_PROJECT),
+      connections: [FAILED_CONNECTION],
+    },
     path: "/",
     face: "orchestration",
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords(SCENE_5_THREADS),
+    records: buildSceneRecords(SCENE_5_THREADS, BY_PROJECT),
     path: `/threads/${THREAD_IDS.flakyTest}`,
     openDoneShelf: true,
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords([...RESULT_PAIR, ...SCENE_6_SINGLES]),
+    records: buildSceneRecords([...RESULT_PAIR, ...SCENE_6_SINGLES], BY_PROJECT),
     path: "/threads/s-ideal-notes",
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords([...THREE_DS_GROUP, ...SCENE_7_SINGLES]),
+    records: buildSceneRecords([...THREE_DS_GROUP, ...SCENE_7_SINGLES], BY_PROJECT),
     path: "/threads/s-3ds-lead",
     unfoldGroup: "Fix 3-D Secure checkout for EU cards",
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords([...RESULT_CREW, ...SCENE_8_SINGLES]),
+    records: buildSceneRecords([...RESULT_CREW, ...SCENE_8_SINGLES], BY_PROJECT),
     path: "/threads/s-ideal-notes",
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords([...RESULT_CREW, ...SCENE_8_SINGLES]),
+    records: buildSceneRecords([...RESULT_CREW, ...SCENE_8_SINGLES], BY_PROJECT),
     path: "/threads/s-ideal-notes",
     unfoldGroup: RESULT_GROUP_TITLE,
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords(SCENE_10_THREADS),
+    records: buildSceneRecords(SCENE_10_THREADS, BY_PROJECT),
     path: "/threads/s-cart-totals",
     openDoneShelf: true,
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords([...RESULT_CREW, ...SCENE_8_SINGLES]),
+    records: buildSceneRecords([...RESULT_CREW, ...SCENE_8_SINGLES], BY_PROJECT),
     path: "/threads/s-ideal-notes",
     showCardOf: RESULT_GROUP_TITLE,
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords(SCENE_10_THREADS),
+    records: buildSceneRecords(SCENE_10_THREADS, BY_PROJECT),
     path: "/threads/s-cart-totals",
     openDoneShelf: true,
     unfoldGroup: "Fix 3-D Secure checkout for EU cards",
   },
   {
     ...SCENE_DEFAULTS,
-    records: buildSceneRecords(SCENE_13_THREADS),
+    records: buildSceneRecords(SCENE_13_THREADS, BY_PROJECT),
     path: "/threads/s-ideal-notes",
     unsentThreadIds: [THREAD_IDS.altText],
     unfoldGroup: "Fix 3-D Secure checkout for EU cards",
