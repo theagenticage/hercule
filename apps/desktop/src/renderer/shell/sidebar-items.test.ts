@@ -467,21 +467,8 @@ describe("buildSidebar groups", () => {
       details: { members: [] },
     });
 
-    // Menu shows for idle rows, not for waiting or done rows.
-    const done = { at: at(5), by: "user" } as const;
-    const menuItems = buildItems({
-      threads: [
-        thread("s-idle", 1, { projectId: WEBSHOP_PROJECT.id }),
-        waiting("s-waits", 2, { projectId: WEBSHOP_PROJECT.id }),
-        thread("s-done", 3, { projectId: WEBSHOP_PROJECT.id, done }),
-      ],
-      doneShelfLimit: 10,
-    });
-    expect(findItem(menuItems, rowOf("s-idle"))).toMatchObject({ hasMenu: true });
-    expect(findItem(menuItems, rowOf("s-waits"))).toMatchObject({ hasMenu: false });
-    expect(findItem(menuItems, "done:session:s-done")).not.toHaveProperty("hasMenu");
-
     // Done group row carries threadIds to reopen.
+    const done = { at: at(5), by: "user" } as const;
     const doneGroup = buildItems({
       threads: [lead("s-lead", 1, { done }), partner("s-review", 2, { status: "exited" })],
       doneShelfLimit: 10,
@@ -570,6 +557,22 @@ describe("buildSidebar groups", () => {
   });
 });
 
+describe("buildSidebar with a pinned row", () => {
+  it("lays Pinned out below Waiting on you in both groupings, and names each row's project", () => {
+    const threads = [
+      waiting("s-waits", 1),
+      thread("s-pin", 2, { projectId: WEBSHOP_PROJECT.id, pinnedAt: at(9) }),
+    ];
+    for (const preferences of [BY_STATE, BY_PROJECT]) {
+      const items = buildItems({ threads, preferences });
+      expect(items.slice(2, 4), preferences.grouping).toMatchObject([
+        { kind: "list-header", section: "pinned", label: "Pinned", leading: 8 },
+        { key: rowOf("s-pin"), section: "pinned", projectOnLine: "webshop", leading: 1 },
+      ]);
+    }
+  });
+});
+
 describe("buildSidebar by state", () => {
   it("lays out Waiting, Threads, Working, and Done with projectOnLine and Archive all rules", () => {
     const done = { at: at(9), by: "user" } as const;
@@ -583,7 +586,7 @@ describe("buildSidebar by state", () => {
     expect(items.map(({ kind, key, section, leading }) => [kind, key, section, leading])).toEqual([
       ["waiting-header", "header:waiting", "waiting", 8],
       ["waiting-thread-row", "waiting:thread:s-runbook", "waiting", 1],
-      ["threads-header", "header:threads", "threads", 8],
+      ["list-header", "header:threads", "threads", 8],
       ["group-row", "group:session:s-bun", "threads", 1],
       ["group-row", "group:session:s-keys", "threads", 2],
       ["group-row", "group:session:s-price", "threads", 2],

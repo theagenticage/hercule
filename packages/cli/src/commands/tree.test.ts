@@ -420,6 +420,8 @@ describe("the placeholders a usage line shows", () => {
     "session archive": "<session-id>...",
     "session snooze": "<session-id>...",
     "session unsnooze": "<session-id>...",
+    "session pin": "<session-id>...",
+    "session unpin": "<session-id>...",
     "workspace dispose-many": "<workspace-id>...",
     "ignore-rule create": "<kind>",
     "discussion read": "<discussion-id>",

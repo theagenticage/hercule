@@ -478,6 +478,8 @@ export const Session = Schema.Struct({
    * as snoozed together only when the ids are equal. Opaque.
    */
   snoozeId: Schema.optionalKey(Schema.String),
+  /** When the user pinned the Thread (`session.pin`). Absent while it is not pinned. */
+  pinnedAt: Schema.optionalKey(Timestamp),
   /**
    * The fields this session was spawned with that its harness ignores.
    * Computed from the harness's declared capabilities every time the session
@@ -1288,10 +1290,10 @@ export const SkillsPreviewFilter = Schema.Struct({
 
 export type SkillsPreviewFilter = Schema.Schema.Type<typeof SkillsPreviewFilter>;
 
-/** The most Threads one call of `session.markDone`, `session.reopen` or `session.archive` names. */
+/** The most sessions one call that takes a `SessionIdsInput` names. */
 export const MAX_SESSION_IDS = MAX_PAGE_LIMIT;
 
-/** The payload of `session.markDone`, `session.reopen` and `session.archive`: the Threads to move, in one call. */
+/** The payload of the operations that change several sessions in one call, such as `session.markDone` and `session.pin`: their ids. */
 export const SessionIdsInput = Schema.Struct({
   sessionIds: atMost(Id, MAX_SESSION_IDS).check(Schema.isMinLength(1)),
 });
@@ -1496,6 +1498,23 @@ export const session = HttpApiGroup.make("session")
       payload: SessionIdsInput,
       success: Schema.Struct({}),
       error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
+    }),
+    /**
+     * Pins Threads to the top of the sidebar, as the user. A Thread that is
+     * already pinned keeps its place. All or nothing: `NotFound` for an
+     * unknown id, and `InvalidState` for a session that is not a Thread. Only
+     * the user pins: an agent's token is refused with `Forbidden`.
+     */
+    HttpApiEndpoint.post("pin", "/sessions/pin", {
+      payload: SessionIdsInput,
+      success: Schema.Struct({}),
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    /** Unpins Threads, as the user. It refuses what `pin` refuses, and leaves a Thread that is not pinned as it is. */
+    HttpApiEndpoint.post("unpin", "/sessions/unpin", {
+      payload: SessionIdsInput,
+      success: Schema.Struct({}),
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     HttpApiEndpoint.post("markDone", "/sessions/mark-done", {
       payload: SessionIdsInput,

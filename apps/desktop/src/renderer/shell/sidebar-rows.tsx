@@ -137,7 +137,14 @@ function ThreadLink({
   ...props
 }: Pick<
   ComponentProps<"a">,
-  "className" | "style" | "aria-label" | "aria-describedby" | "children" | "title" | "onKeyDown"
+  | "className"
+  | "style"
+  | "aria-label"
+  | "aria-describedby"
+  | "children"
+  | "title"
+  | "onKeyDown"
+  | "onContextMenu"
 > & {
   readonly sessionId: string;
   readonly seated: boolean;
@@ -223,6 +230,20 @@ function AskText({
   );
 }
 
+/** Opens a row's menu: the row's group key, the session the row opens and the point clicked, in window coordinates. */
+type OpenRowMenu = (groupKey: string, sessionId: string, x: number, y: number) => void;
+
+/** Returns the right-click handler of a row: it calls `onOpenMenu` with the row's group, its session and the point clicked. */
+const buildOpenMenuOnRightClick =
+  (groupKey: string, sessionId: string, onOpenMenu: OpenRowMenu) =>
+  (event: MouseEvent<HTMLElement>): void => {
+    event.preventDefault();
+    const { clientX, clientY } = event;
+    openAfterRelease(event, () => {
+      onOpenMenu(groupKey, sessionId, clientX, clientY);
+    });
+  };
+
 /**
  * Renders a session in Waiting on you: its waiting face, the name of its
  * group (`item.title`) and the question it asks, after the asker's name when
@@ -230,14 +251,17 @@ function AskText({
  * "<title>, waiting on you" and described by the question; the face is
  * hidden, because the name already says the state. It opens the session in
  * the Office's drawer while `officeOpen` is true, because a waiting thread
- * always has a colleague there.
+ * always has a colleague there. A right-click calls `onOpenMenu`, as on a
+ * group's row: in By state this can be the only row the group has.
  */
 export const WaitingThreadRow = memo(function WaitingThreadRow({
   item,
   officeOpen,
+  onOpenMenu,
 }: {
   readonly item: SidebarItemOf<"waiting-thread-row">;
   readonly officeOpen: boolean;
+  readonly onOpenMenu: OpenRowMenu;
 }): JSX.Element {
   const questionId = useId();
   return (
@@ -248,6 +272,7 @@ export const WaitingThreadRow = memo(function WaitingThreadRow({
       className="side-row side-row--wait side-item"
       data-key={item.key}
       style={{ marginTop: item.leading, height: buildItemHeight("waiting-thread-row") }}
+      onContextMenu={buildOpenMenuOnRightClick(item.groupKey, item.sessionId, onOpenMenu)}
       aria-label={`${item.title}, ${describePose("waiting")}`}
       aria-describedby={questionId}
     >
@@ -364,25 +389,25 @@ export const WaitingRunRow = memo(function WaitingRunRow({
 }, areSameData);
 
 /**
- * Renders the heading of the Threads list of the By state grouping: the word
- * "Threads" in a section header's caps, as Waiting on you's heading and the
- * shelves' draw theirs, with no count. It is a label of the same kind as they
- * are, not a project's heading, which names a project in its own words and
- * carries a tile and a `+`.
+ * Renders the heading of Pinned or of the Threads list of the By state
+ * grouping: the word `item.label` in a section header's caps, as Waiting on
+ * you's heading and the shelves' draw theirs, with no count. It is a label of
+ * the same kind as they are, not a project's heading, which names a project in
+ * its own words and carries a tile and a `+`.
  */
-export const ThreadsHeader = memo(function ThreadsHeader({
+export const ListHeader = memo(function ListHeader({
   item,
 }: {
-  readonly item: SidebarItemOf<"threads-header">;
+  readonly item: SidebarItemOf<"list-header">;
 }): JSX.Element {
   return (
     <h3
       className="side-h side-item"
       data-key={item.key}
       tabIndex={-1}
-      style={{ marginTop: item.leading, height: buildItemHeight("threads-header") }}
+      style={{ marginTop: item.leading, height: buildItemHeight("list-header") }}
     >
-      <span>Threads</span>
+      <span>{item.label}</span>
     </h3>
   );
 }, areSameData);
@@ -897,9 +922,7 @@ function GroupRowFrame({
  * - When `item.unsent` is true, a composer of the group holds work the user
  *   has not sent: the row is tinted and a pencil sits before the title.
  * - A right-click on the row calls `onOpenMenu` with the group's key,
- *   `item.openId` and the point clicked, while the session can be marked
- *   unread or the row can be snoozed (`item.hasMenu`). Otherwise the row opens
- *   no menu.
+ *   `item.openId` and the point clicked.
  * - In the Snoozed shelf (`item.wake`), the second line reads when the row
  *   wakes, then its project: "Until news · webshop", "Tomorrow 09:00 ·
  *   webshop".
@@ -938,7 +961,7 @@ export const GroupRow = memo(function GroupRow({
   readonly officeOpen: boolean;
   readonly onMarkDone: (sessionIds: readonly string[]) => void;
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
-  readonly onOpenMenu: (groupKey: string, sessionId: string, x: number, y: number) => void;
+  readonly onOpenMenu: OpenRowMenu;
 }): JSX.Element {
   const { row, unsent } = item;
   const { ask } = row;
@@ -1006,17 +1029,7 @@ export const GroupRow = memo(function GroupRow({
       unread={item.unread}
       officeOpen={officeOpen}
       onToggleGroup={onToggleGroup}
-      onContextMenu={
-        item.hasMenu
-          ? (event) => {
-              event.preventDefault();
-              const { clientX, clientY } = event;
-              openAfterRelease(event, () => {
-                onOpenMenu(row.key, item.openId, clientX, clientY);
-              });
-            }
-          : undefined
-      }
+      onContextMenu={buildOpenMenuOnRightClick(row.key, item.openId, onOpenMenu)}
     />
   );
 }, areSameData);

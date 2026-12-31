@@ -362,20 +362,27 @@ describe("the choices follow the row", () => {
     expect(document.querySelector(".session-menu [data-item='unsnooze']")).not.toBeNull();
   });
 
-  it("clears the menu permanently when no item remains", async () => {
+  it("ends the menu when the row is marked done elsewhere, and does not bring it back on reopen", async () => {
     const { nav, context } = await start((session) => session);
     await openRowMenu(nav, BUN_ROW);
     await pressItem("snooze");
 
+    const { queryKey } = threadAndAgentSessionsQuery(context.controller!.client);
+    const live = context.queryClient.getQueryData(queryKey);
     act(() => {
-      setRequests(context, [approval]);
+      context.queryClient.setQueryData(queryKey, (sessions) =>
+        sessions?.map((session) =>
+          session.id === BUN ? { ...session, done: { at: ANSWERED_AT, by: "user" } } : session,
+        ),
+      );
     });
     await waitFor(() => {
       expect(document.querySelector(".session-menu")).toBeNull();
     });
     act(() => {
-      setRequests(context, []);
+      context.queryClient.setQueryData(queryKey, live);
     });
+    expect(await within(nav).findByRole("link", { name: BUN_ROW })).toBeTruthy();
     expect(document.querySelector(".session-menu")).toBeNull();
   });
 });

@@ -58,6 +58,8 @@
  *   snoozed, until 18:00, until 09:00 tomorrow and until news. Scene 19 has
  *   the shelf folded, scene 20 unfolded, and scene 21 has the row menu of
  *   "Refactor cart totals" open on the Snooze choices.
+ * - Scene 22 is scene 14 with two threads pinned, one that works and is open
+ *   and one that is idle.
  * - Scene 11 is scene 8 with the card of the group of ten on show.
  * - Scene 12 is scene 10 with the group on the Done shelf unfolded: its three
  *   Threads and the Agent session that ended, folded into the "4 quiet" line.
@@ -946,6 +948,18 @@ const SCENE_19_THREADS: ReadonlyArray<Session> = SCENE_14_THREADS.map((session) 
   }
 });
 
+/** Scene 22's threads: scene 14's, with "Refactor cart totals", which works, and "Investigate intermittent 502s..." pinned. */
+const SCENE_22_THREADS: ReadonlyArray<Session> = SCENE_14_THREADS.map((session) => {
+  switch (session.id) {
+    case "s-cart-totals":
+      return { ...session, pinnedAt: buildTimeBefore(20) };
+    case THREAD_IDS.proxy502:
+      return { ...session, pinnedAt: buildTimeBefore(10) };
+    default:
+      return session;
+  }
+});
+
 /**
  * Returns every list the sidebar reads, holding `threads` and every scene's
  * projects, workspaces and runners, and the group worktrees of scenes 6 to 11.
@@ -1138,5 +1152,11 @@ export const SIDEBAR_SCENES: ReadonlyArray<SidebarScene> = [
     records: buildSceneRecords(SCENE_19_THREADS),
     path: "/threads/s-cart-totals",
     openSnoozeChoicesOf: "Refactor cart totals",
+  },
+  // Scene 22: the Pinned section.
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_22_THREADS),
+    path: "/threads/s-cart-totals",
   },
 ];

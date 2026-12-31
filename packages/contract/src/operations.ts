@@ -1134,6 +1134,18 @@ const TABLE = {
     method: "POST",
     path: "/api/v1/sessions/unsnooze",
   },
+  // Pinning changes only where a Thread sits in the user's own sidebar, so it
+  // takes the grant snoozing takes. Only the user may do it.
+  "session.pin": {
+    requires: "session.steer",
+    method: "POST",
+    path: "/api/v1/sessions/pin",
+  },
+  "session.unpin": {
+    requires: "session.steer",
+    method: "POST",
+    path: "/api/v1/sessions/unpin",
+  },
   // Archiving puts Threads away for good. The grant is the one the user
   // holds, but the operation is also refused to every session token, whatever
   // its profile holds, because an agent that archived a Thread could make the

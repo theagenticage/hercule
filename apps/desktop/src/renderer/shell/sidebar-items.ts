@@ -11,7 +11,6 @@
  */
 import {
   DONE_SHELF_STEP,
-  canSnoozeRow,
   findArchiveAllBlockReason,
   selectSidebar,
   type ArchivePlan,
@@ -42,13 +41,14 @@ import { pickProjectTint, type ProjectTint } from "../screens/project-tile";
 import type { ThreadHoverDetails } from "./thread-hover-card";
 
 /**
- * Which section an item belongs to: `waiting`; in the By state grouping
+ * Which section an item belongs to: `waiting`; `pinned`; in the By state grouping
  * `threads` and `working`, the Working shelf; in the By project grouping
  * `project:<id>`, with `none` for the threads in no project; `snoozed`, the
  * Snoozed shelf; and `done`, the Done shelf.
  */
 export type SectionKey =
   | "waiting"
+  | "pinned"
   | "threads"
   | "working"
   | `project:${string}`
@@ -97,8 +97,12 @@ export type SidebarItemContent =
       readonly title: string;
       readonly question: string;
     }
-  /** The heading of the By state grouping's Threads list: a label with no count, because the list is every thread that is not working or done. */
-  | { readonly kind: "threads-header"; readonly key: string }
+  /** The heading of Pinned, and of the By state grouping's Threads list: a label with no count, because the list below it is always whole. */
+  | {
+      readonly kind: "list-header";
+      readonly key: string;
+      readonly label: "Pinned" | "Threads";
+    }
   /** The heading of the Working or the Snoozed shelf, which unfolds and folds the shelf. */
   | {
       readonly kind: "shelf-header";
@@ -145,10 +149,6 @@ export type SidebarItemContent =
        * marked that session unread on this visit.
        */
       readonly unread: boolean;
-      /** Whether the session `openId` can be marked unread, which the row's context menu offers. */
-      readonly canMarkUnread: boolean;
-      /** Whether the row's context menu offers anything: marking unread, or snoozing the row. */
-      readonly hasMenu: boolean;
       /** Set for a row in the Snoozed shelf: its snooze. `null` for any other row. */
       readonly wake: RowSnooze | null;
       /** The time the sidebar was selected at, which a wake time is written against ("Tomorrow 09:00" is relative to it). */
@@ -287,8 +287,8 @@ export type SidebarItemOf<Kind extends SidebarItemKind> = Extract<SidebarItem, {
  * app's group row is 52, so two lines read apart at a glance: 6px of padding
  * above and below, the 13px title on an 18px line, 6px, then the 12px second
  * line on a 16px line. The draft's row and a done group's row are drawn the
- * same way. The headings of the Threads list, the Working shelf and the Done
- * shelf are section headers. A line of an unfolded group, and the "n quiet"
+ * same way. The headings of Pinned, the Threads list, the Working shelf and
+ * the Done shelf are section headers. A line of an unfolded group, and the "n quiet"
  * line, are 32.
  */
 export const ITEM_HEIGHT_PROPERTIES: Readonly<Record<SidebarItemKind, string>> = {
@@ -297,7 +297,7 @@ export const ITEM_HEIGHT_PROPERTIES: Readonly<Record<SidebarItemKind, string>> =
   "waiting-assistant-row": "--side-height-waiting-row",
   "waiting-runs-label": "--side-height-runs-label",
   "waiting-run-row": "--side-height-waiting-row",
-  "threads-header": "--side-height-header",
+  "list-header": "--side-height-header",
   "shelf-header": "--side-height-header",
   "project-header": "--side-height-header",
   "group-row": "--side-height-thread-row",
@@ -626,9 +626,6 @@ const buildGroupContents = (
   const { row, openId, seated, unfolded } = shown;
   const { unsentKeys } = sources;
   const isOpen = row.key === openGroupKey;
-  const canMarkUnread = row.members.some(
-    (member) => member.sessionId === openId && member.canMarkUnread,
-  );
   return [
     {
       kind: "group-row",
@@ -638,8 +635,6 @@ const buildGroupContents = (
       seated,
       receded: row.attention.tier === "working" && !isOpen && !row.unread,
       unread: shown.unread,
-      canMarkUnread,
-      hasMenu: canMarkUnread || canSnoozeRow(row),
       wake: inSnoozedShelf ? row.snooze : null,
       now: sources.now,
       projectOnLine: nameProject ? place.projectName : null,
@@ -713,10 +708,11 @@ const buildDraftContent = (draft: NonNullable<SidebarSources["draft"]>): Sidebar
 });
 
 /**
- * Returns the items of the group rows `shownRows` in the By state grouping,
- * where each row's second line names its project because no heading does.
+ * Returns the items of the group rows `shownRows` of a list that mixes
+ * projects, where each row's second line names its project because no heading
+ * does: the lists of the By state grouping, Pinned and the Snoozed shelf.
  */
-const buildStateGroupContents = (
+const buildMixedGroupContents = (
   shownRows: readonly SidebarRow[],
   view: SidebarView,
   sources: SidebarSources,
@@ -734,6 +730,18 @@ const buildStateGroupContents = (
   );
 
 /**
+ * Returns what Pinned draws, or nothing when no group is pinned: its heading,
+ * then its groups, each followed by its lines while unfolded.
+ */
+const buildPinnedContents = (view: SidebarView, sources: SidebarSources): SidebarItemContent[] =>
+  view.pinned.length === 0
+    ? []
+    : [
+        { kind: "list-header", key: buildHeaderKey("pinned"), label: "Pinned" },
+        ...buildMixedGroupContents(view.pinned, view, sources),
+      ];
+
+/**
  * Returns what the Threads list draws, or nothing when it holds no group and
  * no draft: its heading, then the draft's row while a Draft Thread is open,
  * then its groups, each followed by its lines while unfolded. The list has no
@@ -746,9 +754,9 @@ const buildThreadsContents = (
 ): SidebarItemContent[] => {
   if (threads.rows.length === 0 && !threads.holdsDraft) return [];
   return [
-    { kind: "threads-header", key: buildHeaderKey("threads") },
+    { kind: "list-header", key: buildHeaderKey("threads"), label: "Threads" },
     ...(sources.draft !== null && threads.holdsDraft ? [buildDraftContent(sources.draft)] : []),
-    ...buildStateGroupContents(threads.rows, view, sources),
+    ...buildMixedGroupContents(threads.rows, view, sources),
   ];
 };
 
@@ -772,7 +780,7 @@ const buildWorkingContents = (
           count: working.count,
           open: working.open,
         },
-        ...buildStateGroupContents(working.rows, view, sources),
+        ...buildMixedGroupContents(working.rows, view, sources),
       ];
 
 /**
@@ -796,7 +804,7 @@ const buildSnoozedContents = (
           count: snoozed.count,
           open: snoozed.open,
         },
-        ...buildStateGroupContents(snoozed.rows, view, sources, true),
+        ...buildMixedGroupContents(snoozed.rows, view, sources, true),
       ];
 
 /**
@@ -856,9 +864,9 @@ const buildDoneContents = (doneShelf: DoneShelf, sources: SidebarSources): Sideb
 
 /**
  * Returns the sidebar's items, top to bottom: Waiting on you when a thread,
- * an assistant or a run's session is waiting, then the body of the grouping
- * the user chose, then the Snoozed shelf when a group is snoozed, then the
- * Done shelf when a group is done.
+ * an assistant or a run's session is waiting, then Pinned when a group is
+ * pinned, then the body of the grouping the user chose, then the Snoozed
+ * shelf when a group is snoozed, then the Done shelf when a group is done.
  *
  * - By state: the Threads list, then the Working shelf when a group works.
  * - By project: each project's section, in the order of `view.body.projects`.
@@ -868,6 +876,7 @@ const buildSidebarItems = (view: SidebarView, sources: SidebarSources): readonly
     "waiting",
     buildWaitingContents(view.waiting, sources.waitingRunSessions, sources.expanded.has("waiting")),
   ),
+  ...placeInSection("pinned", buildPinnedContents(view, sources)),
   ...(view.body.grouping === "state"
     ? [
         ...placeInSection("threads", buildThreadsContents(view.body.threads, view, sources)),
@@ -974,7 +983,7 @@ const buildGoMenuEntry = (item: SidebarItem): GoMenuEntry | null => {
     case "waiting-run-row":
     case "waiting-runs-label":
     case "waiting-header":
-    case "threads-header":
+    case "list-header":
     case "shelf-header":
     case "project-header":
     case "group-line":

@@ -746,6 +746,10 @@ _Avoid_: Later, Not urgent, remind me, defer, park
 A Thread the user hides from the sidebar until a chosen time, or until it has news: its agent ends a turn, or it opens a Request (`session.snooze`, `snoozedAt` and `snoozedUntil` on the session). News ends the snooze at once, because the controller clears all three fields (`snoozedAt`, `snoozedUntil`, `snoozeId`) when a turn ends (or the session exits in the middle of one) or a Request opens. News on one session wakes every session snoozed in the same request (`snoozeId`: the id one snooze call shares; sessions with the same id wake together), so a group never stays hidden because one member's news left the group. A chosen time that passes is not cleared; clients treat a snooze whose `snoozedUntil` is past as over. A session with an open Request cannot be snoozed, because the question must not be hidden. Not the retired Signal snooze above. *(Added 2026-12-05, [#1474](https://github.com/theagenticage/hercule/issues/1474).)*
 _Avoid_: Later, remind me, defer, park, mute, hide (a snoozed Thread comes back by itself; Done and Archived do not)
 
+**Pinned (Thread)**:
+A Thread the user keeps in the Pinned section at the top of the desktop sidebar, below Waiting on you (`session.pin`, `session.unpin`, `pinnedAt` on the session). The section is in the order the Threads were pinned, and a pinned Thread stays in it while its agent works. Pinning a row pins every Thread that shares the row. Snooze and Done outrank a pin without removing it: the Thread goes to that shelf, and is back in Pinned when it wakes or is reopened. Only the user pins, and only Threads.
+_Avoid_: favourite, star, bookmark, sticky
+
 **Screener**:
 The shipped, editable workflow that reads one event when a signal kind's rule answers *undecided*, and decides whether it becomes a Signal of that kind, using the guidance the kind declares. Unlike Triage, it sees one event at a time, and it writes no content: the signal's body comes from the plugin.
 _Avoid_: filter, classifier

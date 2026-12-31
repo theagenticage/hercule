@@ -364,6 +364,8 @@ const COMMANDS: Record<string, string> = {
   "session.markUnread": "session mark-unread",
   "session.snooze": "session snooze",
   "session.unsnooze": "session unsnooze",
+  "session.pin": "session pin",
+  "session.unpin": "session unpin",
   "session.markDone": "session done",
   "session.reopen": "session reopen",
   "session.archive": "session archive",
@@ -596,6 +598,8 @@ const USER_ONLY = [
   "session.markUnread",
   "session.snooze",
   "session.unsnooze",
+  "session.pin",
+  "session.unpin",
 ];
 
 /**

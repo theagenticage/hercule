@@ -762,6 +762,14 @@ const TURN_TOO_CLOSE_TO_CREATION =
 const ONLY_THE_USER_SNOOZES_A_SESSION =
   "only the user may snooze a session: it hides the session from the user's sidebar, so a session may not; there is nothing for you to do";
 
+/** The refusal of `session.pin` and `session.unpin` for a caller who is not the user. */
+const ONLY_THE_USER_PINS_A_THREAD =
+  "only the user may pin or unpin a Thread: it arranges the user's own sidebar, so a session may not; there is nothing for you to do";
+
+/** Returns the refusal of `session.pin` and `session.unpin` for the session `id`, which is not a Thread. */
+const describePinRefusal = (id: string, kind: SessionKind): string =>
+  `${id} is not a Thread (its kind is ${kind}), and only a Thread can be pinned. Nothing was changed, so remove that id and try again`;
+
 /** The refusal of `session.snooze` for an `until` that is not in the future. */
 const describeSnoozeNotInTheFuture = (until: string, now: string): string =>
   `${until} is not in the future (it is ${now} now); give a later time, or leave --until off to snooze until the session has news`;
@@ -1404,6 +1412,38 @@ const make = Effect.gen(function* () {
       sessions.one(id),
       Option.match({ onNone: () => Effect.void, onSome: announceSessionChange }),
     );
+
+  /**
+   * Pins or unpins Threads for the user: the whole of `session.pin` and
+   * `session.unpin`, whose docs say what it refuses, writes and announces.
+   */
+  const changePins = (
+    operation: "session.pin" | "session.unpin",
+    input: SessionIdsInput,
+  ): Effect.Effect<
+    Record<string, never>,
+    Unauthenticated | Forbidden | NotFound | InvalidState | SqlError
+  > =>
+    Effect.gen(function* () {
+      yield* requireUserActor(operation, ONLY_THE_USER_PINS_A_THREAD);
+      const stamp = yield* currentStamp;
+      return yield* withTransaction(
+        sql,
+        Effect.gen(function* () {
+          yield* Effect.forEach(input.sessionIds, (id) => readThread(id, describePinRefusal));
+          const pinnedAt = operation === "session.pin" ? yield* nowIso : null;
+          for (const changed of yield* sessions.setPinnedAt(input.sessionIds, pinnedAt)) {
+            yield* audit.append({
+              kind: pinnedAt === null ? "session.unpinned" : "session.pinned",
+              actor: stamp,
+              record: { topic: "session", id: changed.id, conversationId: changed.conversationId },
+              payload: { sessionId: changed.id },
+            });
+          }
+          return {};
+        }),
+      );
+    });
 
   /**
    * Ends the snooze of the session and of every session snoozed with it,
@@ -2696,6 +2736,28 @@ const make = Effect.gen(function* () {
           }),
         );
       }),
+
+    /**
+     * Pins Threads to the top of the user's sidebar, as the user. A Thread
+     * that is already pinned is left as it is, so it keeps its place.
+     * Snoozing a Thread or marking it Done does not unpin it.
+     *
+     * The list is applied all or nothing, in one transaction. It writes one
+     * `session.pinned` audit entry for each Thread it changed, which
+     * announces it.
+     *
+     * Fails with `Forbidden` for a session caller, whatever grants it holds,
+     * with `NotFound` when an id is not a session, and with `InvalidState`
+     * when a session is not a Thread.
+     */
+    pin: (input: SessionIdsInput) => changePins("session.pin", input),
+
+    /**
+     * Unpins Threads, as the user. A Thread that is not pinned is left as it
+     * is. It writes `session.unpinned` audit entries, and otherwise applies
+     * the list and fails as `pin` does.
+     */
+    unpin: (input: SessionIdsInput) => changePins("session.unpin", input),
 
     /**
      * Moves one Thread to another Task, or to a new Task made from it, as the

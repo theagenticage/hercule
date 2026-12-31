@@ -212,6 +212,8 @@ export interface StoredSession {
   readonly snoozedUntil: string | null;
   /** The id of the `session.snooze` call that snoozed the session; `null` while it is not snoozed. */
   readonly snoozeId: string | null;
+  /** When the user pinned the Thread; `null` while it is not pinned. */
+  readonly pinnedAt: string | null;
   /** Whether an input still waits on the session, sent to the runner or not. Computed on read. */
   readonly inputWaiting: boolean;
   /**
@@ -392,6 +394,7 @@ interface SessionRow {
   readonly snoozed_at: string | null;
   readonly snoozed_until: string | null;
   readonly snooze_id: string | null;
+  readonly pinned_at: string | null;
   readonly input_waiting: number;
   readonly conversation_deleted: number;
   /** A JSON array of `{ id, name, leftOut }`, in list order; `id` is the hex of the server's id. */
@@ -414,7 +417,7 @@ const buildColumnList = (): string =>
   "access_mode, native_session_id, model_selection, parent_session_id, status, " +
   "open_requests, usage, usage_process, tool_calls, created_at, started_at, process_started_at, exited_at, exit_reason, " +
   "last_activity_at, crash_guard_armed, done_at, done_by, archived_at, archived_by, reopened_at, " +
-  "last_turn_ended_at, last_turn_state, seen_through_at, snoozed_at, snoozed_until, snooze_id, " +
+  "last_turn_ended_at, last_turn_state, seen_through_at, snoozed_at, snoozed_until, snooze_id, pinned_at, " +
   "EXISTS (SELECT 1 FROM session_inputs WHERE session_inputs.session_id = sessions.id " +
   "AND session_inputs.status = 'queued') AS input_waiting, " +
   "(conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations " +
@@ -441,16 +444,16 @@ const buildColumnList = (): string =>
 export const parseUsage = (column: string | null): StoredTokenUsage | undefined =>
   column === null ? undefined : Schema.decodeUnknownSync(StoredTokenUsage)(JSON.parse(column));
 
-/** A session whose snooze ended: what the service needs to audit and announce it. */
-interface SnoozeEnded {
+/** A session a statement changed: what the service needs to audit and announce the change. */
+interface ChangedSession {
   readonly id: string;
   readonly conversationId: string | null;
 }
 
-const toSnoozeEnded = (row: {
+const toChangedSession = (row: {
   readonly id: Uint8Array;
   readonly conversation_id: Uint8Array | null;
-}): SnoozeEnded => ({
+}): ChangedSession => ({
   id: uuidToString(row.id),
   conversationId: row.conversation_id === null ? null : uuidToString(row.conversation_id),
 });
@@ -510,6 +513,7 @@ const toSession = (row: SessionRow): StoredSession => ({
   snoozedAt: row.snoozed_at,
   snoozedUntil: row.snoozed_until,
   snoozeId: row.snooze_id,
+  pinnedAt: row.pinned_at,
   inputWaiting: row.input_waiting === 1,
   conversationDeleted: row.conversation_deleted === 1,
   disallowedTools:
@@ -2074,14 +2078,14 @@ const make = Effect.gen(function* () {
      */
     unsnooze: (
       sessionIds: ReadonlyArray<string>,
-    ): Effect.Effect<ReadonlyArray<SnoozeEnded>, SqlError> =>
+    ): Effect.Effect<ReadonlyArray<ChangedSession>, SqlError> =>
       Effect.map(
         sql<{ readonly id: Uint8Array; readonly conversation_id: Uint8Array | null }>`
           UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
           WHERE id IN ${sql.in(sessionIds.map(uuidFromString))} AND snoozed_at IS NOT NULL
           RETURNING id, conversation_id
         `,
-        (rows) => rows.map(toSnoozeEnded),
+        (rows) => rows.map(toChangedSession),
       ),
 
     /**
@@ -2090,7 +2094,7 @@ const make = Effect.gen(function* () {
      * Request opened). Returns the sessions it ended the snooze of, the session
      * included, or none when none was snoozed.
      */
-    endSnoozeOnNews: (sessionId: string): Effect.Effect<ReadonlyArray<SnoozeEnded>, SqlError> =>
+    endSnoozeOnNews: (sessionId: string): Effect.Effect<ReadonlyArray<ChangedSession>, SqlError> =>
       Effect.map(
         // This runs on every turn end. A session that is not snoozed has a NULL `snooze_id`,
         // which matches no row, so the usual case costs one read by primary key and no write.
@@ -2099,7 +2103,27 @@ const make = Effect.gen(function* () {
           WHERE snooze_id = (SELECT snooze_id FROM sessions WHERE id = ${uuidFromString(sessionId)})
           RETURNING id, conversation_id
         `,
-        (rows) => rows.map(toSnoozeEnded),
+        (rows) => rows.map(toChangedSession),
+      ),
+
+    /**
+     * Pins the sessions at `at`, or unpins them when `at` is `null`. Returns
+     * the sessions it changed: a session already pinned keeps its time, so it
+     * keeps its place in the sidebar. It checks nothing; the service decides
+     * which sessions may be pinned.
+     */
+    setPinnedAt: (
+      sessionIds: ReadonlyArray<string>,
+      at: string | null,
+    ): Effect.Effect<ReadonlyArray<ChangedSession>, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array; readonly conversation_id: Uint8Array | null }>`
+          UPDATE sessions SET pinned_at = ${at}
+          WHERE id IN ${sql.in(sessionIds.map(uuidFromString))}
+            AND (pinned_at IS NULL) = ${at === null ? 0 : 1}
+          RETURNING id, conversation_id
+        `,
+        (rows) => rows.map(toChangedSession),
       ),
 
     /** Stores the Requests the session's agents are parked on, oldest first. */

@@ -568,4 +568,44 @@ describe("selectSidebar", () => {
       rows: [{ row: { leadId: "a" } }],
     });
   });
+
+  it("keeps pinned groups in Pinned, in the order they were pinned, until they are snoozed or done", () => {
+    const pinned = (minute: number): Partial<Session> => ({ pinnedAt: at(minute) });
+    const listBody = (view: SidebarView): string[] =>
+      view.body.grouping === "state"
+        ? [...leads(view.body.threads.rows), ...leads(view.body.working?.rows ?? [])]
+        : readProjects(view).flatMap((section) => leads(section.rows));
+    const sessions = [
+      thread("newest-pin", 0, pinned(9)),
+      thread("busy", 1, { ...BUSY, ...pinned(7) }),
+      thread("waits", 2, { ...WAITING, ...pinned(8) }),
+      thread("asleep", 3, { ...pinned(1), snoozedAt: at(10), snoozeId: "call-1" }),
+      thread("gone", 4, { ...pinned(2), ...done(10) }),
+      thread("loose", 5),
+    ];
+
+    for (const grouping of ["state", "project"] as const) {
+      const preferences = { ...BY_STATE, grouping, workingOpen: true, snoozedOpen: true };
+      const view = select(sessions, { preferences, doneShelfLimit: 10 });
+      expect(leads(view.pinned), grouping).toEqual(["busy", "waits", "newest-pin"]);
+      expect(listBody(view), grouping).toEqual(["loose"]);
+      expect(leads(view.snoozed!.rows), grouping).toEqual(["asleep"]);
+      expect(leads(view.doneShelf.rows), grouping).toEqual(["gone"]);
+
+      for (const show of ["hideWorking", "needsMe"] as const) {
+        const filtered = select(sessions, { preferences: { ...preferences, show } });
+        expect(leads(filtered.pinned), show).toEqual(["busy", "waits", "newest-pin"]);
+      }
+    }
+
+    // One pinned Thread pins the row it shares, and the earliest pin places it.
+    const shared = { workspaceId: "w-1" };
+    const grouped = select([
+      thread("lead", 0, shared),
+      thread("early", 1, { ...shared, ...pinned(3) }),
+      thread("late", 2, { ...shared, ...pinned(9) }),
+      thread("alone", 3, pinned(5)),
+    ]);
+    expect(leads(grouped.pinned)).toEqual(["lead", "alone"]);
+  });
 });

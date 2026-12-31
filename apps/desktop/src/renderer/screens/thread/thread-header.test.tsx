@@ -290,7 +290,7 @@ describe("Done in the thread header's More", () => {
     await userEvent.click(screen.getByRole("button", { name: "More" }));
     expect(
       screen.getAllByRole("menuitem", { hidden: true }).map((item) => item.textContent),
-    ).toEqual(["Mark done", "Archive…"]);
+    ).toEqual(["Mark done", "Pin", "Archive…"]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Mark done", hidden: true }));
     expect(readDoneMoves(partial.calls)).toEqual([`${MARK_DONE_PATH} ${runbook}`]);
     cleanup();
