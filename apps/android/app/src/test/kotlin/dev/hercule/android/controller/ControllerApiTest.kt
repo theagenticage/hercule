@@ -224,6 +224,19 @@ class ControllerApiTest {
     }
 
     @Test
+    fun `pin and unpin post the session ids`() = runTest {
+        enqueueJson("{}")
+        enqueueJson("{}")
+
+        buildApi().pin(listOf("s1", "s2"))
+        buildApi().unpin(listOf("s1"))
+
+        val requests = listOf(takeRequest(), takeRequest())
+        assertEquals(listOf("POST /api/v1/sessions/pin", "POST /api/v1/sessions/unpin"), requests.map { "${it.method} ${it.target}" })
+        assertEquals(listOf("""{"sessionIds":["s1","s2"]}""", """{"sessionIds":["s1"]}"""), requests.map { it.body?.utf8() })
+    }
+
+    @Test
     fun `archive posts the session ids and returns the sessions it answers`() = runTest {
         enqueueJson("""[${buildSessionJson("s1")}]""")
 

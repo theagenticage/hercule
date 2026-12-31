@@ -130,7 +130,7 @@ class SessionWireTest {
     }
 
     @Test
-    fun `decodes an archived, seen and snoozed Agent session, and leaves those fields null when absent`() {
+    fun `decodes an archived, seen, snoozed and pinned session, and leaves those fields null when absent`() {
         val session = WireJson.decodeFromString<Session>(
             BUSY_THREAD.replace("\"kind\": \"thread\"", "\"kind\": \"agent\"").replace("\"role\": \"upgrade test\"", "\"role\": null").replace(
                 "\"exitedAt\": null,",
@@ -142,6 +142,7 @@ class SessionWireTest {
                 "snoozedAt": "2026-10-12T09:00:00.000Z",
                 "snoozedUntil": "2026-10-13T07:00:00.000Z",
                 "snoozeId": "01928f70-0000-7aaa-8bbb-000000000001",
+                "pinnedAt": "2026-10-12T09:30:00.000Z",
                 """,
             ),
         )
@@ -153,6 +154,7 @@ class SessionWireTest {
         assertEquals(Instant.parse("2026-10-12T09:00:00.000Z"), session.snoozedAt)
         assertEquals(Instant.parse("2026-10-13T07:00:00.000Z"), session.snoozedUntil)
         assertEquals("01928f70-0000-7aaa-8bbb-000000000001", session.snoozeId)
+        assertEquals(Instant.parse("2026-10-12T09:30:00.000Z"), session.pinnedAt)
 
         val plain = WireJson.decodeFromString<Session>(BUSY_THREAD)
         assertNull(plain.archived)
@@ -161,6 +163,7 @@ class SessionWireTest {
         assertNull(plain.snoozedAt)
         assertNull(plain.snoozedUntil)
         assertNull(plain.snoozeId)
+        assertNull(plain.pinnedAt)
     }
 
     @Test

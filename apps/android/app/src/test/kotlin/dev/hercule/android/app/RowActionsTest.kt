@@ -61,6 +61,8 @@ class RowActionsTest {
         markUnread = { record("markUnread", listOf(it)) },
         snooze = { ids, until -> record("snooze", ids, until) },
         unsnooze = { record("unsnooze", it) },
+        pin = { record("pin", it) },
+        unpin = { record("unpin", it) },
         archiveRows = { plan -> CompletableDeferred<ArchiveOutcome>().also { archives += plan to it } },
         readSettings = { readSettings() },
         recommendTimeout = recommendTimeout,
@@ -329,9 +331,23 @@ class RowActionsTest {
     }
 
     @Test
-    fun `a failed Mark as unread, Snooze or Unsnooze says why, with no Undo`() = runTest {
+    fun `Pin and Unpin send every Thread of the row, Done or not, and show nothing when they work`() = runTest {
         val moves = buildMoves()
-        val texts = listOf(RowAction.MarkUnread("s-1"), SnoozeUntil(null), RowAction.Unsnooze).map { change ->
+
+        listOf(RowAction.Pin, RowAction.Unpin).forEach { change ->
+            moves.takeAction(liveRow, change)
+            calls.last().outcome.complete(ChangeOutcome.Worked)
+            runCurrent()
+        }
+
+        assertEquals(listOf("pin" to listOf("s-1", "s-2", "s-3"), "unpin" to listOf("s-1", "s-2", "s-3")), calls.map { it.name to it.sessionIds })
+        assertNull(moves.message.value)
+    }
+
+    @Test
+    fun `a failed Mark as unread, Snooze, Unsnooze, Pin or Unpin says why, with no Undo`() = runTest {
+        val moves = buildMoves()
+        val texts = listOf(RowAction.MarkUnread("s-1"), SnoozeUntil(null), RowAction.Unsnooze, RowAction.Pin, RowAction.Unpin).map { change ->
             moves.takeAction(loneRow, change)
             calls.last().outcome.complete(ChangeOutcome.Failed("The controller is down."))
             runCurrent()
@@ -340,7 +356,7 @@ class RowActionsTest {
         }
 
         assertEquals(
-            listOf("Couldn't mark as unread: The controller is down.", "Couldn't snooze: The controller is down.", "Couldn't unsnooze: The controller is down."),
+            listOf("mark as unread", "snooze", "unsnooze", "pin", "unpin").map { "Couldn't $it: The controller is down." },
             texts,
         )
     }

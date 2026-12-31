@@ -11,6 +11,11 @@ import kotlin.time.Instant
  * unfolded row draws.
  *
  * - Waiting on you shows the first 3 entries of listWaiting. No choice below changes it.
+ * - Pinned, below it in both groupings, holds the groups the user pinned (GroupRow.pinnedAt), the
+ *   one pinned first at the top, so a new pin goes to the bottom and no pinned row moves by
+ *   itself. A pinned group is in no other list of the body, whatever its agents do, and the Show
+ *   choice never hides it. While it waits it is in Waiting on you as well. A pinned group that is
+ *   snoozed or done is on that shelf instead, and comes back to Pinned when it wakes or is reopened.
  * - The By state grouping (the default) follows Waiting on you with one Threads list of every
  *   group that is not done and not working, with no cap: the groups with a result the user has
  *   not seen first, the one that ended a turn last first, then every other group by recencyAt,
@@ -153,9 +158,9 @@ data class ProjectSection(
     /** Whether the user expanded it and the cap would hide some groups, so a "Show fewer" row collapses it again. */
     val canCollapse: Boolean,
     /**
-     * How many counted sessions of the project wait on the user, shown or hidden: the number in
-     * the header's "2 need you". The rows only say it one at a time, so a capped project would
-     * otherwise hide a session that needs the user.
+     * How many counted sessions of the section's groups wait on the user, shown or hidden: the
+     * number in the header's "2 need you". The rows only say it one at a time, so a capped
+     * project would otherwise hide a session that needs the user.
      */
     val waitingCount: Int,
 )
@@ -211,7 +216,7 @@ data class SnoozedShelf(
 )
 
 /**
- * What the Threads tab draws between Waiting on you and the Snoozed shelf, which depends on how
+ * What the Threads tab draws between Pinned and the Snoozed shelf, which depends on how
  * the user groups the rows ([SidebarPreferences.grouping]).
  *
  * Ported from `SidebarBody` in packages/client-core/src/threads/sidebar-sections.ts, with the
@@ -232,8 +237,8 @@ sealed interface SidebarBody {
 }
 
 /**
- * What the Threads tab draws, top to bottom: Waiting on you, the body, the Snoozed shelf, the
- * Done shelf.
+ * What the Threads tab draws, top to bottom: Waiting on you, Pinned, the body, the Snoozed
+ * shelf, the Done shelf.
  *
  * Ported from `SidebarView` in packages/client-core/src/threads/sidebar-sections.ts, without
  * `openGroupKey`.
@@ -241,6 +246,8 @@ sealed interface SidebarBody {
 data class SidebarView(
     /** null when nothing is waiting, because the section is then not drawn. */
     val waiting: WaitingSection?,
+    /** The pinned groups that are neither snoozed nor done, the one pinned first at the top. */
+    val pinned: List<SidebarRow>,
     val body: SidebarBody,
     /** null when the shelf has nothing to draw: no group is snoozed, or needsMe closes the shelf. */
     val snoozed: SnoozedShelf?,
@@ -360,8 +367,8 @@ fun pickOpenId(row: GroupRow, lastOpen: Map<String, String>): String =
 /**
  * Returns what the Threads tab draws for [presentation] under the user's [choices], top to
  * bottom: Waiting on you ([SidebarChoices.waiting] is listWaiting's output, a Done Thread's entry
- * included, because a question never hides), the body, which is the Threads list and the
- * Working shelf or one section per project, the Snoozed shelf and the Done shelf.
+ * included, because a question never hides), the pinned groups, the body, which is the Threads
+ * list and the Working shelf or one section per project, the Snoozed shelf and the Done shelf.
  *
  * Every decision is made here: which rows show, their order, the session a row opens, which
  * lines an unfolded row draws. The screen only lays the result out. A grouping this build does
@@ -384,7 +391,8 @@ fun selectSidebar(presentation: SessionPresentation, choices: SidebarChoices): S
     val needsMe = preferences.show == SidebarShow.NeedsMe
     val (done, live) = presentation.groupRows.partition { it.doneAt != null }
     val (snoozed, awake) = live.partition { isRowSnoozed(it, now) }
-    val shownLive = filterRowsByShow(awake, preferences.show)
+    val (pinned, unpinned) = awake.partition { it.pinnedAt != null }
+    val shownLive = filterRowsByShow(unpinned, preferences.show)
     val shownWaiting = if (expanded.waiting) waiting else waiting.take(WAITING_LIMIT)
     return SidebarView(
         waiting = if (waiting.isEmpty()) {
@@ -392,6 +400,7 @@ fun selectSidebar(presentation: SessionPresentation, choices: SidebarChoices): S
         } else {
             WaitingSection(shownWaiting, waiting.size - shownWaiting.size, expanded.waiting && waiting.size > WAITING_LIMIT)
         },
+        pinned = pinned.sortedWith(compareBy<GroupRow> { it.pinnedAt }.thenBy { it.key }).map(showRow),
         body = if (preferences.grouping == SidebarGrouping.Project) {
             SidebarBody.Project(buildProjectSections(live, shownLive, expanded, showRow))
         } else {

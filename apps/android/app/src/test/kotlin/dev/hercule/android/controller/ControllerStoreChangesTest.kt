@@ -56,7 +56,7 @@ class ControllerStoreChangesTest {
     // Replies to the next reads of session s2, in order, as [listReplies] are.
     private val s2Replies = LinkedBlockingQueue<() -> MockResponse>()
 
-    // Replies to the next change calls (mark done, reopen, unread, snooze, unsnooze, archive), in
+    // Replies to the next change calls (mark done, reopen, unread, snooze, unsnooze, pin, unpin, archive), in
     // order. With none left, a call works.
     private val changeReplies = LinkedBlockingQueue<() -> MockResponse>()
 
@@ -102,7 +102,7 @@ class ControllerStoreChangesTest {
                     when (path.substringAfterLast('/')) {
                         "unread" -> """{"seenThroughAt":"$AT"}"""
                         "snooze" -> """{"snoozedAt":"$AT"}"""
-                        "unsnooze" -> "{}"
+                        "unsnooze", "pin", "unpin" -> "{}"
                         else -> "[]"
                     },
                 )
@@ -384,6 +384,32 @@ class ControllerStoreChangesTest {
     }
 
     @Test
+    fun `a pin shows before the controller answers it, and is undone when it refuses`() = runTest {
+        val call = CountDownLatch(1)
+        changeReplies += held(call) { respondRefusal("Only Threads can be pinned.") }
+        val (store, _) = startStore()
+
+        val outcome = store.pin(listOf("s1"))
+        awaitValue { store.readS1()?.pinnedAt }
+        call.countDown()
+
+        assertEquals(ChangeOutcome.Failed("Only Threads can be pinned."), awaitOutcome(outcome))
+        assertNull(awaitValue { store.readS1()?.takeIf { it.pinnedAt == null } }.pinnedAt)
+    }
+
+    @Test
+    fun `an unpin shows before the controller answers it`() = runTest {
+        s1Json = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"pinnedAt\":\"$AT\",\"lastActivityAt\"")
+        changeReplies += held(CountDownLatch(1)) { respond("{}") }
+        val (store, _) = startStore()
+        assertNotNull(store.readS1()?.pinnedAt)
+
+        store.unpin(listOf("s1"))
+
+        assertNull(awaitValue { store.readS1()?.takeIf { it.pinnedAt == null } }.pinnedAt)
+    }
+
+    @Test
     fun `an archive sends the row's Threads and its workspace's unlisted ones, which leave the list only once it is answered`() = runTest {
         s1Json = DONE_S1_IN_W1_JSON
         val call = CountDownLatch(1)
@@ -493,7 +519,7 @@ class ControllerStoreChangesTest {
     private companion object {
         const val AT = "2026-10-13T09:00:00Z"
         val CONTROLLER_DONE_AT: Instant = Instant.parse("2026-10-13T10:00:00Z")
-        val CHANGE_PATHS = setOf("mark-done", "reopen", "unread", "snooze", "unsnooze", "archive")
+        val CHANGE_PATHS = setOf("mark-done", "reopen", "unread", "snooze", "unsnooze", "pin", "unpin", "archive")
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
         val DONE_S1_JSON = buildSessionJson("s1").markDone()
         val SEEN_S1_JSON = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"$AT\",\"lastActivityAt\"")

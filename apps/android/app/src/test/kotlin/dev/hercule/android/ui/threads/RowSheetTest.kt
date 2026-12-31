@@ -239,7 +239,7 @@ class RowSheetTest {
     fun `a Threads row offers its sheet's actions to TalkBack, and one calls its action`() {
         showThreads()
 
-        assertEquals(listOf("Mark done", "Snooze"), customActionsOf("Read the Stripe v14 changelog").map { it.label })
+        assertEquals(listOf("Mark done", "Pin", "Snooze"), customActionsOf("Read the Stripe v14 changelog").map { it.label })
         takeCustomAction("Read the Stripe v14 changelog", "Mark done")
 
         assertEquals(listOf<Pair<String, RowChange>>("Read the Stripe v14 changelog" to RowAction.MarkDone), taken)
@@ -249,7 +249,7 @@ class RowSheetTest {
     fun `an Office row offers its sheet's actions to TalkBack, and Snooze opens the sheet at the choices with no Back row`() {
         showOffice()
 
-        assertEquals(listOf("Mark done", "Snooze"), customActionsOf("Add iDEAL research").map { it.label })
+        assertEquals(listOf("Mark done", "Pin", "Snooze"), customActionsOf("Add iDEAL research").map { it.label })
         takeCustomAction("Add iDEAL research", "Snooze")
 
         compose.onNodeWithText("Until there's news").assertExists()

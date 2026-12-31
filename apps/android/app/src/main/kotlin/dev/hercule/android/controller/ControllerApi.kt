@@ -304,6 +304,16 @@ class ControllerApi(
         send("POST", buildUrl("sessions/unsnooze"), encode(SessionIdsInput(sessionIds)), JsonObject.serializer())
     }
 
+    /** Pins the Threads [sessionIds] (`session.pin`). */
+    suspend fun pin(sessionIds: List<String>) {
+        send("POST", buildUrl("sessions/pin"), encode(SessionIdsInput(sessionIds)), JsonObject.serializer())
+    }
+
+    /** Unpins the Threads [sessionIds] (`session.unpin`). */
+    suspend fun unpin(sessionIds: List<String>) {
+        send("POST", buildUrl("sessions/unpin"), encode(SessionIdsInput(sessionIds)), JsonObject.serializer())
+    }
+
     /** Archives the Threads [sessionIds] (`session.archive`) and returns them as they now are. */
     suspend fun archive(sessionIds: List<String>): List<Session> =
         send("POST", buildUrl("sessions/archive"), encode(SessionIdsInput(sessionIds)), SESSIONS)

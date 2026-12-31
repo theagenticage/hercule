@@ -249,6 +249,12 @@ data class GroupRow(
      * not say whether the snooze still holds, which depends on the time ([isRowSnoozed]).
      */
     val snooze: RowSnooze?,
+    /**
+     * When the user pinned the row: the earliest `pinnedAt` of its Threads, or null when none is
+     * pinned. Pinning a row pins every Thread of it, and a Thread that joins the group later does
+     * not move the row.
+     */
+    val pinnedAt: Instant?,
     /** The dots after the row's name, or null for a group of one session, which has no dots and does not unfold. */
     val summary: GroupSummary?,
     /** When the group last started, as [SessionGroup.lastStartedAt] says. */
@@ -415,6 +421,7 @@ fun describeGroupRows(
             threadIds = members.filter { it.kind == SessionKind.Thread }.map { it.sessionId },
             doneIds = members.filter { it.kind == SessionKind.Thread && !it.done }.map { it.sessionId },
             snooze = describeRowSnooze(group.sessions.filter(::isCounted)),
+            pinnedAt = group.sessions.mapNotNull { it.pinnedAt }.minOrNull(),
             summary = if (members.size < 2) null else summarizeMembers(members),
             lastStartedAt = group.lastStartedAt,
             doneAt = group.doneAt,

@@ -747,7 +747,7 @@ A Thread the user hides from the sidebar until a chosen time, or until it has ne
 _Avoid_: Later, remind me, defer, park, mute, hide (a snoozed Thread comes back by itself; Done and Archived do not)
 
 **Pinned (Thread)**:
-A Thread the user keeps in the Pinned section at the top of the desktop sidebar, below Waiting on you (`session.pin`, `session.unpin`, `pinnedAt` on the session). The section is in the order the Threads were pinned, and a pinned Thread stays in it while its agent works. Pinning a row pins every Thread that shares the row. Snooze and Done outrank a pin without removing it: the Thread goes to that shelf, and is back in Pinned when it wakes or is reopened. Only the user pins, and only Threads.
+A Thread the user keeps in the Pinned section of the desktop sidebar and of the Android app's Threads tab, below Waiting on you (`session.pin`, `session.unpin`, `pinnedAt` on the session). The section is in the order the Threads were pinned, and a pinned Thread stays in it while its agent works. Pinning a row pins every Thread that shares the row. Snooze and Done outrank a pin without removing it: the Thread goes to that shelf, and is back in Pinned when it wakes or is reopened. Only the user pins, and only Threads.
 _Avoid_: favourite, star, bookmark, sticky
 
 **Screener**:
