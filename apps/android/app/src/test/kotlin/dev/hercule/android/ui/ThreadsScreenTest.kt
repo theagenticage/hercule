@@ -17,7 +17,7 @@ import org.robolectric.annotation.GraphicsMode
  * Done shelf closed, the whole list with it open, and the empty state, which shows the default
  * arrangement. The two whole lists are drawn on a screen tall enough to fit the whole list, 1741
  * and 2498 dp, so that every row is drawn above the tab bar. One more draws the default
- * arrangement, By state, in light only, on a screen 1384 dp tall for the same reason; all three
+ * arrangement, By state, in light only, on a screen 1386 dp tall for the same reason; all three
  * end their list the same distance above the tab bar.
  */
 @RunWith(AndroidJUnit4::class)
@@ -40,7 +40,7 @@ class ThreadsScreenTest {
     fun drawsOpenDoneShelfInOrientExpress() = captureScreen(dark = true) { DrawThreads(buildBookThreadsState(doneOpen = true)) }
 
     @Test
-    @Config(qualifiers = "w390dp-h1384dp-xhdpi")
+    @Config(qualifiers = "w390dp-h1386dp-xhdpi")
     fun drawsThreadsByStateInWhitehaven() = captureScreen(dark = false) { DrawThreads(buildByStateThreadsState()) }
 
     @Test
