@@ -26,6 +26,7 @@ import { EyeIcon } from "../../icons/eye";
 import { MoreIcon } from "../../icons/more";
 import { UndoIcon } from "../../icons/undo";
 import { ArchiveDialog } from "../archive-dialog";
+import { PinItem } from "../pin-item";
 import { SnoozeChoices, SnoozeToggleItem, useSnoozeView } from "../snooze-menu";
 import { usePopoverMenu } from "../use-popover-menu";
 import "./menus.css";
@@ -33,9 +34,11 @@ import "./thread-header.css";
 
 /**
  * Renders the header's More pill for the row `row` of the open thread
- * `session`: a menu with Mark done or Reopen, "Mark as unread", then
- * "Snooze" or "Unsnooze", then "Archive…".
+ * `session`: a menu with Mark done or Reopen, "Pin" or "Unpin", "Mark as
+ * unread", then "Snooze" or "Unsnooze", then "Archive…".
  *
+ * - "Pin" or "Unpin" (`PinItem`) is left out while the row is done, because
+ *   the Done shelf holds it whether it is pinned or not.
  * - "Snooze" opens the choices in the same menu, while the row waits on
  *   nothing and is not done (`row.ask`, `row.doneAt`); a choice snoozes every
  *   counted session of the row (`useSnooze`). "Unsnooze" shows while the row
@@ -117,6 +120,9 @@ export function ThreadMorePill({
               {marksDone ? <CheckIcon size={14} /> : <UndoIcon size={14} />}
               <span>{marksDone ? "Mark done" : "Reopen"}</span>
             </button>
+            {row.doneAt === null ? (
+              <PinItem row={row} itemProps={buildItemProps("pin")} onPress={close} />
+            ) : null}
             {canMarkUnread(presented) ? (
               <button
                 type="button"

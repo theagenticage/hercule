@@ -5,6 +5,7 @@ import { useMarkUnread } from "../app/mark-unread";
 import { useSessionPresentation } from "../app/session-presentation";
 import { useSnooze, useSnoozeNow } from "../app/snooze";
 import { EyeIcon } from "../icons/eye";
+import { PinItem } from "../screens/pin-item";
 import { SnoozeChoices, SnoozeToggleItem, useSnoozeView } from "../screens/snooze-menu";
 import { usePopoverMenu } from "../screens/use-popover-menu";
 import "../screens/thread/menus.css";
@@ -16,8 +17,9 @@ const WINDOW_MARGIN = 8;
 /**
  * Renders a group row's context menu, open, at the point (`x`, `y`) in the
  * window where the user right-clicked the row `groupKey`, which opens the
- * session `sessionId`. It holds, in this order, each only while it applies:
+ * session `sessionId`. It holds, in this order:
  *
+ * - "Pin", or "Unpin" while the row is pinned (`PinItem`);
  * - "Mark as unread", while that session can be marked unread
  *   (`canMarkUnread`): it closes the menu, calls `onClose` and marks the
  *   session unread (`useMarkUnread`), so the row's dot shows at once;
@@ -26,8 +28,8 @@ const WINDOW_MARGIN = 8;
  *   the row (`useSnooze`);
  * - "Unsnooze", while the row is snoozed: it ends the snooze.
  *
- * A row with none of these, or one that is gone, shows no menu and calls
- * `onClose`, so the request to open it ends.
+ * A row that is done, or one that is gone, shows no menu and calls `onClose`,
+ * so the request to open it ends.
  *
  * The menu is a popover, so Esc and a click outside close it; both call
  * `onClose`. If the menu would run past the window's edge, it moves in.
@@ -50,22 +52,19 @@ export function SessionRowMenu({
   const row = groupRows.find((each) => each.key === groupKey);
   // The sidebar's wake clock: a row that wakes while the menu is open stops offering Unsnooze.
   const now = useSnoozeNow(row === undefined ? [] : [row]);
-  const canUnread =
-    row !== undefined && row.doneAt === null && session !== undefined && canMarkUnread(session);
-  const canSnooze = row !== undefined && canSnoozeRow(row);
-  const isOffered = canUnread || canSnooze;
-  // The request to open the menu ends with its last item: a row that offers nothing any more
-  // would otherwise bring the menu back at the old point when it offers something again.
+  const isOffered = row !== undefined && row.doneAt === null;
+  // The request to open the menu ends when the row is done: the menu would
+  // otherwise come back at the old point when the row is reopened.
   useEffect(() => {
     if (!isOffered) onClose();
   }, [isOffered, onClose]);
-  if (row === undefined || !isOffered) return null;
+  if (!isOffered) return null;
   return (
     <Menu
-      session={canUnread ? session : undefined}
+      session={session !== undefined && canMarkUnread(session) ? session : undefined}
       row={row}
       snoozed={isRowSnoozed(row, now)}
-      canSnooze={canSnooze}
+      canSnooze={canSnoozeRow(row)}
       x={x}
       y={y}
       onClose={onClose}
@@ -138,6 +137,14 @@ function Menu({
         />
       ) : (
         <>
+          <PinItem
+            row={row}
+            itemProps={buildItemProps("pin")}
+            onPress={() => {
+              close();
+              onClose();
+            }}
+          />
           {session === undefined ? null : (
             <MarkUnreadItem
               session={session}

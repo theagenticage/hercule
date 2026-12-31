@@ -6926,7 +6926,62 @@ const unsnooze = (
     body: { sessionIds },
   });
 
+/** Pins or unpins Threads over HTTP, as the user unless a token is given. */
+const changePins = (
+  arranged: Arranged,
+  change: "pin" | "unpin",
+  sessionIds: ReadonlyArray<string>,
+  token = arranged.token,
+): Promise<Response> =>
+  send("POST", arranged.harness.base, `/api/v1/sessions/${change}`, {
+    token,
+    body: { sessionIds },
+  });
+
 const TOMORROW = () => new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+describe("session.pin and session.unpin", () => {
+  it("pins and unpins Threads, keeps the time of one already pinned, and refuses the whole list for one bad id", async () => {
+    await withFleet(async (arranged) => {
+      const first = await startIdleSession(arranged, "first");
+      const second = await startIdleSession(arranged, "second");
+      const agentSession = await spawnAgentSession(arranged);
+      const readPin = async (id: string) => (await readSession(arranged, id)).pinnedAt;
+      const readAudit = async (kind: "session.pinned" | "session.unpinned") =>
+        (await arranged.harness.audit(kind)).map((one) => [one.actor, one.payload]);
+
+      const withAgentSession = await changePins(arranged, "pin", [first.id, agentSession.id]);
+      expect(withAgentSession.status).toBe(409);
+      const refusal = await readErrorBody(withAgentSession);
+      expect(refusal.code).toBe("invalid_state");
+      expect(refusal.message).toContain(agentSession.id);
+      const withUnknown = [first.id, "01890a5d-ac96-774b-bcce-b302099a8057"];
+      expect((await changePins(arranged, "pin", withUnknown)).status).toBe(404);
+      expect(await readPin(first.id)).toBeUndefined();
+
+      const pinned = await changePins(arranged, "pin", [first.id]);
+      expect(pinned.status, await pinned.clone().text()).toBe(200);
+      const firstPinnedAt = await readPin(first.id);
+      expect(firstPinnedAt).toBeDefined();
+
+      expect((await changePins(arranged, "pin", [first.id, second.id])).status).toBe(200);
+      expect(await readPin(first.id)).toBe(firstPinnedAt);
+      expect(await readPin(second.id)).toBeDefined();
+      expect(await readAudit("session.pinned")).toEqual([
+        ["user", { sessionId: first.id }],
+        ["user", { sessionId: second.id }],
+      ]);
+
+      // The second unpin finds nothing pinned, so it changes and records nothing.
+      for (let press = 0; press < 2; press += 1) {
+        expect((await changePins(arranged, "unpin", [first.id])).status).toBe(200);
+      }
+      expect(await readPin(first.id)).toBeUndefined();
+      expect(await readPin(second.id)).toBeDefined();
+      expect(await readAudit("session.unpinned")).toEqual([["user", { sessionId: first.id }]]);
+    });
+  });
+});
 
 describe("session.snooze and session.unsnooze", () => {
   const isSnoozed = async (arranged: Arranged, id: string): Promise<boolean> =>
@@ -7094,7 +7149,7 @@ describe("session.markSeen", () => {
       ).toBe(404);
       expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
 
-      // 2. Session tokens are refused on markUnread, snooze, unsnooze, and markSeen even with grants.
+      // 2. Session tokens are refused on markUnread, snooze, unsnooze, pin, unpin, and markSeen even with grants.
       const steerer = await spawnThreadWithGrants(arranged, "steerer", [
         "session.steer",
         "session.read",
@@ -7103,6 +7158,8 @@ describe("session.markSeen", () => {
         await markUnread(arranged, thread.id, steerer.token),
         await snooze(arranged, [thread.id], undefined, steerer.token),
         await unsnooze(arranged, [thread.id], steerer.token),
+        await changePins(arranged, "pin", [thread.id], steerer.token),
+        await changePins(arranged, "unpin", [thread.id], steerer.token),
         await markSeen(arranged, thread.id, thread.createdAt, steerer.token),
       ]) {
         expect(refused.status).toBe(403);

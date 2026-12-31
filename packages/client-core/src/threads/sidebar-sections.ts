@@ -5,6 +5,13 @@
  *
  * - Waiting on you shows the first 3 entries of `listWaiting`. No choice
  *   below changes it.
+ * - Pinned, below it in both groupings, holds the groups the user pinned
+ *   (`GroupRow.pinnedAt`), the one pinned first at the top, so a new pin goes
+ *   to the bottom and no pinned row moves by itself. A pinned group is in no
+ *   other list of the body, whatever its agents do, and the Show choice never
+ *   hides it. While it waits it is in Waiting on you as well. A pinned group
+ *   that is snoozed or done is on that shelf instead, and comes back to
+ *   Pinned when it wakes or is reopened.
  * - The By state grouping (the default) follows Waiting on you with one
  *   Threads list of every group that is not done and not working, with no
  *   cap: the groups with a result the user has not seen first, the one that
@@ -173,8 +180,8 @@ export interface ProjectSection {
   /** Whether the user expanded it and the cap would hide some groups, so a "Show fewer" row collapses it again. */
   readonly canCollapse: boolean;
   /**
-   * How many counted sessions of the project wait on the user, shown or
-   * hidden: the number in the header's "2 need you". The rows only say it one
+   * How many counted sessions of the section's groups wait on the user, shown
+   * or hidden: the number in the header's "2 need you". The rows only say it one
    * at a time, so a capped project would otherwise hide a session that needs
    * the user.
    */
@@ -233,7 +240,7 @@ export interface SnoozedShelf {
 }
 
 /**
- * What the sidebar draws between Waiting on you and the Snoozed shelf, which
+ * What the sidebar draws between Pinned and the Snoozed shelf, which
  * depends on how the user groups the rows (`SidebarPreferences.grouping`).
  */
 export type SidebarBody =
@@ -249,10 +256,12 @@ export type SidebarBody =
       readonly projects: readonly ProjectSection[];
     };
 
-/** What the sidebar draws, top to bottom: Waiting on you, the body, the Snoozed shelf, the Done shelf. */
+/** What the sidebar draws, top to bottom: Waiting on you, Pinned, the body, the Snoozed shelf, the Done shelf. */
 export interface SidebarView {
   /** `null` when nothing is waiting, because the section is then not drawn. */
   readonly waiting: WaitingSection | null;
+  /** The pinned groups that are neither snoozed nor done, the one pinned first at the top. */
+  readonly pinned: readonly SidebarRow[];
   readonly body: SidebarBody;
   /** `null` when the shelf has nothing to draw: no group is snoozed, or `needsMe` closes the shelf and the open row is not in it. */
   readonly snoozed: SnoozedShelf | null;
@@ -456,6 +465,10 @@ const buildSnoozedShelf = (
   };
 };
 
+/** Orders the pinned rows: the one pinned first at the top, ties by key. */
+const comparePins = (a: GroupRow, b: GroupRow): number =>
+  Date.parse(a.pinnedAt!) - Date.parse(b.pinnedAt!) || compareText(a.key, b.key);
+
 /**
  * Checks whether the sidebar draws `member`'s unread mark: it is unread, and it
  * is not the open session, unless the user marked it unread while it was open.
@@ -522,8 +535,9 @@ const pickOpenId = (
  * Returns what the desktop sidebar draws for `presentation` under the user's
  * `choices`, top to bottom: Waiting on you (`waiting` is `listWaiting`'s
  * output, a Done Thread's entry included, because a question never hides),
- * the body, which is the Threads list and the Working shelf or one section
- * per project (`preferences.grouping`), the Snoozed shelf and the Done shelf.
+ * the pinned groups, the body, which is the Threads list and the Working shelf
+ * or one section per project (`preferences.grouping`), the Snoozed shelf and
+ * the Done shelf.
  *
  * Every decision is made here: which rows show, their order, the session a
  * row opens and whether the Office seats it, which lines an unfolded row
@@ -570,7 +584,8 @@ export const selectSidebar = (
   const shownSnoozed = live.filter(
     (row) => isSnoozed(row) && (preferences.show !== "needsMe" || row === openRow),
   );
-  const shownLive = keepShown(live.filter((row) => !isSnoozed(row)));
+  const awake = live.filter((row) => !isSnoozed(row));
+  const shownLive = keepShown(awake.filter((row) => row.pinnedAt === null));
   const shownWaiting = choices.expanded.waiting ? waiting : waiting.slice(0, WAITING_LIMIT);
   return {
     waiting:
@@ -581,6 +596,10 @@ export const selectSidebar = (
             hiddenCount: waiting.length - shownWaiting.length,
             canCollapse: choices.expanded.waiting && waiting.length > WAITING_LIMIT,
           },
+    pinned: awake
+      .filter((row) => row.pinnedAt !== null)
+      .toSorted(comparePins)
+      .map(showRow),
     body:
       preferences.grouping === "state"
         ? buildStateBody(shownLive, choices, openRow, showRow)

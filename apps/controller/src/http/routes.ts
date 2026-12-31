@@ -929,6 +929,8 @@ const sessionRoutes = HttpApiBuilder.group(api, "session", (handlers) =>
       .handle("markUnread", ({ params }) => withApiErrors(sessions.markUnread(params.id)))
       .handle("snooze", ({ payload }) => withApiErrors(sessions.snooze(payload)))
       .handle("unsnooze", ({ payload }) => withApiErrors(sessions.unsnooze(payload)))
+      .handle("pin", ({ payload }) => withApiErrors(sessions.pin(payload)))
+      .handle("unpin", ({ payload }) => withApiErrors(sessions.unpin(payload)))
       .handle("reopen", ({ payload }) => withApiErrors(sessions.reopen(payload)))
       .handle("archive", ({ payload }) => withApiErrors(live.archive(payload)));
   }),

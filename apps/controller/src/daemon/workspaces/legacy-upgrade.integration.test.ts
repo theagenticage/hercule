@@ -341,6 +341,7 @@ const withLegacyController = async (
             snoozed_at: null,
             snoozed_until: null,
             snooze_id: null,
+            pinned_at: null,
           };
         }),
       );

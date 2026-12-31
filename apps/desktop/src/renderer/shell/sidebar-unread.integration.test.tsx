@@ -323,48 +323,4 @@ describe("a row's context menu", () => {
     });
     expect(findMarkUnread()).toBeNull();
   });
-
-  it("does not bring the menu back at the old point when its session can be marked unread again", async () => {
-    const { row, held, live } = await startWithSeen(
-      (session) => session,
-      () => ({ body: {} }),
-    );
-    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
-    await waitFor(() => {
-      expect(findMarkUnread()).not.toBeNull();
-    });
-
-    // The row also offers Snooze while it waits on nothing, so a Request on it
-    // takes that item away with the Mark as unread.
-    const approval = SIDEBAR_FIXTURE.threads.find(
-      (thread) => thread.id === FIXTURE_THREAD_IDS.runbook,
-    )!.openRequests[0]!;
-    const setSeen = async (seen: boolean) => {
-      held.threads = held.threads.map((thread) =>
-        thread.id === FIXTURE_THREAD_IDS.bunPin
-          ? {
-              ...thread,
-              seenThroughAt: seen ? "2026-09-10T09:10:00.000Z" : "2026-09-10T09:00:00.000Z",
-              openRequests: seen ? [] : [approval],
-            }
-          : thread,
-      );
-      act(() => {
-        live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
-      });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      });
-    };
-    // Another client marks it unread and a Request opens: the menu has nothing to offer and goes.
-    await setSeen(false);
-    await waitFor(() => {
-      expect(findMarkUnread()).toBeNull();
-    });
-    expect(document.querySelector(".session-menu")).toBeNull();
-    // The session is seen again: the menu stays closed, the user did not ask again.
-    await setSeen(true);
-    expect(findMarkUnread()).toBeNull();
-    expect(document.querySelector(".session-menu")).toBeNull();
-  });
 });

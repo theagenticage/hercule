@@ -164,6 +164,7 @@ import retiredAbsoluteTimeoutSetting from "./0156-retired-absolute-timeout-setti
 import runnerConnectionUnstableSince from "./0157-runner-connection-unstable-since";
 import removeRunnerUnreachableNotifications from "./0158-remove-runner-unreachable-notifications";
 import exactSessionModels from "./0159-exact-session-models";
+import sessionPin from "./0160-session-pin";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -326,6 +327,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
     Effect.succeed(removeRunnerUnreachableNotifications),
   ],
   [159, "exact-session-models", Effect.succeed(exactSessionModels)],
+  [160, "session-pin", Effect.succeed(sessionPin)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

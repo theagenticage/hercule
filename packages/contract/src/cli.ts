@@ -5908,6 +5908,44 @@ export const CLI = {
     },
     errors: { forbidden: USER_ONLY_FORBIDDEN },
   },
+  "session.pin": {
+    command: "session pin",
+    help: "Pins Threads to the top of your sidebar, as you, in the order you pinned them. A pinned Thread stays there while its agent works; it leaves only while it is snoozed or Done. The list is applied all or nothing: if one id is unknown or is not a Thread, none is pinned. Pinning a Thread that is already pinned changes nothing. Undo it with `hercule session unpin`.",
+    examples: [{ args: ["1f3a9c2e"] }, { args: ["1f3a9c2e", "7b41d0a5"] }],
+    fields: {
+      sessionIds: {
+        positional: true,
+        placeholder: "session-id",
+        help: "A Thread's id, or a tail of eight or more characters; find it with `hercule session list --kind thread`. Give several to pin them in one call.",
+        resolves: "session.query",
+        resolvesQuery: { kind: "thread" },
+      },
+    },
+    errors: {
+      forbidden: USER_ONLY_FORBIDDEN,
+      invalid_state:
+        "one session is not a Thread, and only a Thread can be pinned; the message names its id. Leave it out of the list. None of the list was pinned",
+    },
+  },
+  "session.unpin": {
+    command: "session unpin",
+    help: "Unpins Threads, as you, so each goes back to its usual place in your sidebar. The list is applied all or nothing: if one id is unknown or is not a Thread, none is unpinned. Unpinning a Thread that is not pinned changes nothing.",
+    examples: [{ args: ["1f3a9c2e"] }, { args: ["1f3a9c2e", "7b41d0a5"] }],
+    fields: {
+      sessionIds: {
+        positional: true,
+        placeholder: "session-id",
+        help: "A Thread's id, or a tail of eight or more characters; find it with `hercule session list --kind thread`. Give several to unpin them in one call.",
+        resolves: "session.query",
+        resolvesQuery: { kind: "thread" },
+      },
+    },
+    errors: {
+      forbidden: USER_ONLY_FORBIDDEN,
+      invalid_state:
+        "one session is not a Thread, and only a Thread can be pinned; the message names its id. Leave it out of the list. None of the list was unpinned",
+    },
+  },
   "session.markDone": {
     command: "session done",
     help: "Marks Threads Done, as you: each leaves the project lists and waits on the Done shelf. Nothing about a Thread itself changes - a running Thread keeps running. The list is applied all or nothing: if one id is unknown or is not a Thread, none is marked. Marking a Thread that is already Done changes nothing. Undo it with `hercule session reopen`; new input to a Thread reopens it too.",

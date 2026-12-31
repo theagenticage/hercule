@@ -28,7 +28,7 @@ import {
   ProjectHeader,
   ShelfHeader,
   QuietLine,
-  ThreadsHeader,
+  ListHeader,
   WaitingAssistantRow,
   WaitingHeader,
   WaitingRunRow,
@@ -62,9 +62,9 @@ import { useThreadHover } from "./use-thread-hover";
  * - `onShowQuiet`: an unfolded group's "n quiet" line, with the group's key.
  * - `onOpenProjectMenu`: a right-click on a project's heading, with the
  *   project's id and the point clicked, in window coordinates.
- * - `onOpenRowMenu`: a right-click on a group's row that has a menu, with
- *   the row's group key, the id of the session the row opens and the point
- *   clicked.
+ * - `onOpenRowMenu`: a right-click on a group's row or on a thread's row in
+ *   Waiting on you, with the row's group key, the id of the session the row
+ *   opens and the point clicked.
  */
 export interface SidebarListActions {
   readonly onExpand: (section: SectionKey) => void;
@@ -98,15 +98,22 @@ const renderItem = (
     case "waiting-header":
       return <WaitingHeader key={item.key} item={item} />;
     case "waiting-thread-row":
-      return <WaitingThreadRow key={item.key} item={item} officeOpen={officeOpen} />;
+      return (
+        <WaitingThreadRow
+          key={item.key}
+          item={item}
+          officeOpen={officeOpen}
+          onOpenMenu={actions.onOpenRowMenu}
+        />
+      );
     case "waiting-assistant-row":
       return <WaitingAssistantRow key={item.key} item={item} officeOpen={officeOpen} />;
     case "waiting-runs-label":
       return <WaitingRunsLabel key={item.key} item={item} />;
     case "waiting-run-row":
       return <WaitingRunRow key={item.key} item={item} officeOpen={officeOpen} />;
-    case "threads-header":
-      return <ThreadsHeader key={item.key} item={item} />;
+    case "list-header":
+      return <ListHeader key={item.key} item={item} />;
     case "shelf-header":
       return (
         <ShelfHeader

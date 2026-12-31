@@ -219,6 +219,12 @@ export interface GroupRow {
    * depends on the time (`isRowSnoozed`).
    */
   readonly snooze: RowSnooze | null;
+  /**
+   * When the user pinned the row: the earliest `pinnedAt` of its Threads, or
+   * `null` when none is pinned. Pinning a row pins every Thread of it, and a
+   * Thread that joins the group later does not move the row.
+   */
+  readonly pinnedAt: string | null;
   /** The dots after the row's name, or `null` for a group of one session, which has no dots and does not unfold. */
   readonly summary: GroupSummary | null;
   /** When the group last started, as `SessionGroup.lastStartedAt` says. */
@@ -458,6 +464,8 @@ export const describeGroupRows = ({
         .filter((member) => member.kind === "thread" && !member.done)
         .map((member) => member.sessionId),
       snooze: describeRowSnooze(group.sessions.filter(isCounted)),
+      // Every time is written in the same ISO form, so text order is time order.
+      pinnedAt: group.sessions.flatMap((session) => session.pinnedAt ?? []).toSorted()[0] ?? null,
       summary: members.length < 2 ? null : summarizeMembers(members),
       lastStartedAt: group.lastStartedAt,
       doneAt: group.doneAt,
