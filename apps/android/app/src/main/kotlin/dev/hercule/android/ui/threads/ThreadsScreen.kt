@@ -152,7 +152,7 @@ data class ThreadsUiState(
 
 /**
  * Draws the Threads screen, the book's mobile/threads.html: the title with the button that opens
- * the [ArrangeSheet], then Waiting on you, the
+ * the [ArrangeSheet], then Waiting on you, Pinned, the
  * body (the Threads list and the Working shelf, or a section per project), the Snoozed shelf and
  * the Done shelf in one list, and the tab bar. When the view holds no row at all, shown or
  * hidden behind a folded shelf or a "more" row, it draws the empty state in place of the list,
@@ -276,6 +276,10 @@ fun ThreadsScreen(
                     }
                     addMoreRow("waiting", waiting.hiddenCount, waiting.canCollapse, "${waiting.hiddenCount} more waiting on you", onSetWaitingExpanded)
                 }
+                if (view.pinned.isNotEmpty()) {
+                    item(key = "pinned", contentType = "head") { LaneHead { LaneTitle("Pinned") } }
+                    addRows("pinned", view.pinned, state, actions) { SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId)), state) }
+                }
                 when (val body = view.body) {
                     is SidebarBody.State -> {
                         if (body.threads.isNotEmpty()) {
@@ -342,7 +346,7 @@ fun ThreadsScreen(
 }
 
 /**
- * Checks whether [view] holds no row anywhere: nothing waits, the body is empty, and no shelf
+ * Checks whether [view] holds no row anywhere: nothing waits or is pinned, the body is empty, and no shelf
  * holds a row, folded or not. A view whose only rows are in a folded shelf still draws the
  * shelf's head, so the rows can be unfolded.
  */
@@ -351,7 +355,7 @@ private fun holdsNoRow(view: SidebarView): Boolean {
         is SidebarBody.State -> body.threads.isEmpty() && body.working == null
         is SidebarBody.Project -> body.projects.isEmpty()
     }
-    return view.waiting == null && bodyIsEmpty && view.snoozed == null && view.doneShelf.count == 0
+    return view.waiting == null && view.pinned.isEmpty() && bodyIsEmpty && view.snoozed == null && view.doneShelf.count == 0
 }
 
 /** Draws the hairline above the row at [index] of a section unless it is the first, the book's `.row + .row`. */

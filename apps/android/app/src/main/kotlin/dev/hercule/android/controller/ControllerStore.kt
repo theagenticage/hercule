@@ -367,6 +367,16 @@ class ControllerStore(
             api.unsnooze(sessionIds)
         }
 
+    /** Pins the Threads [sessionIds] (`session.pin`), as [change] says. */
+    fun pin(sessionIds: List<String>): Deferred<ChangeOutcome> {
+        val at = Clock.System.now()
+        return change(sessionIds, PatchedFields.Pin, { it.copy(pinnedAt = at) }) { api.pin(sessionIds) }
+    }
+
+    /** Unpins the Threads [sessionIds] (`session.unpin`), as [change] says. */
+    fun unpin(sessionIds: List<String>): Deferred<ChangeOutcome> =
+        change(sessionIds, PatchedFields.Pin, { it.copy(pinnedAt = null) }) { api.unpin(sessionIds) }
+
     /**
      * Archives the rows of [plan] (`session.archive`), with every unarchived Thread of their
      * workspaces the list does not hold, as [planArchiveCall] packs them into one call. The
@@ -883,6 +893,9 @@ private enum class PatchedFields {
 
     /** `snoozedAt`, `snoozedUntil` and `snoozeId`: Snooze and Unsnooze. */
     Snooze,
+
+    /** `pinnedAt`: Pin and Unpin. */
+    Pin,
 
     /** `archived`: Archive, added once the controller has answered. */
     Archived,

@@ -81,6 +81,7 @@ const projectGroupRow = (row: GroupRow, projectName: string) => ({
   attention: row.attention,
   ask: row.ask,
   snooze: row.snooze === null ? null : { until: msOrNull(row.snooze.until), at: ms(row.snooze.at) },
+  pinnedAt: msOrNull(row.pinnedAt),
   summary:
     row.summary === null
       ? null
@@ -149,6 +150,7 @@ const projectView = (view: SidebarView) => ({
           hiddenCount: view.waiting.hiddenCount,
           canCollapse: view.waiting.canCollapse,
         },
+  pinned: view.pinned.map(projectSidebarRow),
   body:
     view.body.grouping === "state"
       ? {

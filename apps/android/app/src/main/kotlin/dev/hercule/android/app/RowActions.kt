@@ -36,11 +36,11 @@ data class DoneUndo(val move: DoneMove, val sessionIds: List<String>)
 class SnackbarMessage(val text: String, val undo: DoneUndo?)
 
 /**
- * Runs the row actions (Mark done, Reopen, Mark as unread, Snooze, Unsnooze and Archive) and the
- * Undo of the first two, and holds the app's one snackbar, which says what they did ([message]).
+ * Runs the row actions (Mark done, Reopen, Mark as unread, Snooze, Unsnooze, Pin, Unpin and
+ * Archive) and the Undo of the first two, and holds the app's one snackbar, which says what they did ([message]).
  * The phone's form of the desktop's `DoneMovesProvider` and its toast store
  * (apps/desktop/src/renderer/app/done-moves.tsx, done-toast-store.ts), with the failures of its
- * `useMarkUnread` and `useSnooze` (mark-unread.ts, snooze.ts) and the settings read of its
+ * `useMarkUnread`, `useSnooze` and `useTogglePin` (mark-unread.ts, snooze.ts, pin.ts) and the settings read of its
  * `ArchiveDialog` (archive-dialog.tsx).
  *
  * There is one for each signed-in [ControllerClient], made with its store and dropped with it, so
@@ -50,7 +50,7 @@ class SnackbarMessage(val text: String, val undo: DoneUndo?)
  *
  * - A Done move ([takeAction] with Mark done or Reopen) shows its snackbar at once, with Undo,
  *   while its call is on its way.
- * - Mark as unread, Snooze and Unsnooze show nothing when they work.
+ * - Mark as unread, Snooze, Unsnooze, Pin and Unpin show nothing when they work.
  * - [archive] shows nothing until it is answered, then its notice, with no Undo.
  * - [undo] reverses exactly the move's Threads in one call, queued after the move's, so it works
  *   before the move is answered. It shows nothing unless it fails, and only the message showing
@@ -69,6 +69,8 @@ class RowActions(
     private val markUnread: (sessionId: String) -> Deferred<ChangeOutcome>?,
     private val snooze: (sessionIds: List<String>, until: Instant?) -> Deferred<ChangeOutcome>,
     private val unsnooze: (sessionIds: List<String>) -> Deferred<ChangeOutcome>,
+    private val pin: (sessionIds: List<String>) -> Deferred<ChangeOutcome>,
+    private val unpin: (sessionIds: List<String>) -> Deferred<ChangeOutcome>,
     private val archiveRows: (plan: ArchivePlan) -> Deferred<ArchiveOutcome>,
     private val readSettings: suspend () -> SettingsState,
     private val recommendTimeout: (base: Duration, hasUndo: Boolean) -> Duration,
@@ -85,8 +87,8 @@ class RowActions(
 
     /**
      * Makes [change] on [row] as it is now: Mark done sends its [GroupRow.doneIds], Reopen its
-     * [GroupRow.threadIds], Mark as unread its one session, and a snooze or Unsnooze its counted
-     * sessions. Returns the outcome of the call it sent, or null when it sent none.
+     * [GroupRow.threadIds], Mark as unread its one session, a snooze or Unsnooze its counted
+     * sessions, and Pin or Unpin its [GroupRow.threadIds]. Returns the outcome of the call it sent, or null when it sent none.
      */
     fun takeAction(row: GroupRow, change: RowChange): Deferred<ChangeOutcome>? {
         val counted = row.members.filter { it.counted }.map { it.sessionId }
@@ -96,6 +98,8 @@ class RowActions(
             is RowAction.MarkUnread -> markUnread(change.sessionId)?.also { reportFailure("Couldn't mark as unread", it, own = null) }
             is SnoozeUntil -> snooze(counted, change.until).also { reportFailure("Couldn't snooze", it, own = null) }
             RowAction.Unsnooze -> unsnooze(counted).also { reportFailure("Couldn't unsnooze", it, own = null) }
+            RowAction.Pin -> pin(row.threadIds).also { reportFailure("Couldn't pin", it, own = null) }
+            RowAction.Unpin -> unpin(row.threadIds).also { reportFailure("Couldn't unpin", it, own = null) }
         }
     }
 

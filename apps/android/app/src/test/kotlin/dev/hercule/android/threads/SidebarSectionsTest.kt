@@ -101,6 +101,40 @@ class SidebarSectionsTest {
         activityAt = at(1),
     )
 
+    @Test
+    fun `keeps pinned groups in Pinned, in the order they were pinned, until they are snoozed or done`() {
+        fun Session.pinned(minute: Int) = copy(pinnedAt = at(minute))
+        fun listBody(view: SidebarView): List<String> = when (val body = view.body) {
+            is SidebarBody.State -> leads(body.threads) + leads(body.working?.rows.orEmpty())
+            is SidebarBody.Project -> body.projects.flatMap { leads(it.rows) }
+        }
+        val sessions = listOf(
+            lone("newest-pin", 0).pinned(9),
+            lone("busy", 1, SessionStatus.Busy).pinned(7),
+            lone("waits", 2).waiting().pinned(8),
+            lone("asleep", 3).pinned(1).copy(snoozedAt = at(10), snoozeId = "call-1"),
+            lone("gone", 4).pinned(2).markedDone(10),
+            lone("loose", 5),
+        )
+
+        for (grouping in listOf(SidebarGrouping.State, SidebarGrouping.Project)) {
+            val open = byState.copy(grouping = grouping, workingOpen = true, snoozedOpen = true)
+            val view = select(sessions, choices.copy(preferences = open, doneShelfLimit = 10))
+            assertEquals(listOf("busy", "waits", "newest-pin"), leads(view.pinned))
+            assertEquals(listOf("loose"), listBody(view))
+            assertEquals(listOf("asleep"), leads(checkNotNull(view.snoozed).rows))
+            assertEquals(listOf("gone"), leads(view.doneShelf.rows))
+
+            for (show in listOf(SidebarShow.HideWorking, SidebarShow.NeedsMe)) {
+                assertEquals(listOf("busy", "waits", "newest-pin"), leads(select(sessions, choices.copy(preferences = open.copy(show = show))).pinned))
+            }
+        }
+
+        // One pinned Thread pins the row it shares, and the earliest pin places it.
+        val grouped = select(listOf(thread("lead"), thread("early").pinned(3), thread("late").pinned(9), lone("alone", 3).pinned(5)))
+        assertEquals(listOf("workspace:w-1", "session:alone"), grouped.pinned.map { it.row.key })
+    }
+
     // sidebar-sections.test.ts: "By state". Left out: "holds the draft in the list, whichever
     // project it is for", and the open row of "leaves a row that waits to Waiting on you".
 

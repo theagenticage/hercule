@@ -176,6 +176,7 @@ class SidebarParityTest {
                     }
                 } ?: JsonNull,
             )
+            put("pinnedAt", ms(row.pinnedAt))
             put(
                 "summary",
                 row.summary?.let {
@@ -267,6 +268,7 @@ class SidebarParityTest {
                     }
                 } ?: JsonNull,
             )
+            put("pinned", projectRows(view.pinned))
             put(
                 "body",
                 when (val body = view.body) {

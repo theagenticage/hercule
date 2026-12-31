@@ -17,6 +17,12 @@ sealed class RowAction(val label: String) {
     /** Reopens every Thread of the row ([GroupRow.threadIds]). */
     data object Reopen : RowAction("Reopen"), RowChange
 
+    /** Pins every Thread of the row ([GroupRow.threadIds]). */
+    data object Pin : RowAction("Pin"), RowChange
+
+    /** Unpins every Thread of the row ([GroupRow.threadIds]). */
+    data object Unpin : RowAction("Unpin"), RowChange
+
     /** Marks the session [sessionId] unread: the one the surface opens. */
     data class MarkUnread(val sessionId: String) : RowAction("Mark as unread"), RowChange
 
@@ -64,15 +70,25 @@ fun pickRowSwipes(row: GroupRow, now: Instant): RowSwipes = RowSwipes(
 )
 
 /**
+ * Returns Pin, or Unpin while [row] is pinned ([GroupRow.pinnedAt]), or null when the row is done,
+ * because the Done shelf holds it whether it is pinned or not.
+ */
+private fun pickPinAction(row: GroupRow): RowAction? = when {
+    row.doneAt != null -> null
+    row.pinnedAt == null -> RowAction.Pin
+    else -> RowAction.Unpin
+}
+
+/**
  * Returns the actions the long-press sheet of [row] offers at [now], in the order the sheet lists
  * them, the same for a Threads row and an Office row alike. [openId] is
  * the session the surface opens: on a Threads row the one a tap opens, on an Office row
  * [GroupRow.statusSessionId].
  *
  * The sheet holds both swipes' actions ([pickRowSwipes]), so it can never offer less than a swipe:
- * a row on the Done shelf adds Archive…, disabled while the row works; any other row adds Mark as
- * unread while the user can mark [openId] unread ([GroupMember.canMarkUnread]), which a pending
- * mark already makes false.
+ * a row on the Done shelf adds Archive…, disabled while the row works; any other row adds Pin
+ * or Unpin ([pickPinAction]), and Mark as unread while the user can mark [openId] unread
+ * ([GroupMember.canMarkUnread]), which a pending mark already makes false.
  *
  * An empty list means the row opens no sheet.
  */
@@ -81,6 +97,7 @@ fun listRowActions(row: GroupRow, openId: String, now: Instant): List<RowAction>
     val done = row.doneAt != null
     return listOfNotNull(
         swipes.left,
+        pickPinAction(row),
         RowAction.MarkUnread(openId).takeIf { !done && row.members.any { it.sessionId == openId && it.canMarkUnread } },
         swipes.right,
         RowAction.Archive(findArchiveBlockReason(row)).takeIf { done },
@@ -93,6 +110,7 @@ fun listRowActions(row: GroupRow, openId: String, now: Instant): List<RowAction>
  * apps/desktop/src/renderer/screens/thread/archive-pills.tsx).
  *
  * - Mark done while the row holds a Thread not yet Done, else Reopen.
+ * - Pin or Unpin, unless the row is done ([pickPinAction]).
  * - Mark as unread while the user can mark [session] unread ([canMarkUnread]), which a pending
  *   mark already makes false. Unlike the sheet's, it is checked on the session, not on its line,
  *   as the desktop's menu checks it, so a Done row's Agent session offers it too.
@@ -101,6 +119,7 @@ fun listRowActions(row: GroupRow, openId: String, now: Instant): List<RowAction>
  */
 fun listThreadMenuActions(row: GroupRow, session: Session, now: Instant): List<RowAction> = listOfNotNull(
     if (row.doneIds.isEmpty()) RowAction.Reopen else RowAction.MarkDone,
+    pickPinAction(row),
     RowAction.MarkUnread(session.id).takeIf { canMarkUnread(session) },
     pickRowSwipes(row, now).right,
     RowAction.Archive(findArchiveBlockReason(row)),

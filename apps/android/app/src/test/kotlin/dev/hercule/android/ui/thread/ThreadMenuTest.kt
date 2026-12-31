@@ -98,7 +98,7 @@ class ThreadMenuTest {
 
     /** Returns which of the menu's possible entries show, in the order the list is checked. */
     private fun entriesShown(): List<String> =
-        listOf("Mark done", "Reopen", "Mark as unread", "Snooze", "Unsnooze", "Archive…")
+        listOf("Mark done", "Reopen", "Pin", "Mark as unread", "Snooze", "Unsnooze", "Archive…")
             .filter { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
 
     @Test
@@ -109,7 +109,7 @@ class ThreadMenuTest {
         val shown = entriesShown()
         tap("Mark as unread")
 
-        assertEquals(listOf("Mark done", "Mark as unread", "Snooze", "Archive…"), shown)
+        assertEquals(listOf("Mark done", "Pin", "Mark as unread", "Snooze", "Archive…"), shown)
         assertEquals(listOf<Pair<String, RowChange>>("Ship v2.4" to RowAction.MarkUnread("s-1")), taken)
         compose.onAllNodesWithText("Mark done").assertCountEquals(0)
     }
@@ -148,7 +148,7 @@ class ThreadMenuTest {
         tap("Snooze")
 
         assertEquals(listOf("Snooze"), whileChoosing)
-        assertEquals(listOf("Mark done", "Snooze", "Archive…"), entriesShown())
+        assertEquals(listOf("Mark done", "Pin", "Snooze", "Archive…"), entriesShown())
         compose.onAllNodesWithText("Until there's news").assertCountEquals(0)
         assertTrue(taken.isEmpty())
     }

@@ -49,6 +49,8 @@ class ControllerClient(
         markUnread = { sessionId -> store.sessions.value?.firstOrNull { it.id == sessionId }?.let(store::markUnread) },
         store::snooze,
         store::unsnooze,
+        store::pin,
+        store::unpin,
         store::archive,
         api::readSettings,
         recommendSnackbarTimeout,

@@ -102,6 +102,8 @@ const snoozed = (
   ...(untilMinute === null ? {} : { snoozedUntil: at(untilMinute) }),
 });
 
+const pinned = (minute: number): Partial<Session> => ({ pinnedAt: at(minute) });
+
 const scenario = (
   id: string,
   sessions: readonly Session[],
@@ -209,6 +211,26 @@ export const SIDEBAR_PARITY_SCENARIOS: readonly SidebarParityScenario[] = [
       thread("s-asks", 10, { openRequests: [approval("r-1")], ...snoozed("z-9", 18, null) }),
     ],
     [{ id: "snoozed-open", snoozedOpen: true }],
+  ),
+
+  scenario(
+    "pins",
+    [
+      thread("s-newest-pin", 1, pinned(9)),
+      thread("s-working", 2, { status: "busy", ...pinned(7) }),
+      thread("s-waits", 3, { openRequests: [approval("r-1")], ...pinned(8) }),
+      thread("s-snoozed", 4, { ...snoozed("z-1", 10, null), ...pinned(1) }),
+      thread("s-done", 5, { ...done(10), ...pinned(2) }),
+      thread("s-lead", 6, { workspaceId: "w-1" }),
+      thread("s-late", 7, { workspaceId: "w-1", ...pinned(9) }),
+      thread("s-early", 8, { workspaceId: "w-1", ...pinned(3) }),
+      thread("s-tie-b", 9, pinned(5)),
+      thread("s-tie-a", 10, pinned(5)),
+      thread("s-ops", 11, { projectId: OPS.id, ...pinned(6) }),
+      thread("s-loose", 12),
+      thread("s-loose-working", 13, { status: "busy" }),
+    ],
+    [{ id: "open", workingOpen: true, snoozedOpen: true, doneShelfLimit: 10 }],
   ),
 
   scenario(

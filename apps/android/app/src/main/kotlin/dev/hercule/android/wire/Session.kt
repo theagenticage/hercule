@@ -68,6 +68,8 @@ data class Session(
     val snoozedUntil: Instant? = null,
     /** The id one snooze shares among the sessions it snoozed; set exactly when [snoozedAt] is. */
     val snoozeId: String? = null,
+    /** When the user pinned the Thread; null while it is not pinned. */
+    val pinnedAt: Instant? = null,
 )
 
 /**

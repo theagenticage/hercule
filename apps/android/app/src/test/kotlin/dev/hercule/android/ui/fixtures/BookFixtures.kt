@@ -377,10 +377,18 @@ fun buildBookThreadsState(
 /**
  * Returns the Threads screen of threads.html arranged the default way, By state with every row
  * shown, the Working shelf folded and the Done shelf closed, with [buildByStateSessions] added so
- * that Threads holds an unfolded row of several sessions and the Snoozed shelf is drawn.
+ * that Threads holds an unfolded row of several sessions and the Snoozed shelf is drawn. Refactor
+ * cart totals, which works, and Tidy checkout CSS are pinned.
  */
 fun buildByStateThreadsState(): ThreadsUiState =
-    buildThreadsState(THREAD_SESSIONS + buildByStateSessions(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES)
+    buildThreadsState(THREAD_SESSIONS.map(::pinForByState) + buildByStateSessions(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES)
+
+/** Returns [session] pinned when it is one of the two [buildByStateThreadsState] pins, else as it is. */
+private fun pinForByState(session: Session): Session = when (session.title) {
+    "Refactor cart totals" -> session.copy(pinnedAt = BOOK_NOW - 45.minutes)
+    "Tidy checkout CSS" -> session.copy(pinnedAt = BOOK_NOW - 40.minutes)
+    else -> session
+}
 
 /** Returns the Threads screen of threads.html?state=empty: no thread at all, arranged the default way. */
 fun buildEmptyThreadsState(): ThreadsUiState =
